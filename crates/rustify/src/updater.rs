@@ -90,7 +90,7 @@ fn asset_name(version: &str) -> String {
     format!("Rustify-{version}-linux-x86_64")
 }
 
-fn http_client(seconds: u64) -> Result<reqwest::blocking::Client, String> {
+pub(super) fn http_client(seconds: u64) -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .user_agent(format!("Rustify/{CURRENT_VERSION}"))
         .connect_timeout(Duration::from_secs(8))
@@ -187,6 +187,25 @@ pub(super) struct DownloadProgress {
     pub bytes: AtomicU64,
     paused: AtomicBool,
     cancel: AtomicBool,
+}
+impl DownloadProgress {
+    #[cfg(windows)]
+    pub fn stop(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Puts `stage` in the place of `target` and starts `spawn`. When that fails,
+/// the old app is back.
+#[cfg(windows)]
+pub(super) fn put_in_place(stage: PathBuf, target: &Path, spawn: &Path) -> Result<(), String> {
+    let install = StagedInstall::ReplaceExe {
+        stage,
+        target: target.into(),
+        spawn: spawn.into(),
+        user_desktop: false,
+    };
+    StagedUpdate { install, cleanup: false }.install()
 }
 
 #[allow(dead_code)]
@@ -719,21 +738,18 @@ impl Updater {
     /// Puts the original app back in place of this one and starts it.
     #[cfg(windows)]
     pub fn restore(&mut self, ctx: &mut Context, original: PathBuf) -> bool {
-        let Ok(target) = std::env::current_exe() else {
-            return false;
-        };
-        let install = StagedInstall::ReplaceExe {
-            stage: original,
-            spawn: target.clone(),
-            target,
-            user_desktop: false,
-        };
-        self.restarting = StagedUpdate { install, cleanup: false }.install().is_ok();
-        if self.restarting {
-            ctx.host_commands
-                .push(rust_glass::context::HostCommand::Close);
-        }
-        self.restarting
+        self.replace(ctx, original).is_ok()
+    }
+
+    /// Puts another app in the place of this one, starts it and closes.
+    #[cfg(windows)]
+    pub fn replace(&mut self, ctx: &mut Context, app: PathBuf) -> Result<(), String> {
+        let target = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
+        put_in_place(app, &target, &target)?;
+        self.restarting = true;
+        ctx.host_commands
+            .push(rust_glass::context::HostCommand::Close);
+        Ok(())
     }
 
     pub fn restarting(&self) -> bool {

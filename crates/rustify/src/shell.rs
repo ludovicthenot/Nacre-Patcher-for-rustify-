@@ -444,6 +444,8 @@ impl Desk {
             self.updater.show(ctx, self.extra.reduce);
         }
         self.dj_dismiss(ctx);
+        #[cfg(windows)]
+        self.renew(ctx, bar);
         self.tour(ctx);
     }
     fn toolbar(&mut self, ctx: &mut Context, a: Rect, bottom: f32, chrome: f32) {

@@ -1075,6 +1075,8 @@ impl Desk {
         let actions = |ui: &mut Ui| {
             if action(ui, tr("Check for updates"), Icon::Repeat, false) && !checking {
                 self.updater.check_now();
+                #[cfg(windows)]
+                self.fresh.check(true);
             }
             #[cfg(windows)]
             crate::setup::portable_action(ui, &mut self.setup_child);

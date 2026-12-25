@@ -33,6 +33,8 @@ mod native;
 mod pages;
 mod playback;
 mod scene;
+#[cfg(windows)]
+mod renew;
 mod search;
 mod session;
 #[cfg(windows)]
@@ -621,6 +623,9 @@ struct Desk {
     art: Art,
     movie: playback::Movie,
     updater: updater::Updater,
+    /// New versions of Nacre Patcher.
+    #[cfg(windows)]
+    fresh: renew::Renew,
     news: Option<updater::News>,
     v: View,
 }

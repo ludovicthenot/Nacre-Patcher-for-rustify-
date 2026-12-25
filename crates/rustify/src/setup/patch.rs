@@ -53,7 +53,7 @@ pub fn is_launcher(path: &Path) -> bool {
 
 /// Reads the app inside the launcher and copies it to `out`. Fails when a
 /// single byte of it is not what it was.
-fn unpack(launcher: &Path, mut out: impl Write) -> Result<()> {
+pub fn unpack(launcher: &Path, mut out: impl Write) -> Result<()> {
     let broken = || tr("This launcher is damaged. Download it again.").to_string();
     let mut file = File::open(launcher)?;
     let size = file.metadata()?.len().checked_sub(TAIL).ok_or_else(broken)?;
@@ -87,7 +87,7 @@ pub struct Found {
 }
 
 /// Reads version and patch out of an app file.
-fn describe(exe: &Path) -> Option<Found> {
+pub fn describe(exe: &Path) -> Option<Found> {
     use windows::{
         core::{HSTRING, PCWSTR},
         Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},

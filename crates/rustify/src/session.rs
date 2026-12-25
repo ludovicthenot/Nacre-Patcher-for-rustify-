@@ -260,6 +260,8 @@ impl Desk {
             art: Art::default(),
             movie: Default::default(),
             updater: Default::default(),
+            #[cfg(windows)]
+            fresh: Default::default(),
             news: updater::News::startup(),
             v: View::default(),
         };
@@ -304,6 +306,8 @@ impl Desk {
         // A development build must never be replaced by a published release.
         if !cfg!(debug_assertions) {
             d.updater.check(false);
+            #[cfg(windows)]
+            d.fresh.check(false);
         }
         d
     }

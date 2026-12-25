@@ -1628,6 +1628,49 @@ async fn dock_studio() {
     }
 }
 
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "draws the news about a new Nacre Patcher into RUSTIFY_DEMO_DIR"]
+async fn a_new_nacre() {
+    let dir = PathBuf::from(std::env::var_os("RUSTIFY_DEMO_DIR").expect("RUSTIFY_DEMO_DIR"));
+    for (w, h) in [(1340, 844), (760, 540)] {
+        let (mut host, mut app, ..) = demo_set(w, h, 1.).await;
+        i18n::set(i18n::Language::from_locale(&std::env::var("RUSTIFY_SHOTS_LANG").unwrap_or_default()));
+        let save = |h: &Headless, name: &str| {
+            let name = format!("38-renew-{w}-{name}.png");
+            image::RgbaImage::from_raw(w, h.pixels().len() as u32 / 4 / w, h.pixels()).unwrap().save(dir.join(name)).unwrap()
+        };
+        let run = |host: &mut Headless, app: &mut Scripted, seconds: f32, first: &[E]| {
+            for n in 0..(seconds * 60.).round() as usize {
+                host.step(app, 1. / 60., if n == 0 { first } else { &[] });
+            }
+        };
+        run(&mut host, &mut app, 6., &[E::Focus(true)]);
+        for (step, name) in ["none", "offer", "load", "failed"].into_iter().enumerate() {
+            app.desk.go(Route::home());
+            app.desk.fresh = renew::Renew::pretend(step);
+            run(&mut host, &mut app, 1.5, &[]);
+            save(&host, name);
+            app.desk.go(Route::Nacre);
+            run(&mut host, &mut app, 1.5, &[]);
+            save(&host, &format!("{name}-page"));
+        }
+        run(&mut host, &mut app, 1.5, &[E::PointerMoved(vec2(w as f32 * 0.6, 260.)), E::Scroll(vec2(0., -9000.))]);
+        save(&host, "about");
+        // Closed once, it stays away.
+        app.desk.fresh = renew::Renew::pretend(1);
+        app.desk.go(Route::home());
+        run(&mut host, &mut app, 1.5, &[]);
+        let shell_right = w as f32 - 16. - 24.;
+        let at = vec2(shell_right, h as f32 - 108. - 14. - 39.);
+        run(&mut host, &mut app, 0.1, &[E::PointerMoved(at)]);
+        run(&mut host, &mut app, 0.1, &[E::PointerDown]);
+        run(&mut host, &mut app, 1.5, &[E::PointerUp]);
+        save(&host, "closed");
+        assert!(app.desk.fresh.closed(), "the cross closes it");
+    }
+}
+
 /// While a window is minimized or dragged very small nothing may break.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "draws tiny windows with the demo data"]

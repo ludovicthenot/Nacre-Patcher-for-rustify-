@@ -117,11 +117,13 @@ Your music, account and settings stay as they are. When the tour is over, the la
 
 **To go back,** open *Nacre Patcher* in the side menu, scroll down and choose *Go back to the original*.
 
-**Updates:** the patched app tells you when a new Rustify is out, but does not install it, because that would remove Nacre. Wait for a matching Nacre Patcher here.
+**Updates:** from version 1.6.0 on, Nacre Patcher tells you when a new version is out. Click *Update* and it downloads it, checks it and starts again by itself. If you have 1.5.0 or older, install the new launcher once.
+
+When a new Rustify is out, the app tells you but does not install it, because that would remove Nacre. A matching Nacre Patcher will follow here.
 
 ## What's next
 
-This is version 1.5.0 and there is a lot more to come:
+This is version 1.6.0 and there is a lot more to come:
 
 - **Themes** you can make, save and share
 - Newer versions of Rustify
@@ -152,6 +154,7 @@ This repository starts from Rustify at commit [`3fffd5b`](https://github.com/Dav
 | Full screen and lyrics | `crates/rustify/src/stage.rs`, `verse.rs` |
 | Opening, tour, flying covers | `crates/rustify/src/intro.rs`, `tour.rs`, `flight.rs` |
 | Launcher | `crates/rustify/src/setup/launcher.rs`, `setup/patch.rs` |
+| Updates | `crates/rustify/src/renew.rs` |
 | Liquid glass | `vendor/rust-glass/src/liquid.rs`, `overlay.rs` |
 
 </details>

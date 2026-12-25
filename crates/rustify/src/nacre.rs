@@ -4,7 +4,10 @@ use super::*;
 use look::smooth;
 
 pub const NAME: &str = "Nacre Patcher";
-pub const VERSION: &str = "1.5.0";
+pub const VERSION: &str = "1.6.0";
+pub const AUTHOR: &str = "Ludovic Thenot";
+/// Where it is published, and where the app looks for new versions.
+pub const HOME: &str = "https://github.com/ludovicthenot/Nacre-Patcher-for-rustify-";
 
 /// Left by the launcher in the data folder until the tour was seen.
 pub const WELCOME: &str = "nacre-welcome.json";
@@ -132,6 +135,8 @@ pub fn entry(ui: &mut Ui, b: Rect, at: Vec2, size: f32, colors: [Color; 2], hove
 impl Desk {
     pub fn nacre(&mut self, ui: &mut Ui) {
         self.nacre_card(ui);
+        #[cfg(windows)]
+        self.renew_row(ui);
         ui.space(6.);
         self.bar_settings(ui);
         ui.space(6.);
@@ -190,10 +195,21 @@ impl Desk {
         }
         ui.space(6.);
         heading(ui, tr("About Nacre Patcher"));
-        para(
-            ui,
-            tr("Nacre Patcher adds motion design to Rustify. Rustify itself is made by its contributors and shared under the MIT license."),
-        );
+        self.maker(ui);
+        para(ui, tr("Nacre Patcher is a one-person project, built with a lot of passion for design, motion and music. It started as a wish for a Spotify app that is light and beautiful at the same time, and it keeps growing."));
+        para(ui, tr("Nacre is the French word for mother-of-pearl, the light inside a shell. That is where the colors come from."));
+        for (label, icon, page) in [
+            (tr("Nacre Patcher on GitHub"), Icon::Heart, ""),
+            (tr("What’s new"), Icon::Sparkles, "/releases/latest"),
+            (tr("Share an idea or report a bug"), Icon::Info, "/issues"),
+        ] {
+            if action(ui, label, icon, false) {
+                let url = format!("{HOME}{page}");
+                ui.ctx.host_commands.push(rust_glass::context::HostCommand::OpenUrl(url));
+            }
+        }
+        ui.space(4.);
+        para(ui, tr("Nacre Patcher adds motion design to Rustify. Rustify itself is made by Davidonchik and its contributors and shared under the MIT license."));
         ui.hyperlink(tr("Rustify on GitHub"), "https://github.com/Davidonchik/rustify");
         para(ui, tr("Shell icon from Lucide, ISC license."));
         #[cfg(windows)]
@@ -204,6 +220,24 @@ impl Desk {
                 ui.ctx.toast(Some(Icon::Warning), tr("Couldn’t bring the original back."));
             }
         }
+    }
+
+    /// Who made it, with the shell as a signature.
+    fn maker(&mut self, ui: &mut Ui) {
+        let a = row(ui, 84.);
+        surface(ui, a, look::ROW, 0.);
+        let c = vec2(a.left() + 42., a.center().y);
+        let mut p = ui.painter();
+        p.gradient(a, look::ROW, ROSE.fade(0.13), SKY.fade(0.10), vec2(1., 0.5));
+        p.gradient(a, look::ROW, MINT.fade(0.), MINT.fade(0.07), vec2(-0.5, 1.));
+        for (n, hue) in [ROSE, MINT, SKY].into_iter().enumerate() {
+            p.icon(c + layer(n, Vec2::ZERO, 0.) * 0.55, 40., Icon::Shell, hue.fade(0.75));
+        }
+        p.icon(c, 40., Icon::Shell, PEARL);
+        drop(p);
+        let w = (a.width() - 80. - 16.).max(1.);
+        text(ui, sub(a, 80., 17., w, 28.), AUTHOR, 19., Weight::Bold, WHITE);
+        text(ui, sub(a, 80., 45., w, 22.), tr("A French developer with a passion for design. Made in France."), 14., Weight::Medium, MUTED);
     }
 
     /// The name on a sheet of mother-of-pearl. Its colours shift with the

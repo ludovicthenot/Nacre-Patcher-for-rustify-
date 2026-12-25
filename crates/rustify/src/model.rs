@@ -347,6 +347,9 @@ pub struct Extras {
     pub no_sweep: bool,
     /// Keeps the background still while music plays.
     pub no_drift: bool,
+    /// The version of Nacre Patcher that ran last.
+    #[serde(default)]
+    pub nacre: String,
     /// Effects of Nacre Patcher that were switched off.
     pub no_intro: bool,
     pub no_flight: bool,
