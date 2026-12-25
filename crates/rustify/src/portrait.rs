@@ -69,7 +69,7 @@ pub fn import(path: &std::path::Path) -> Result<Import, &'static str> {
     let read = || -> Option<DynamicImage> {
         let mut decoder = ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_decoder().ok()?;
         // Phones store most photos lying on their side.
-        let turned = decoder.orientation().ok()?;
+        let turned = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
         let mut img = DynamicImage::from_decoder(decoder).ok()?;
         img.apply_orientation(turned);
         Some(img)

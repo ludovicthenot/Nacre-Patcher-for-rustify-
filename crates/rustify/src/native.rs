@@ -139,6 +139,15 @@ pub fn pick_picture() -> Option<String> {
     ask(Some((w!("PNG, JPG, WebP, SVG"), w!("*.png;*.jpg;*.jpeg;*.webp;*.svg"))))
 }
 
+/// Like [`pick_picture`], without the drawings, which are no photos.
+#[cfg(windows)]
+pub fn pick_photo() -> Option<String> {
+    use windows::core::w;
+    ask(Some((w!("PNG, JPG, WebP"), w!("*.png;*.jpg;*.jpeg;*.webp"))))
+}
+#[cfg(not(windows))]
+pub use pick_picture as pick_photo;
+
 #[cfg(windows)]
 pub fn pick_font() -> Option<String> {
     use windows::core::w;

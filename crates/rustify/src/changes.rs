@@ -241,6 +241,31 @@ impl Change {
         }
     }
 }
+/// What went wrong, short enough to be read out: the step, the status and the
+/// reason when Spotify gave one.
+fn why(e: &SpotifyError) -> String {
+    let SpotifyError::Status { status, body } = e else { return "network".into() };
+    let (step, body) = match body.split_once(": ") {
+        Some((step, rest)) if matches!(step, "upload" | "link" | "token") => (step, rest),
+        _ => ("profile", body.as_str()),
+    };
+    let reason = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| Some(v["reason"].as_str()?.chars().filter(|c| !c.is_control()).take(48).collect::<String>()))
+        .filter(|r| !r.is_empty());
+    match reason {
+        Some(reason) => format!("{step} {status}, {reason}"),
+        None => format!("{step} {status}"),
+    }
+}
+#[cfg(test)]
+#[test]
+fn a_refusal_names_its_step() {
+    let refused = |body: &str| SpotifyError::Status { status: 403, body: body.into() };
+    assert_eq!(why(&refused(r#"upload: {"reason":"Missing scope","status":"failed"}"#)), "upload 403, Missing scope");
+    assert_eq!(why(&refused("link: ")), "link 403");
+    assert_eq!(why(&refused("<html>: long page")), "profile 403");
+}
 fn dress(shown: &mut String, art: &mut ImageSet, name: &Option<String>, photo: &Photo) {
     if let Some(name) = name {
         shown.clone_from(name)
@@ -316,14 +341,18 @@ impl Desk {
         });
         let j = self.jobs.clone();
         tokio::spawn(async move {
-            let result = c
-                .apply(&j)
-                .await
-                .map_err(|_| tr("Couldn’t save changes. Refreshing from Spotify."));
+            let profile = matches!(c, Profile(..));
+            let result = c.apply(&j).await.map_err(|e| {
+                if profile {
+                    tr("Spotify did not accept the change ({why}).").replace("{why}", &why(&e))
+                } else {
+                    tr("Couldn’t save changes. Refreshing from Spotify.").to_owned()
+                }
+            });
             j.send(Event::Changed(result));
         });
     }
-    pub fn finish_change(&mut self, ctx: &mut Context, res: Result<Option<String>, &'static str>) {
+    pub fn finish_change(&mut self, ctx: &mut Context, res: Result<Option<String>, String>) {
         let Some(undo) = self.pending.take() else {
             return;
         };

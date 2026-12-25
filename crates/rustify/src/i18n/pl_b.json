@@ -360,5 +360,6 @@
  "Top tracks this month": "Najczęściej słuchane utwory w tym miesiącu",
  "Only you can see what you played most.": "Tylko Ty widzisz, czego słuchasz najczęściej.",
  "The photo needs at least 300 × 300 pixels.": "Zdjęcie musi mieć co najmniej 300 × 300 pikseli.",
- "This image can't be read. Try a PNG, JPG or WebP.": "Nie można odczytać obrazu. Spróbuj PNG, JPG lub WebP."
+ "This image can't be read. Try a PNG, JPG or WebP.": "Nie można odczytać obrazu. Spróbuj PNG, JPG lub WebP.",
+ "Spotify did not accept the change ({why}).": "Spotify nie przyjął zmiany ({why})."
 }

@@ -334,18 +334,28 @@ impl SpClient {
                 jpeg,
                 &[("Content-Type", "image/jpeg"), ("Accept", "application/json")],
             )
-            .await?;
+            .await
+            .map_err(|e| at("upload", e))?;
         let answer: Value = serde_json::from_slice(&answer)?;
         let token = answer["uploadToken"].as_str().filter(|t| !t.is_empty()).ok_or_else(|| SpotifyError::Status {
             status: 200,
-            body: "no upload token for the profile photo".into(),
+            body: "token: none in the answer".into(),
         })?;
-        let url = format!(
-            "{SPCLIENT_BASE}{PATH_IDENTITY_PROFILE_IMAGE}{}/{}",
-            encode_segment(username),
-            encode_segment(token)
-        );
-        self.api.post_bytes_with_headers(&url, Vec::new(), &PROTO_HEADERS).await.map(drop)
+        // Like the official app: nothing in the body, so no type for one.
+        let client = self.client_token_cached().await.ok();
+        let mut headers = vec![
+            ("Accept", "application/json"),
+            ("App-Platform", "Win32"),
+            ("Spotify-App-Version", rustify_proto::DESKTOP_VERSION),
+        ];
+        if let Some(client) = &client {
+            headers.push(("Client-Token", client.as_str()));
+        }
+        self.api
+            .post_bytes_with_headers(&profile_image_url(username, token), Vec::new(), &headers)
+            .await
+            .map(drop)
+            .map_err(|e| at("link", e))
     }
 
     pub async fn remove_profile_image(&self, username: &str) -> Result<(), SpotifyError> {
@@ -938,6 +948,20 @@ const PROTO_HEADERS: [(&str, &str); 3] = [
     ("App-Platform", "Win32"),
 ];
 
+/// The upload token goes into the address the way Spotify gave it. Escaping it
+/// would make it another token.
+fn profile_image_url(username: &str, token: &str) -> String {
+    format!("{SPCLIENT_BASE}{PATH_IDENTITY_PROFILE_IMAGE}{}/{token}", encode_segment(username))
+}
+
+/// Notes in the error which of several requests failed.
+fn at(step: &str, e: SpotifyError) -> SpotifyError {
+    match e {
+        SpotifyError::Status { status, body } => SpotifyError::Status { status, body: format!("{step}: {body}") },
+        e => e,
+    }
+}
+
 fn display_name_request(name: &str) -> Vec<u8> {
     let (mut mask, mut value, mut profile, mut out) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     field_string(&mut mask, 1, "name");
@@ -963,6 +987,14 @@ fn encode_segment(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_upload_token_stays_as_it_came() {
+        let url = profile_image_url("zoé b", "AQ:x+y/z==");
+        assert!(url.ends_with("/identity/v3/profile-image/zo%C3%A9%20b/AQ:x+y/z=="), "{url}");
+        let sent = reqwest::Url::parse(&url).unwrap();
+        assert!(sent.path().ends_with("/AQ:x+y/z=="), "{sent}");
+    }
 
     #[test]
     fn a_new_name_only_changes_the_name() {

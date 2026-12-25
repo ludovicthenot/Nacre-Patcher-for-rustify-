@@ -360,5 +360,6 @@
  "Top tracks this month": "Топ треков за месяц",
  "Only you can see what you played most.": "Только вы видите, что слушали чаще всего.",
  "The photo needs at least 300 × 300 pixels.": "Фото должно быть не меньше 300 × 300 пикселей.",
- "This image can't be read. Try a PNG, JPG or WebP.": "Не удалось прочитать изображение. Попробуйте PNG, JPG или WebP."
+ "This image can't be read. Try a PNG, JPG or WebP.": "Не удалось прочитать изображение. Попробуйте PNG, JPG или WebP.",
+ "Spotify did not accept the change ({why}).": "Spotify не принял изменение ({why})."
 }

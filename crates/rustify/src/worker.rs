@@ -13,7 +13,7 @@ pub enum Event {
     Canvas(String, u64, Result<Option<canvas::CanvasInfo>, ()>),
     Movie(String, u64, Vec<Arc<Vec<u8>>>),
     History(Option<Vec<RecentItem>>),
-    Changed(Result<Option<String>, &'static str>),
+    Changed(Result<Option<String>, String>),
     /// A photo for the profile, or none when the person picked none.
     Portrait(Option<Result<portrait::Import, &'static str>>),
     /// Spotify shows the new name and photo of the profile now.
@@ -270,7 +270,7 @@ impl Jobs {
     pub fn pick_portrait(&self, path: Option<PathBuf>) {
         let j = self.clone();
         tokio::task::spawn_blocking(move || {
-            let path = path.or_else(|| native::pick_picture().map(PathBuf::from));
+            let path = path.or_else(|| native::pick_photo().map(PathBuf::from));
             j.send(Event::Portrait(path.map(|p| portrait::import(&p))))
         });
     }
