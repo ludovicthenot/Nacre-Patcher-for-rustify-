@@ -735,9 +735,14 @@ impl Desk {
                     }
                 }
             }
+            let mine = p.is_current_user || self.my_uri().is_some_and(|me| me == p.uri);
             if !self.morph_hides_hero(ui.ctx.time) {
                 let draw = self.reveal_hero_rect(ui, pic);
-                self.cover(ui, draw, &p.image, true, Icon::User);
+                if mine {
+                    self.my_photo(ui, draw, p);
+                } else {
+                    self.cover(ui, draw, &p.image, true, Icon::User);
+                }
             }
             let x = pic.right() + 26.;
             let iw = (hero.right() - x).max(120.);
@@ -754,6 +759,9 @@ impl Desk {
             } else {
                 p.display_name.as_str()
             };
+            if mine {
+                self.my_name(ui, rect(x, pic.top() + 23., iw, 54.), name, p);
+            }
             text(
                 ui,
                 rect(x, pic.top() + 23., iw, 54.),
@@ -799,8 +807,8 @@ impl Desk {
                     MUTED,
                 );
             }
-            if p.is_current_user || self.my_uri().is_some_and(|me| me == p.uri) {
-                self.my_buttons(ui, vec2(x, pic.top() + 136.), &p.uri);
+            if mine {
+                self.my_buttons(ui, vec2(x, pic.top() + 136.), p);
             } else {
                 let on = p.is_following;
                 let follow_label = if on { tr("Following") } else { tr("Follow") };
@@ -831,6 +839,17 @@ impl Desk {
         if !bio.is_empty() {
             ui.styled_text(&bio, TextStyle::new(14.).wrap(w.min(860.)), MUTED);
             ui.space(4.);
+        }
+        if !p.top_artists.is_empty() {
+            self.shelf(ui, tr("Top artists this month"), &p.top_artists, 4);
+        }
+        if !p.top_tracks.is_empty() {
+            heading(ui, tr("Top tracks this month"));
+            self.tracks(ui, tr("Top tracks this month"), "", &p.top_tracks, None, None, None);
+        }
+        if !p.top_artists.is_empty() || !p.top_tracks.is_empty() {
+            para(ui, tr("Only you can see what you played most."));
+            ui.space(6.);
         }
         if p.public_playlists.is_empty() {
             heading(ui, tr("Public playlists"));

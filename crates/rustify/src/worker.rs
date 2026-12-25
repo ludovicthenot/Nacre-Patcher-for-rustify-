@@ -9,11 +9,15 @@ pub enum Event {
     Saved(String, u64, bool),
     Page(Route, u64, Result<Arc<Page>, &'static str>),
     SearchMore(Route, SearchGroup, u64, Result<SearchData, &'static str>),
-    Art(String, Option<(u32, u32, Vec<u8>, u32, Vec<u8>)>),
+    Art(String, Option<Cover>),
     Canvas(String, u64, Result<Option<canvas::CanvasInfo>, ()>),
     Movie(String, u64, Vec<Arc<Vec<u8>>>),
     History(Option<Vec<RecentItem>>),
     Changed(Result<Option<String>, &'static str>),
+    /// A photo for the profile, or none when the person picked none.
+    Portrait(Option<Result<portrait::Import, &'static str>>),
+    /// Spotify shows the new name and photo of the profile now.
+    Settled(String),
     Picked(Option<String>),
     /// A new picture for the cursor, or none when the file was not readable.
     Cursor(Option<cursor::Import>),
@@ -30,6 +34,29 @@ pub enum Event {
     Credits(String, Result<TrackCredits, &'static str>),
     ConnectTracks(Vec<String>, Vec<Track>),
 }
+/// Width, height, pixels, average colour and the blurred picture.
+pub type Cover = (u32, u32, Vec<u8>, u32, Vec<u8>);
+
+pub fn cover(img: image::DynamicImage) -> Cover {
+    let avg = img.thumbnail_exact(1, 1).to_rgb8().get_pixel(0, 0).0;
+    let mut backdrop = img.thumbnail_exact(80, 80).blur(3.2).to_rgba8().into_raw();
+    // Lift dark covers and preserve the original hue under the contrast scrim.
+    for px in backdrop.chunks_exact_mut(4) {
+        let l = (px[0] as f32 + px[1] as f32 + px[2] as f32) / 3.;
+        for c in &mut px[..3] {
+            *c = (l * 1.12 + (*c as f32 - l) * 1.62).clamp(0., 255.) as u8
+        }
+    }
+    let (w, h, rgba) = if img.width().max(img.height()) > 600 {
+        let thumb = img.thumbnail(600, 600);
+        drop(img);
+        (thumb.width(), thumb.height(), thumb.into_rgba8().into_raw())
+    } else {
+        (img.width(), img.height(), img.into_rgba8().into_raw())
+    };
+    (w, h, rgba, u32::from_be_bytes([0, avg[0], avg[1], avg[2]]), backdrop)
+}
+
 #[derive(Clone)]
 pub struct Jobs {
     pub api: ApiClient,
@@ -136,11 +163,25 @@ impl Jobs {
                 _ => Page::List(load_playlist_for(&sp, api, u, user).await?),
             },
             Route::User(u) => {
-                let (profile, follow) = tokio::join!(
+                let mine = u.strip_prefix("spotify:user:").is_some_and(|name| name == self.user);
+                let top = async {
+                    if mine { load_top_content(api).await.ok() } else { None }
+                };
+                let (profile, follow, top) = tokio::join!(
                     load_user_profile(&sp, u),
-                    actions::is_following_users(api, std::slice::from_ref(u))
+                    actions::is_following_users(api, std::slice::from_ref(u)),
+                    top
                 );
                 let mut profile = profile?;
+                // The page is worth showing without them, too.
+                let top = match top {
+                    None if profile.is_current_user && !mine => load_top_content(api).await.ok(),
+                    top => top,
+                };
+                if let Some((artists, tracks)) = top {
+                    profile.top_artists = artists;
+                    profile.top_tracks = tracks;
+                }
                 if let Ok(f) = follow {
                     if let Some((_, on)) = f.first() {
                         profile.is_following = *on;
@@ -201,29 +242,7 @@ impl Jobs {
                 let data = data?;
                 let img = image::load_from_memory(&data).ok()?;
                 drop(data);
-                let avg = img.thumbnail_exact(1, 1).to_rgb8().get_pixel(0, 0).0;
-                let mut backdrop = img.thumbnail_exact(80, 80).blur(3.2).to_rgba8().into_raw();
-                // Lift dark covers and preserve the original hue under the contrast scrim.
-                for px in backdrop.chunks_exact_mut(4) {
-                    let l = (px[0] as f32 + px[1] as f32 + px[2] as f32) / 3.;
-                    for c in &mut px[..3] {
-                        *c = (l * 1.12 + (*c as f32 - l) * 1.62).clamp(0., 255.) as u8
-                    }
-                }
-                let (w, h, rgba) = if img.width().max(img.height()) > 600 {
-                    let thumb = img.thumbnail(600, 600);
-                    drop(img);
-                    (thumb.width(), thumb.height(), thumb.into_rgba8().into_raw())
-                } else {
-                    (img.width(), img.height(), img.into_rgba8().into_raw())
-                };
-                Some((
-                    w,
-                    h,
-                    rgba,
-                    u32::from_be_bytes([0, avg[0], avg[1], avg[2]]),
-                    backdrop,
-                ))
+                Some(cover(img))
             })
             .await
             .ok()
@@ -247,6 +266,31 @@ impl Jobs {
     pub fn pick_folder(&self) {
         let j = self.clone();
         tokio::task::spawn_blocking(move || j.send(Event::Picked(native::pick_folder())));
+    }
+    pub fn pick_portrait(&self, path: Option<PathBuf>) {
+        let j = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let path = path.or_else(|| native::pick_picture().map(PathBuf::from));
+            j.send(Event::Portrait(path.map(|p| portrait::import(&p))))
+        });
+    }
+    /// Waits until Spotify gives out the new `name`, and another photo than
+    /// `old`. Asked right away it often still answers with the former ones.
+    pub fn settle_profile(&self, uri: String, name: Option<String>, old: Option<ImageSet>) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let urls = |set: &ImageSet| set.sources.iter().map(|s| s.url.clone()).collect::<Vec<_>>();
+            for _ in 0..8 {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                let Ok(now) = actions::load_profile(&j.api).await else { continue };
+                if name.as_ref().is_none_or(|n| *n == now.display_name)
+                    && old.as_ref().is_none_or(|o| urls(o) != urls(&now.avatar))
+                {
+                    break;
+                }
+            }
+            j.send(Event::Settled(uri));
+        });
     }
     pub fn pick_cursor(&self) {
         let j = self.clone();

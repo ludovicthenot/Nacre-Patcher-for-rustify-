@@ -318,6 +318,42 @@ impl SpClient {
             .await
     }
 
+    /// Changes the display name: `UpdateUserProfile{mask{"name"}=1,
+    /// profile{name{value=1}=2}=2}`.
+    pub async fn set_display_name(&self, username: &str, name: &str) -> Result<(), SpotifyError> {
+        let url = format!("{SPCLIENT_BASE}{PATH_IDENTITY_USER_USERNAME}{}", encode_segment(username));
+        self.api.post_bytes_with_headers(&url, display_name_request(name), &PROTO_HEADERS).await.map(drop)
+    }
+
+    /// Uploads a JPEG and makes it the profile photo.
+    pub async fn set_profile_image(&self, username: &str, jpeg: Vec<u8>) -> Result<(), SpotifyError> {
+        let answer = self
+            .api
+            .post_bytes_with_headers(
+                PROFILE_IMAGE_UPLOAD,
+                jpeg,
+                &[("Content-Type", "image/jpeg"), ("Accept", "application/json")],
+            )
+            .await?;
+        let answer: Value = serde_json::from_slice(&answer)?;
+        let token = answer["uploadToken"].as_str().filter(|t| !t.is_empty()).ok_or_else(|| SpotifyError::Status {
+            status: 200,
+            body: "no upload token for the profile photo".into(),
+        })?;
+        let url = format!(
+            "{SPCLIENT_BASE}{PATH_IDENTITY_PROFILE_IMAGE}{}/{}",
+            encode_segment(username),
+            encode_segment(token)
+        );
+        self.api.post_bytes_with_headers(&url, Vec::new(), &PROTO_HEADERS).await.map(drop)
+    }
+
+    pub async fn remove_profile_image(&self, username: &str) -> Result<(), SpotifyError> {
+        self.api
+            .delete(&format!("{SPCLIENT_BASE}{PATH_IDENTITY_PROFILE_IMAGE}{}", encode_segment(username)))
+            .await
+    }
+
     /// `[verified]` GET /user-profile-view/v3/profile/{username}?playlist_limit=...
     /// -> protobuf profile (name, avatar, counts, follow state, playlists).
     pub async fn profile_view_proto(
@@ -896,6 +932,22 @@ pub fn parse_autoplay_context(raw: &[u8]) -> Result<AutoplayContext, SpotifyErro
     Ok(AutoplayContext { uri, title, tracks })
 }
 
+const PROTO_HEADERS: [(&str, &str); 3] = [
+    ("Content-Type", "application/x-protobuf"),
+    ("Accept", "application/x-protobuf"),
+    ("App-Platform", "Win32"),
+];
+
+fn display_name_request(name: &str) -> Vec<u8> {
+    let (mut mask, mut value, mut profile, mut out) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    field_string(&mut mask, 1, "name");
+    field_string(&mut value, 1, name);
+    field_bytes(&mut profile, 2, &value);
+    field_bytes(&mut out, 1, &mask);
+    field_bytes(&mut out, 2, &profile);
+    out
+}
+
 fn encode_segment(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
@@ -911,6 +963,18 @@ fn encode_segment(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_name_only_changes_the_name() {
+        let bytes = display_name_request("Zo\u{e9}");
+        let fields = parse_fields(&bytes).unwrap();
+        let mask = parse_fields(fields[0].bytes).unwrap();
+        assert_eq!((fields[0].num, mask[0].num, mask[0].bytes), (1, 1, &b"name"[..]));
+        let profile = parse_fields(fields[1].bytes).unwrap();
+        assert_eq!((fields[1].num, fields.len(), profile.len(), profile[0].num), (2, 2, 1, 2));
+        let value = parse_fields(profile[0].bytes).unwrap();
+        assert_eq!((value[0].num, value[0].bytes), (1, "Zo\u{e9}".as_bytes()));
+    }
 
     #[test]
     fn parses_autoplay_context_tracks_in_order() {

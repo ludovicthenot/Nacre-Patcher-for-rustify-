@@ -37,6 +37,7 @@ mod nacre;
 mod native;
 mod pages;
 mod playback;
+mod portrait;
 mod scene;
 #[cfg(windows)]
 mod renew;
@@ -535,6 +536,8 @@ impl App for Rustify {
             if p.is_dir() {
                 d.add_folder(p.to_string_lossy().into_owned());
                 d.go(Route::Files)
+            } else if matches!(d.v.menu, Some(menus::Menu::Me(_))) {
+                d.pick_portrait(Some(p.to_path_buf()));
             } else if d.route == Route::Nacre && cursor::is_picture(p) {
                 d.jobs.take_cursor(p.to_path_buf());
             } else if d.route == Route::Studio && cursor::is_picture(p) {

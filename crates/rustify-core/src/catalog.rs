@@ -372,6 +372,12 @@ pub struct UserProfileView {
     pub followers_list: Vec<Card>,
     pub following_list: Vec<Card>,
     pub recent_artists: Vec<Card>,
+    /// What this person played most this month. Only they get to see it.
+    pub top_artists: Vec<Card>,
+    pub top_tracks: Vec<Track>,
+    /// Spotify lets some accounts change neither.
+    pub name_locked: bool,
+    pub image_locked: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -3095,6 +3101,8 @@ pub fn parse_profile_view(bytes: &[u8]) -> Result<UserProfileView, SpotifyError>
         pronouns: proto_string(&fields, 25),
         location: proto_string(&fields, 26),
         bio: proto_string(&fields, 27),
+        name_locked: [12, 29].iter().any(|n| first_varint(&fields, *n).unwrap_or(0) != 0),
+        image_locked: [12, 30].iter().any(|n| first_varint(&fields, *n).unwrap_or(0) != 0),
         ..Default::default()
     };
     for f in &fields {
@@ -3119,6 +3127,43 @@ pub fn parse_profile_view(bytes: &[u8]) -> Result<UserProfileView, SpotifyError>
         .unwrap_or(view.public_playlists.len() as u64)
         .max(view.public_playlists.len() as u64);
     Ok(view)
+}
+
+/// The artists and songs the signed-in person played most this month.
+pub async fn load_top_content(api: &crate::ApiClient) -> Result<(Vec<Card>, Vec<Track>), SpotifyError> {
+    let page = |limit: u32| {
+        serde_json::json!({ "offset": 0, "limit": limit, "sortBy": "AFFINITY", "timeRange": "SHORT_TERM" })
+    };
+    let answer = crate::Pathfinder::new(api.clone())
+        .web(
+            "userTopContent",
+            serde_json::json!({
+                "includeTopArtists": true,
+                "topArtistsInput": page(10),
+                "includeTopTracks": true,
+                "topTracksInput": page(5),
+            }),
+        )
+        .await?;
+    Ok(parse_top_content(&answer))
+}
+
+fn parse_top_content(answer: &Value) -> (Vec<Card>, Vec<Track>) {
+    let items = |list: &str| {
+        answer
+            .pointer(&format!("/data/me/profile/{list}/items"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+    };
+    let artists = items("topArtists").filter_map(parse_card).filter(|c| c.kind == EntityKind::Artist).collect();
+    let tracks = items("topTracks")
+        .filter_map(|i| i.get("data"))
+        .filter(|t| t["__typename"] == "Track")
+        .map(|t| parse_track(t, ""))
+        .filter(|t| !t.uri.is_empty())
+        .collect();
+    (artists, tracks)
 }
 
 /// Loads a public Spotify profile (header, public playlists, followers and
@@ -3885,6 +3930,27 @@ mod tests {
     }
 
     #[test]
+    fn parses_what_was_played_most() {
+        let answer = serde_json::json!({ "data": { "me": { "profile": {
+            "topArtists": { "__typename": "ArtistPageV2", "totalCount": 2, "items": [
+                { "data": { "__typename": "Artist", "uri": "spotify:artist:a", "profile": { "name": "Ilse" } } },
+                { "data": { "__typename": "NotFound" } },
+            ] },
+            "topTracks": { "__typename": "TrackPageV2", "items": [
+                { "data": { "__typename": "Track", "uri": "spotify:track:t", "name": "Song",
+                    "duration": { "totalMilliseconds": 5000 } } },
+                { "data": { "__typename": "RestrictedContent" } },
+            ] },
+        } } } });
+        let (artists, tracks) = parse_top_content(&answer);
+        assert_eq!(artists.len(), 1);
+        assert_eq!(artists[0].title, "Ilse");
+        assert_eq!(tracks.len(), 1);
+        assert_eq!((tracks[0].title.as_str(), tracks[0].duration_ms), ("Song", 5000));
+        assert_eq!(parse_top_content(&serde_json::json!({ "data": { "me": null } })).0.len(), 0);
+    }
+
+    #[test]
     fn parses_profile_view_and_people() {
         use crate::proto::{field_bytes, field_string, field_varint};
         let mut playlist = Vec::new();
@@ -3919,6 +3985,11 @@ mod tests {
         assert_eq!(view.pronouns, "he/him");
         assert_eq!(view.bio, "bio");
         assert_eq!(view.image.sources[0].url, "https://img/u");
+
+        assert!(!view.name_locked && !view.image_locked);
+        field_varint(&mut main, 30, 1);
+        let view = parse_profile_view(&main).unwrap();
+        assert!(!view.name_locked && view.image_locked);
 
         let mut person = Vec::new();
         field_string(&mut person, 1, "spotify:artist:a1");

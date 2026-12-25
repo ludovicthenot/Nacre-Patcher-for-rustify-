@@ -1598,6 +1598,13 @@ impl Desk {
                 Event::Changed(result) => self.finish_change(ctx, result),
                 Event::Picked(Some(path)) => self.add_folder(path),
                 Event::Picked(None) => (),
+                Event::Portrait(picked) => self.take_portrait(ctx, picked),
+                Event::Settled(uri) => {
+                    self.reload(Route::Profile);
+                    if self.pages.contains_key(&Route::User(uri.clone())) {
+                        self.reload(Route::User(uri))
+                    }
+                }
                 Event::Cursor(Some(import)) => {
                     self.extra.bar.cursor = meter::PICTURE;
                     self.take_import(ctx, import)

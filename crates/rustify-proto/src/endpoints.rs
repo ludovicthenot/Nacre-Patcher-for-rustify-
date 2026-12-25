@@ -19,6 +19,11 @@ pub const PATH_ROOTLIST_CHANGES: &str = "/rootlist/changes";
 pub const PATH_PLAYLIST_CHANGES: &str = "/changes";
 /// `[verified]` GET with Bearer token -> protobuf user profile.
 pub const PATH_IDENTITY_USER_USERNAME: &str = "/identity/v3/user/username/";
+/// POST `{username}/{upload token}` takes a new profile photo, DELETE
+/// `{username}` removes it.
+pub const PATH_IDENTITY_PROFILE_IMAGE: &str = "/identity/v3/profile-image/";
+/// Takes the bytes of a photo and answers with an upload token.
+pub const PROFILE_IMAGE_UPLOAD: &str = "https://image-upload.spotify.com/v4/user-profile";
 /// `[verified]` spclient `/user-profile-view/v3` profile/followers/following.
 pub const PATH_USER_PROFILE_V3: &str = "/user-profile-view/v3/profile/";
 /// `[verified]` POST persisted GraphQL query with Bearer token.

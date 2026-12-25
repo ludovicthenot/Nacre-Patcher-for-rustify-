@@ -28,6 +28,8 @@ pub enum Menu {
     Library(LibraryItem),
     Details(String, String, bool),
     Move(String),
+    /// The own profile, while it is edited.
+    Me(Box<portrait::Draft>),
 }
 impl Menu {
     pub fn track(t: Track, src: Option<(String, String)>) -> Self {
@@ -67,6 +69,7 @@ impl Menu {
             Move(u) => format!("move:{u}"),
             Logout => "logout".into(),
             Clear => "clear".into(),
+            Me(_) => "me".into(),
         }
     }
     pub fn same_target(&self, other: &Self) -> bool {
@@ -616,8 +619,10 @@ impl Desk {
     }
 
     fn menu_dims(&self, ctx: &Context, m: &Menu, entries: &[Entry]) -> (f32, f32, f32) {
-        let dialog = matches!(m, Edit { .. } | Delete(..) | Clear);
-        let w = if dialog {
+        let dialog = matches!(m, Edit { .. } | Delete(..) | Clear | Me(_));
+        let w = if matches!(m, Me(_)) {
+            484.
+        } else if dialog {
             428.
         } else if matches!(m, Song(..)) || matches!(m, Artist { .. }) {
             286.
@@ -634,6 +639,7 @@ impl Desk {
             Edit { uri, folder, .. } if !uri.is_empty() && !*folder => 300.,
             Edit { .. } => 200.,
             Delete(..) | Clear => 206.,
+            Me(_) => 324.,
             _ => (content + pad * 2. + 2.).clamp(62., (ctx.screen.height() - 24.).max(62.)),
         };
         (w, h, pad)
@@ -745,7 +751,7 @@ impl Desk {
                 .find(|(rect, _)| rect.contains(pointer))
                 .map(|(_, menu)| menu.clone());
             let (w, h, _) = self.menu_dims(ctx, &m, &entries);
-            let area = if matches!(m, Edit { .. } | Delete(..) | Clear | Logout) {
+            let area = if matches!(m, Edit { .. } | Delete(..) | Clear | Logout | Me(_)) {
                 Rect::from_center_size(ctx.screen.center(), vec2(w, h))
             } else {
                 Rect::from_min_size(self.v.menu_pos, vec2(w, h))
@@ -826,7 +832,7 @@ impl Desk {
             ctx.set_focus(None);
             ctx.request_repaint();
         }
-        let dialog = matches!(m, Edit { .. } | Delete(..) | Clear);
+        let dialog = matches!(m, Edit { .. } | Delete(..) | Clear | Me(_));
         let (w, h, pad) = self.menu_dims(ctx, &m, &entries);
         let area = if dialog {
             Rect::from_center_size(ctx.screen.center(), vec2(w, h))
@@ -895,7 +901,7 @@ impl Desk {
                         );
                         let r = ui.add(TextEdit::new(name).width(a.width()).hint(tr("Name")));
                         if self.v.menu_focus {
-                            ui.ctx.set_focus(Some(r.id));
+                            TextEdit::focus_end(ui.ctx, r.id, name);
                             self.v.menu_focus = false;
                         }
                         if !*folder && !create {
@@ -919,6 +925,11 @@ impl Desk {
                                     desc.trim().into(),
                                 )
                             }))
+                        }
+                    }
+                    Me(draft) => {
+                        if let Some(change) = self.me_dialog(ui, a, draft, &mut close) {
+                            selected = Some(Do::Change(change));
                         }
                     }
                     Delete(..) | Clear => {
@@ -1647,7 +1658,7 @@ fn sign_out_dialog(
         })
 }
 
-fn buttons(ui: &mut Ui, a: Rect, ok: &str, close: &mut bool) -> bool {
+pub fn buttons(ui: &mut Ui, a: Rect, ok: &str, close: &mut bool) -> bool {
     let b = rect(a.right() - 114., a.bottom() - 39., 114., 39.);
     if pill(
         ui,

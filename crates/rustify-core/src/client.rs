@@ -159,6 +159,20 @@ impl ApiClient {
         decode_bytes(resp).await
     }
 
+    pub async fn delete(&self, url: &str) -> Result<(), SpotifyError> {
+        let resp = self
+            .send_auth(|token| {
+                self.http
+                    .request(Method::DELETE, url)
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .header(USER_AGENT, SPOTIFY_UA)
+                    .header("App-Platform", "Win32")
+                    .header("Spotify-App-Version", SPOTIFY_DESKTOP_VERSION)
+            })
+            .await?;
+        decode_bytes(resp).await.map(drop)
+    }
+
     /// Unauthenticated GET with caller-provided headers (e.g. CDN audio).
     pub async fn get_public_bytes(
         &self,

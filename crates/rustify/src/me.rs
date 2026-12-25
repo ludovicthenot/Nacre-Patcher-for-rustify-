@@ -2,6 +2,7 @@
 //! they see on their own profile.
 use crate::*;
 use meter::{MINT, ROSE, SKY};
+use portrait::{Draft, Photo};
 use rust_glass::paint::{Knot, Painter};
 use std::f32::consts::TAU;
 
@@ -71,13 +72,7 @@ impl Desk {
         let size = b.width() * (1. - 0.05 * down);
         let photo = Rect::from_center_size(c, Vec2::splat(size - 7. + open));
         match &user {
-            // Without a photo the first letter of the name stands in for it.
-            Some((_, name, avatar)) if avatar.sources.is_empty() && !name.trim().is_empty() => {
-                let first: String = name.trim().chars().take(1).flat_map(char::to_uppercase).collect();
-                ui.painter().gradient(photo, Corner::Capsule, ROSE.lerp(SKY, 0.5), SKY.lerp(MINT, 0.35), vec2(0.5, 1.));
-                center(ui, photo, &first, 16., Weight::Bold, Color::hex(0x17131f));
-            }
-            Some((_, _, avatar)) => self.cover(ui, photo, avatar, true, Icon::User),
+            Some((_, name, avatar)) => self.face(ui, photo, name, avatar),
             None => {
                 let mut p = ui.painter();
                 p.fill(photo, Corner::Capsule, Color::white(0.08));
@@ -110,7 +105,9 @@ impl Desk {
             if self.errors.contains_key(&page) {
                 self.reload(page.clone());
             }
-            self.morph_open(page, avatar, true, Icon::User, photo);
+            if avatar.sources.is_empty() || !self.morph_open(page.clone(), avatar, true, Icon::User, photo) {
+                self.go(page);
+            }
         } else if self.errors.contains_key(&Route::Profile) {
             self.v.me_wanted = None;
             self.v.next_transition = Some(Transition::SlideX(1.));
@@ -118,8 +115,127 @@ impl Desk {
         }
     }
 
+    /// The photo, or the first letter of the name where there is none.
+    fn face(&mut self, ui: &mut Ui, a: Rect, name: &str, art: &ImageSet) {
+        let first: String = name.trim().chars().take(1).flat_map(char::to_uppercase).collect();
+        if !art.sources.is_empty() || first.is_empty() {
+            self.cover(ui, a, art, true, Icon::User);
+            return;
+        }
+        ui.painter().gradient(a, Corner::Capsule, ROSE.lerp(SKY, 0.5), SKY.lerp(MINT, 0.35), vec2(0.5, 1.));
+        center(ui, a, &first, a.width() * 0.44, Weight::Bold, Color::hex(0x17131f));
+    }
+
+    /// A photo that can be changed: under the pointer it says so.
+    fn face_button(&mut self, ui: &mut Ui, a: Rect, name: &str, art: &ImageSet, busy: bool) -> bool {
+        let (r, t) = hit(ui, "my-photo", a, tr("Choose a photo"));
+        let down = press(ui, &r);
+        let a = a.shrink(a.width() * 0.012 * down);
+        self.face(ui, a, name, art);
+        let t = ui.ctx.animate_bool(r.id.with("busy"), busy, Tuning::new(0.3, 1.)).clamp(0., 1.).max(t);
+        if t > 0.001 {
+            ui.painter().fill(a, Corner::Capsule, Color::black(0.56 * t));
+            let c = a.center();
+            if busy {
+                let turn = if self.extra.reduce { 0. } else { (ui.ctx.time * 5. % TAU as f64) as f32 };
+                halo(&mut ui.painter(), c, 13., 2.2, turn, 0.4, t);
+                ui.ctx.request_repaint();
+            } else {
+                let rise = 5. * (1. - t);
+                ui.painter().icon(c - vec2(0., 11. - rise), 24., Icon::Camera, WHITE.fade(t));
+                let line = rect(a.left(), c.y + 6. + rise, a.width(), 22.);
+                center(ui, line, tr("Choose a photo"), 12.5, Weight::Semibold, WHITE.fade(t));
+            }
+        }
+        r.clicked() && !busy
+    }
+
+    pub(crate) fn my_photo(&mut self, ui: &mut Ui, a: Rect, p: &UserProfileView) {
+        if p.image_locked {
+            self.face(ui, a, &p.display_name, &p.image);
+        } else if self.face_button(ui, a, &p.display_name, &p.image, false) {
+            self.edit_me(ui.ctx, true);
+        }
+    }
+
+    /// What lies under the name: it opens the dialog, and shows a pencil.
+    pub(crate) fn my_name(&mut self, ui: &mut Ui, a: Rect, name: &str, p: &UserProfileView) {
+        if p.name_locked {
+            return;
+        }
+        let w = (ui.ctx.measure(name, 38., Weight::Bold).x + 44.).min(a.width());
+        let a = rect(a.left(), a.top(), w, a.height());
+        let (r, t) = hit(ui, "my-name", a, tr("Edit profile"));
+        if t > 0.001 {
+            let at = vec2(a.right() - 18. - 6. * (1. - t), a.center().y + 3.);
+            ui.painter().icon(at, 19., Icon::Pencil, WHITE.fade(0.75 * t));
+        }
+        if r.clicked() {
+            self.edit_me(ui.ctx, false);
+        }
+    }
+
+    /// The dialog that edits the profile. It gives back what to send.
+    pub(crate) fn me_dialog(&mut self, ui: &mut Ui, a: Rect, draft: &mut Draft, close: &mut bool) -> Option<changes::Change> {
+        const LONGEST: usize = 32;
+        heading(ui, tr("Edit profile"));
+        let photo = sub(a, 0., 50., 136., 136.);
+        let art = draft.shown();
+        let mut pick = false;
+        if draft.image_locked {
+            self.face(ui, photo, &draft.name, &art);
+        } else {
+            pick = self.face_button(ui, photo, &draft.name, &art, draft.picking);
+        }
+        let side = sub(a, 162., 54., a.width() - 162., 120.);
+        text(ui, sub(side, 2., 0., side.width(), 20.), tr("Name"), 13., Weight::Semibold, MUTED);
+        let field = sub(side, 0., 25., side.width(), 42.);
+        if draft.name_locked {
+            text(ui, field, &draft.name, 17., Weight::Semibold, WHITE);
+        } else {
+            let r = ui.in_rect("my-name", field, |ui| {
+                ui.add(TextEdit::new(&mut draft.name).width(field.width()).hint(tr("Name")))
+            });
+            if std::mem::take(&mut self.v.menu_focus) {
+                TextEdit::focus_end(ui.ctx, r.id, &draft.name);
+            }
+            if let Some((end, _)) = draft.name.char_indices().nth(LONGEST) {
+                draft.name.truncate(end);
+            }
+        }
+        if !draft.image_locked && !art.sources.is_empty() {
+            let label = tr("Remove photo");
+            let w = ui.ctx.measure(label, 14., Weight::Semibold).x + 51.;
+            if pill(ui, "my-photo-off", sub(side, 0., 82., w, 36.), label, Some(Icon::Trash), false) {
+                draft.photo = if draft.art.sources.is_empty() { Photo::Keep } else { Photo::Remove };
+                draft.note = None;
+            }
+        }
+        let (note, color) = match draft.note {
+            Some(note) => (note, DANGER),
+            None => (tr("Your name and photo change everywhere on Spotify."), MUTED),
+        };
+        text(ui, sub(a, 0., 200., a.width(), 22.), note, 13., Weight::Medium, color);
+        let save = menus::buttons(ui, a, tr("Save"), close);
+        if pick {
+            // The menu is out of its place while it is drawn.
+            draft.picking = true;
+            self.jobs.pick_portrait(None);
+        }
+        if !save || draft.picking || draft.name.trim().is_empty() && !draft.name_locked {
+            return None;
+        }
+        if self.pending.is_some() {
+            draft.note = Some(tr("Wait for the current edit to finish"));
+            return None;
+        }
+        let change = draft.change();
+        *close |= change.is_none();
+        change
+    }
+
     /// Where other profiles have a button to follow them.
-    pub(crate) fn my_buttons(&mut self, ui: &mut Ui, at: Vec2, uri: &str) {
+    pub(crate) fn my_buttons(&mut self, ui: &mut Ui, at: Vec2, p: &UserProfileView) {
         let mut x = at.x;
         let mut button = |ui: &mut Ui, key: &str, label: &str, icon: Icon| {
             let w = ui.ctx.measure(label, 14., Weight::Semibold).x + 51.;
@@ -127,8 +243,11 @@ impl Desk {
             x += w + 10.;
             pill(ui, key, b, label, Some(icon), false)
         };
+        if !(p.name_locked && p.image_locked) && button(ui, "my-edit", tr("Edit profile"), Icon::Pencil) {
+            self.edit_me(ui.ctx, false);
+        }
         if button(ui, "my-link", tr("Copy link"), Icon::Link) {
-            menus::copy(ui.ctx, uri);
+            menus::copy(ui.ctx, &p.uri);
         }
         if button(ui, "my-settings", tr("Settings"), Icon::Gear) {
             self.navigate_side(Route::Settings, 7);

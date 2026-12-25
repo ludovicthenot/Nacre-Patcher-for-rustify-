@@ -142,6 +142,12 @@ impl<'a> TextEdit<'a> {
     pub fn new(text: &'a mut String) -> Self {
         Self { text, hint: "", icon: None, password: false, rows: 1, width: None, clear_button: false, bare: false }
     }
+    /// Focuses the field `id` with the caret behind its `text`.
+    pub fn focus_end(ctx: &mut crate::context::Context, id: crate::Id, text: &str) {
+        let blink = ctx.time;
+        ctx.set(id, Edit { cursor: text.len(), anchor: text.len(), scroll: 0.0, blink });
+        ctx.set_focus(Some(id));
+    }
     /// Shows `hint` while the field is empty.
     pub fn hint(mut self, hint: &'a str) -> Self {
         self.hint = hint;

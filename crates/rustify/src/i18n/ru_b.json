@@ -351,5 +351,14 @@
  "Windows did not allow that.": "Windows не разрешила это сделать.",
  "Rustify gets ready in the tray when you sign in to Windows. Windows lists it under Startup apps, too.": "Rustify запускается в трее при входе в Windows. Windows также показывает его среди автозагружаемых приложений.",
  "Lyrics in the dock": "Текст песни в доке",
- "At rest it shows the line that is sung, and the name in between.": "В покое он показывает строку, которую поют, а между ними — название."
+ "At rest it shows the line that is sung, and the name in between.": "В покое он показывает строку, которую поют, а между ними — название.",
+ "Edit profile": "Изменить профиль",
+ "Choose a photo": "Выбрать фото",
+ "Remove photo": "Удалить фото",
+ "Your name and photo change everywhere on Spotify.": "Имя и фото изменятся во всём Spotify.",
+ "Top artists this month": "Топ исполнителей за месяц",
+ "Top tracks this month": "Топ треков за месяц",
+ "Only you can see what you played most.": "Только вы видите, что слушали чаще всего.",
+ "The photo needs at least 300 × 300 pixels.": "Фото должно быть не меньше 300 × 300 пикселей.",
+ "This image can't be read. Try a PNG, JPG or WebP.": "Не удалось прочитать изображение. Попробуйте PNG, JPG или WebP."
 }

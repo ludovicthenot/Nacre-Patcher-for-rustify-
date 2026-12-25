@@ -15,7 +15,10 @@ pub enum Change {
     Remove(String, String),
     Move(String, String, Position),
     Place(String, Root),
+    /// The own profile: its address, a new name and what happens to the photo.
+    Profile(String, Option<String>, Photo),
 }
+use portrait::Photo;
 use Change::*;
 pub struct Undo {
     pages: Pages,
@@ -23,6 +26,7 @@ pub struct Undo {
     delete: Option<String>,
     message: &'static str,
     membership: Option<(String, bool)>,
+    profile: Option<(String, Option<String>, Option<ImageSet>)>,
 }
 impl Change {
     fn message(&self) -> &'static str {
@@ -39,7 +43,7 @@ impl Change {
             Pin(_, false) => tr("Unpinned"),
             Create(_, true) => tr("Folder created"),
             Create(_, false) => tr("Playlist created"),
-            Edit(..) => tr("Changes saved"),
+            Edit(..) | Profile(..) => tr("Changes saved"),
             Public(_, true) => tr("Made public"),
             Public(_, false) => tr("Made private"),
             Delete(_) => tr("Removed from library"),
@@ -99,12 +103,24 @@ impl Change {
             Remove(u, id) => actions::remove_from_playlist(a, &u, &[id]).await?,
             Move(u, id, pos) => actions::move_playlist_items(a, &u, &[id], pos).await?,
             Place(u, pos) => actions::move_in_rootlist(a, user, &[u], pos).await?,
+            Profile(_, name, photo) => {
+                let sp = SpClient::new(a.clone());
+                match photo {
+                    Photo::Keep => (),
+                    Photo::New(p) => sp.set_profile_image(user, p.jpeg.to_vec()).await?,
+                    Photo::Remove => sp.remove_profile_image(user).await?,
+                }
+                if let Some(name) = name {
+                    sp.set_display_name(user, &name).await?
+                }
+            }
         }
         Ok(None)
     }
     fn keys(&self) -> Vec<Route> {
         match self {
             Follow(u, _) => vec![Route::User(u.clone())],
+            Profile(u, ..) => vec![Route::User(u.clone()), Route::Profile],
             Like(..) => vec![Route::item(LIKED), Route::library()],
             Add(u, _) | Remove(u, _) | Move(u, ..) | Edit(u, ..) | Public(u, _)
                 if !u.contains(":folder:") =>
@@ -119,6 +135,14 @@ impl Change {
             Page::User(p) => {
                 if let Follow(_, value) = self {
                     p.is_following = *value
+                }
+                if let Profile(_, name, photo) = self {
+                    dress(&mut p.display_name, &mut p.image, name, photo)
+                }
+            }
+            Page::Profile(p) => {
+                if let Profile(_, name, photo) = self {
+                    dress(&mut p.display_name, &mut p.avatar, name, photo)
                 }
             }
             Page::Library(lib) => {
@@ -217,6 +241,16 @@ impl Change {
         }
     }
 }
+fn dress(shown: &mut String, art: &mut ImageSet, name: &Option<String>, photo: &Photo) {
+    if let Some(name) = name {
+        shown.clone_from(name)
+    }
+    match photo {
+        Photo::Keep => (),
+        Photo::New(p) => *art = p.art(),
+        Photo::Remove => *art = ImageSet::default(),
+    }
+}
 impl Desk {
     pub fn change(&mut self, ctx: &mut Context, c: Change) {
         if self.pending.is_some() {
@@ -224,7 +258,7 @@ impl Desk {
             return;
         }
         let mut keys = c.keys();
-        if !matches!(c, Like(..) | Follow(..) | Add(..) | Remove(..) | Move(..)) {
+        if !matches!(c, Like(..) | Follow(..) | Add(..) | Remove(..) | Move(..) | Profile(..)) {
             keys.extend(
                 self.pages
                     .keys()
@@ -259,7 +293,17 @@ impl Desk {
         } else {
             None
         };
+        let profile = if let Profile(u, name, photo) = &c {
+            let old = match old.get(&Route::Profile).map(AsRef::as_ref) {
+                Some(Page::Profile(p)) if !matches!(photo, Photo::Keep) => Some(p.avatar.clone()),
+                _ => None,
+            };
+            Some((u.clone(), name.clone(), old))
+        } else {
+            None
+        };
         self.pending = Some(Undo {
+            profile,
             pages: old,
             keys,
             delete: if let Delete(u) = &c {
@@ -299,6 +343,11 @@ impl Desk {
             }
             Ok(new) => {
                 ctx.toast(Some(Icon::Check), undo.message);
+                if let Some((uri, name, old)) = undo.profile {
+                    // The pages already show it. Spotify needs a moment.
+                    self.jobs.settle_profile(uri, name, old);
+                    return;
+                }
                 if let Some(u) = undo.delete {
                     self.pages.remove(&Route::item(&u));
                     self.pages.remove(&Route::Library(u.clone()));

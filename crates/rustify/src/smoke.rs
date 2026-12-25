@@ -2427,6 +2427,11 @@ async fn own_profile() {
         public_playlists: cards(0, false),
         followers_list: cards(3, true),
         recent_artists: cards(5, true),
+        top_artists: cards(1, true),
+        top_tracks: match app.desk.pages.values().find_map(|p| if let Page::List(l) = p.as_ref() { Some(l) } else { None }) {
+            Some(l) => l.tracks[3..8].to_vec(),
+            None => panic!("the list of the demo"),
+        },
         ..Default::default()
     };
     let user = |art: &ImageSet| rustify_core::actions::UserProfile {
@@ -2483,6 +2488,46 @@ async fn own_profile() {
         image::imageops::replace(&mut film, &part, i as i64 * 360, 0);
     }
     film.save(dir.join("me-bubble.png")).unwrap();
+
+    // The photo and the name under the pointer, and the dialog of the name.
+    host.step(&mut app, 0.016, &[E::PointerMoved(vec2(376., 218.))]);
+    run(&mut host, &mut app, 0.6);
+    shot(&host).save(dir.join("me-photo.png")).unwrap();
+    host.step(&mut app, 0.016, &[E::PointerMoved(vec2(560., 184.))]);
+    run(&mut host, &mut app, 0.6);
+    shot(&host).save(dir.join("me-name.png")).unwrap();
+    host.step(&mut app, 0.016, &[E::PointerDown]);
+    host.step(&mut app, 0.016, &[E::PointerUp]);
+    run(&mut host, &mut app, 0.6);
+    shot(&host).save(dir.join("me-dialog.png")).unwrap();
+    let file = dir.join("me-new.png");
+    image::RgbaImage::from_fn(900, 640, |x, y| image::Rgba([(x / 4) as u8, 90, (y / 3) as u8, 255])).save(&file).unwrap();
+    app.desk.take_portrait(&mut host.ctx, Some(portrait::import(&file)));
+    let Some(menus::Menu::Me(draft)) = &mut app.desk.v.menu else { panic!("the dialog") };
+    assert!(matches!(draft.photo, portrait::Photo::New(_)));
+    draft.name = "Ilse V.".into();
+    run(&mut host, &mut app, 0.6);
+    shot(&host).save(dir.join("me-dialog-new.png")).unwrap();
+    // Without a network the save fails, and the page goes back.
+    host.step(&mut app, 0.016, &[E::PointerMoved(vec2(1340. / 2. + 484. / 2. - 22. - 57., 422. + 162. - 22. - 19.))]);
+    host.step(&mut app, 0.016, &[E::PointerDown]);
+    host.step(&mut app, 0.016, &[E::PointerUp]);
+    let name = |app: &Scripted| match app.desk.pages[&route].as_ref() {
+        Page::User(p) => p.display_name.clone(),
+        _ => String::new(),
+    };
+    run(&mut host, &mut app, 0.3);
+    assert_eq!(name(&app), "Ilse V.");
+    shot(&host).save(dir.join("me-saved.png")).unwrap();
+    for _ in 0..100 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        run(&mut host, &mut app, 0.02);
+        if app.desk.pending.is_none() {
+            break;
+        }
+    }
+    assert_eq!(name(&app), "Ilse Varga");
+    app.desk.loading.clear();
     app.desk.history_back();
     assert!(app.desk.route == Route::home());
 }

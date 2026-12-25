@@ -1269,8 +1269,9 @@ impl Desk {
         if big && (shade < 0.05 || self.art.tilt.is_some()) {
             // A card that turns throws its shadow to the other side.
             let lean = self.art.tilt.unwrap_or_default();
-            // What the card covers for sure, however it is turned.
-            let covered = a.shrink(a.width().min(a.height()) * if self.art.tilt.is_some() { 0.16 } else { 0.07 });
+            // What the card covers for sure, however it is turned. The square
+            // inside a circle is smaller than the one inside a rounded card.
+            let covered = a.shrink(a.width().min(a.height()) * if round || self.art.tilt.is_some() { 0.16 } else { 0.07 });
             let a = a.translate(vec2(-lean.y, lean.x) * 60.);
             let black = Color::black(0.38);
             if alpha_mul >= 1. {

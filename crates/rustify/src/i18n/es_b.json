@@ -351,5 +351,14 @@
  "Windows did not allow that.": "Windows no lo ha permitido.",
  "Rustify gets ready in the tray when you sign in to Windows. Windows lists it under Startup apps, too.": "Rustify se prepara en la bandeja al iniciar sesión en Windows. Windows también lo muestra en las aplicaciones de arranque.",
  "Lyrics in the dock": "Letra en el dock",
- "At rest it shows the line that is sung, and the name in between.": "En reposo muestra la frase que se canta y, entre medias, el título."
+ "At rest it shows the line that is sung, and the name in between.": "En reposo muestra la frase que se canta y, entre medias, el título.",
+ "Edit profile": "Editar perfil",
+ "Choose a photo": "Elegir foto",
+ "Remove photo": "Quitar foto",
+ "Your name and photo change everywhere on Spotify.": "Tu nombre y tu foto cambian en todo Spotify.",
+ "Top artists this month": "Artistas más escuchados este mes",
+ "Top tracks this month": "Canciones más escuchadas este mes",
+ "Only you can see what you played most.": "Solo tú ves lo que más has escuchado.",
+ "The photo needs at least 300 × 300 pixels.": "La foto necesita al menos 300 × 300 píxeles.",
+ "This image can't be read. Try a PNG, JPG or WebP.": "No se puede leer la imagen. Prueba con PNG, JPG o WebP."
 }
