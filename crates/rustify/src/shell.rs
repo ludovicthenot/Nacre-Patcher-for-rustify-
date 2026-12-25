@@ -481,26 +481,7 @@ impl Desk {
         let b = rect(a.right() - 42., y - 21., 42., 42.);
         region(ctx, "tools", a, |ui| {
             ui.opacity = chrome;
-            let (r, t) = hit(ui, "me", b, tr("Profile and settings"));
-            ui.painter().stroke(
-                b.expand(2.),
-                Corner::Capsule,
-                1.,
-                Color::white(0.3 + t * 0.6),
-            );
-            if let Some(p) = self.pages.get(&Route::Profile).cloned() {
-                if let Page::Profile(user) = p.as_ref() {
-                    self.cover(ui, b, &user.avatar, true, Icon::User)
-                }
-            } else {
-                ui.painter().icon(b.center(), 23., Icon::User, WHITE)
-            }
-            if r.clicked() {
-                if self.route != Route::Settings {
-                    self.v.next_transition = Some(Transition::SlideX(1.0));
-                }
-                self.go(Route::Settings)
-            }
+            self.me(ui, b)
         });
     }
     fn side(&mut self, ui: &mut Ui, narrow: bool) {

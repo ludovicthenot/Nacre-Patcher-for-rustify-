@@ -549,6 +549,10 @@ pub struct View {
     pub page_in_at: f64,
     pub cover_morph: Option<CoverMorph>,
     pub morph_back: Option<MorphBack>,
+    /// The page on which the person asked for their profile, until it is known.
+    pub me_wanted: Option<Route>,
+    /// Where the bubble of the person stands.
+    pub me_at: Option<Rect>,
     pub hero_current: Option<(Route, Rect)>,
     pub rendering_old: bool,
     pub search_history_open: bool,

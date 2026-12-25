@@ -190,7 +190,7 @@ enum Do {
 }
 use Menu::*;
 
-fn copy(ctx: &mut Context, uri: &str) {
+pub fn copy(ctx: &mut Context, uri: &str) {
     let link = uri.strip_prefix("spotify:").map_or_else(
         || uri.to_owned(),
         |s| format!("https://open.spotify.com/{}", s.replace(':', "/")),

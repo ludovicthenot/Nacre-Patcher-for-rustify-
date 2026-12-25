@@ -2403,3 +2403,86 @@ async fn idle_cost() {
         println!("{name}: {:.0} frames a second, {:.2} ms each, {:.1} % of a core", frames as f32 / 4., ms / frames.max(1) as f32, ms / 40.);
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "draws the bubble and the page of the own profile on a GPU into RUSTIFY_DEMO_DIR"]
+async fn own_profile() {
+    const S: f32 = 1.5;
+    const W: u32 = 2010;
+    const H: u32 = 1266;
+    let dir = PathBuf::from(std::env::var_os("RUSTIFY_DEMO_DIR").expect("RUSTIFY_DEMO_DIR"));
+    let (mut host, mut app, _, _) = demo_set(W, H, S).await;
+    let me = "spotify:user:demo";
+    let Some(Page::Home(home)) = app.desk.pages.get(&Route::home()).map(|p| p.as_ref().clone()) else { panic!() };
+    let cards = |from: usize, round: bool| -> Vec<Card> {
+        home.sections[1].cards.iter().skip(from).map(|c| Card { round, ..c.clone() }).collect()
+    };
+    let view = rustify_core::catalog::UserProfileView {
+        uri: me.into(),
+        display_name: "Ilse Varga".into(),
+        image: cards(2, true)[0].art.clone(),
+        followers: 38,
+        following: 21,
+        is_current_user: true,
+        public_playlists: cards(0, false),
+        followers_list: cards(3, true),
+        recent_artists: cards(5, true),
+        ..Default::default()
+    };
+    let user = |art: &ImageSet| rustify_core::actions::UserProfile {
+        uri: me.into(),
+        display_name: view.display_name.clone(),
+        avatar: art.clone(),
+        ..Default::default()
+    };
+    let known = Arc::new(Page::Profile(user(&view.image)));
+    let route = Route::User(me.into());
+    let shot = |h: &Headless| image::RgbaImage::from_raw(W, H, h.pixels()).unwrap();
+    let run = |host: &mut Headless, app: &mut Scripted, seconds: f32| {
+        for _ in 0..(seconds * 120.).round() as usize {
+            host.step(app, 1. / 120., &[]);
+        }
+    };
+    let mut strip = Vec::new();
+    // Not known yet, known without a photo, and known.
+    host.step(&mut app, 0.016, &[E::Focus(true), E::PointerMoved(vec2(700., 500.))]);
+    app.desk.loading.insert(Route::Profile, app.desk.serial);
+    run(&mut host, &mut app, 1.);
+    strip.push(shot(&host));
+    app.desk.loading.clear();
+    app.desk.pages.insert(Route::Profile, Arc::new(Page::Profile(user(&ImageSet::default()))));
+    run(&mut host, &mut app, 1.5);
+    strip.push(shot(&host));
+    app.desk.pages.insert(Route::Profile, known);
+    app.desk.pages.insert(route.clone(), Arc::new(Page::User(view)));
+    run(&mut host, &mut app, 1.5);
+    strip.push(shot(&host));
+    strip[2].save(dir.join("me-home.png")).unwrap();
+    let at = app.desk.v.me_at.expect("the bubble").center();
+    host.step(&mut app, 0.016, &[E::PointerMoved(at)]);
+    for wait in [0.08, 0.1, 0.8] {
+        run(&mut host, &mut app, wait);
+        strip.push(shot(&host));
+    }
+    host.step(&mut app, 0.016, &[E::PointerDown]);
+    run(&mut host, &mut app, 0.1);
+    strip.push(shot(&host));
+    host.step(&mut app, 0.016, &[E::PointerUp]);
+    assert!(app.desk.route == route, "a click opens the profile, not the settings");
+    for n in 0..3 {
+        run(&mut host, &mut app, 0.07);
+        shot(&host).save(dir.join(format!("me-open-{n}.png"))).unwrap();
+    }
+    run(&mut host, &mut app, 1.5);
+    shot(&host).save(dir.join("me-page.png")).unwrap();
+    let (x, y) = ((at.x * S) as u32 - 45, (at.y * S) as u32 - 45);
+    let mut film = image::RgbaImage::new(90 * 4 * strip.len() as u32, 90 * 4);
+    for (i, frame) in strip.iter().enumerate() {
+        let part = image::imageops::crop_imm(frame, x, y, 90, 90).to_image();
+        let part = image::imageops::resize(&part, 360, 360, image::imageops::FilterType::CatmullRom);
+        image::imageops::replace(&mut film, &part, i as i64 * 360, 0);
+    }
+    film.save(dir.join("me-bubble.png")).unwrap();
+    app.desk.history_back();
+    assert!(app.desk.route == Route::home());
+}

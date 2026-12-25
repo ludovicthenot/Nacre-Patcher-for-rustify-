@@ -30,6 +30,7 @@ mod canvas_codec;
 mod changes;
 mod library;
 mod look;
+mod me;
 mod menus;
 mod meter;
 mod nacre;

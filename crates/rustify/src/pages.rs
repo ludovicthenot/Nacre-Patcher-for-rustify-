@@ -723,7 +723,8 @@ impl Desk {
     fn user_page(&mut self, ui: &mut Ui, p: &UserProfileView) {
         let w = ui.available_width();
         let z = (w * 0.17).clamp(118., 178.);
-        let hero = row(ui, z + 16.);
+        // The buttons end below a small picture.
+        let hero = row(ui, (z + 16.).max(184.));
         if hero.intersects(&ui.clip) {
             let pic = rect(hero.left() + 3., hero.top() + 4., z, z);
             if !self.v.rendering_old {
@@ -798,7 +799,9 @@ impl Desk {
                     MUTED,
                 );
             }
-            if !p.is_current_user {
+            if p.is_current_user || self.my_uri().is_some_and(|me| me == p.uri) {
+                self.my_buttons(ui, vec2(x, pic.top() + 136.), &p.uri);
+            } else {
                 let on = p.is_following;
                 let follow_label = if on { tr("Following") } else { tr("Follow") };
                 let follow_w =
