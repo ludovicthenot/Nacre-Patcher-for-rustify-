@@ -1204,6 +1204,12 @@ impl Desk {
             None => "Rustify".into(),
         };
         tray::status(&tip, a.is_playing());
+        #[cfg(windows)]
+        taskbar::status(taskbar::Shown {
+            song: a.now_playing.is_some(),
+            playing: a.is_playing(),
+            liked: a.now_playing.as_ref().filter(|t| t.narration.is_none() && !local_files::is_local_uri(&t.uri)).map(|t| self.saved(&t.uri)),
+        });
     }
     pub fn start(&mut self, label: &str, uri: &str, ts: &[Track], idx: usize) {
         if ts.is_empty() {
@@ -1342,6 +1348,18 @@ impl Desk {
                     .copied()
                     .unwrap_or(tr("No audio available for this item")),
             )
+        }
+    }
+    /// The color the app should wear now.
+    pub fn accent_goal(&self) -> Color {
+        let song = self.audio.now_playing.as_ref().filter(|_| self.extra.accent_song);
+        let cover = song.and_then(|t| t.color.or_else(|| self.art.color(&t.art)));
+        match (cover, self.extra.accent) {
+            (Some(c), _) => look::from_cover(Color::hex(c)),
+            // The cover is still on its way, so nothing changes yet.
+            (None, _) if song.is_some_and(|t| t.art.pick(300).is_some()) => look::accent(),
+            (None, Some(c)) => look::wearable(Color::hex(c)),
+            _ => ACCENT,
         }
     }
     pub fn tick(&mut self, ctx: &mut Context) {

@@ -380,25 +380,28 @@ impl Look {
 /// How far above the middle of the track the pendulums hang.
 pub(super) const RAIL: f32 = 9.;
 
-/// The trace of the last beats, `behind` points left of the cursor.
+/// The trace of the last strokes, `behind` points left of the cursor. On its
+/// right the same trace runs ahead and dies away.
 pub(super) fn trace(beats: &Beats, behind: f32) -> f32 {
     /// Points the paper moves in a second.
-    const PACE: f32 = 54.;
-    if behind < 0. {
-        return 0.;
-    }
+    const PACE: f32 = 48.;
+    let ahead = behind < 0.;
+    let behind = behind.abs();
     let hill = |u: f32, at: f32, wide: f32| (-((u - at) / wide).powi(2)).exp();
     let mut sum = 0.;
     for (age, strength) in beats {
         // Earlier is further left.
         let u = behind - age * PACE;
         if *strength > 0.01 && u.abs() < 18. {
+            // A small stroke is only a tick, without the waves around it.
+            let whole = smooth((strength - 0.35) / 0.25);
             let shape = hill(u, 0., 1.5) - 0.30 * hill(u, 3., 1.3) - 0.46 * hill(u, -3., 1.4)
-                + 0.17 * hill(u, 8., 2.4) + 0.26 * hill(u, -9., 3.);
-            sum += shape * (0.45 + 0.6 * strength) * strength.min(0.2) * 5.;
+                + whole * (0.17 * hill(u, 8., 2.4) + 0.26 * hill(u, -9., 3.));
+            sum += shape * (0.10 + 0.95 * strength) * smooth(strength * 12.);
         }
     }
-    sum.clamp(-0.6, 1.15)
+    let sum = sum.clamp(-0.6, 1.15);
+    if ahead { sum * 0.62 * (-behind / 170.).exp() } else { sum }
 }
 
 /// The parts of a turning line that are in front, or those at the `back`.
@@ -587,11 +590,10 @@ impl Look {
         }
     }
 
-    /// The trace of a heart monitor: every kick writes a spike, which stays on
-    /// the paper and moves on.
+    /// The trace of a heart monitor: every stroke of the song writes a spike,
+    /// a tall one for a kick, which stays on the paper and moves on.
     pub(super) fn heartbeat(&self, p: &mut Painter, a: Rect, px: f32, shape: &Shape, y: impl Fn(f32) -> f32, color: impl Fn(f32) -> Color) {
-        let base = a.center().y + 3.;
-        wire(p, px, a.right(), 2.5, |_| 1.7, |x| base + (y(x) - base) * smooth(1. - (x - px) / 20.), |x| color(x).fade(0.6));
+        wire(p, px, a.right(), 1.25, |_| 1.7, &y, |x| color(x).fade(0.6));
         let glow = self.tint.at(((px - a.left()) / a.width().max(1.)).clamp(0., 1.));
         wire(p, a.left(), px, 1.25, |_| 5., &y, |x| color(x).fade(0.13));
         wire(p, a.left(), px, 1.25, |_| 2., &y, &color);

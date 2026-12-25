@@ -25,6 +25,8 @@ fn login_screens() {
         intro: None,
         css: css::CssWatcher::new(css::default_css_path()),
         show: false,
+        calm: Default::default(),
+        quiet: None,
     };
     let save = |h: &Headless, name: &str| {
         if let Some(dir) = std::env::var_os("RUSTIFY_SETUP_SHOTS") {
@@ -708,6 +710,8 @@ impl App for Scripted {
         self.desk.audio = shown;
         self.desk.track_transition(ctx, &self.state);
         self.desk.audio = self.state.clone();
+        look::melt(ctx, self.desk.accent_goal());
+        css::apply_to_context(ctx, look::accent());
         // Made-up music: a kick twice a second under a moving melody.
         let t = ctx.time as f32;
         let kick = (-(t * 2.).fract() * 5.).exp();
@@ -719,6 +723,12 @@ impl App for Scripted {
         });
         if (t * 2.).floor() != ((t - ctx.dt) * 2.).floor() {
             self.desk.v.beat.meter.strike(1., 0.5);
+        }
+        // Snares and notes between the kicks.
+        let step = |t: f64| (t * 4.).floor() as usize;
+        let n = step(ctx.time);
+        if n != step(ctx.time - ctx.dt as f64) && (n % 2 == 1 && n % 7 != 0) {
+            self.desk.v.beat.meter.stroke(true, [0.4, 0.75, 0.3, 0.55, 0.9][n % 5]);
         }
         self.desk.shell(ctx, self.glow);
     }
@@ -1504,6 +1514,44 @@ async fn emblem_film() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "films the shell in the side menu into RUSTIFY_DEMO_DIR"]
+async fn mark_film() {
+    let dir = PathBuf::from(std::env::var_os("RUSTIFY_DEMO_DIR").expect("RUSTIFY_DEMO_DIR"));
+    const CELL: (u32, u32) = (420, 150);
+    let mut sheet = image::RgbaImage::new(CELL.0 * 3, CELL.1 * 4);
+    for (column, w) in [(0, 2010), (2, 1140)] {
+        let (mut host, mut app, ..) = demo_set(w, 1266, 1.5).await;
+        host.step(&mut app, 0.016, &[E::Focus(true), E::PointerMoved(vec2(500., 300.))]);
+        let run = |host: &mut Headless, app: &mut Scripted, seconds: f32| {
+            for _ in 0..(seconds * 120.).round() as usize {
+                host.step(app, 1. / 120., &[]);
+            }
+        };
+        run(&mut host, &mut app, 2.);
+        for n in 0..if column == 0 { 8 } else { 4 } {
+            match n {
+                0 => {}
+                1 => {
+                    host.step(&mut app, 0.004, &[E::PointerMoved(vec2(50., 844. - 151.))]);
+                    run(&mut host, &mut app, 0.12);
+                }
+                6 | 3 if n == 6 || column == 2 => {
+                    host.step(&mut app, 0.004, &[E::PointerDown]);
+                    host.step(&mut app, 0.004, &[E::PointerUp]);
+                    host.step(&mut app, 0.004, &[E::PointerMoved(vec2(500., 300.))]);
+                    run(&mut host, &mut app, 1.5);
+                }
+                _ => run(&mut host, &mut app, 0.1),
+            }
+            let all = image::RgbaImage::from_raw(w, 1266, host.pixels()).unwrap();
+            let part = image::imageops::crop_imm(&all, 0, 970, CELL.0, CELL.1).to_image();
+            image::imageops::replace(&mut sheet, &part, ((column + n / 4) * CELL.0) as i64, (n % 4 * CELL.1) as i64);
+        }
+    }
+    sheet.save(dir.join("41-mark.png")).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "draws the page of Nacre Patcher into RUSTIFY_DEMO_DIR"]
 async fn nacre_page() {
     let dir = PathBuf::from(std::env::var_os("RUSTIFY_DEMO_DIR").expect("RUSTIFY_DEMO_DIR"));
@@ -1829,6 +1877,60 @@ async fn bar_film_pearl() {
 async fn bar_film_image() {
     bar_film(2, "image").await;
 }
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "draws the app in another color into RUSTIFY_DEMO_DIR"]
+async fn app_color() {
+    let dir = PathBuf::from(std::env::var_os("RUSTIFY_DEMO_DIR").expect("RUSTIFY_DEMO_DIR"));
+    let (w, h) = (1340, 844);
+    let (mut host, mut app, _, playing) = demo_set(w, h, 1.).await;
+    i18n::set(i18n::Language::from_locale(&std::env::var("RUSTIFY_SHOTS_LANG").unwrap_or_default()));
+    app.state = playing(1, 70_000);
+    let mut run = |app: &mut Scripted, seconds: f32, first: &[E], name: &str| {
+        for n in 0..(seconds * 60.).round() as usize {
+            host.step(app, 1. / 60., if n == 0 { first } else { &[] });
+        }
+        image::RgbaImage::from_raw(w, h, host.pixels()).unwrap().save(dir.join(format!("38-color-{name}.png"))).unwrap()
+    };
+    run(&mut app, 2., &[E::Focus(true), E::PointerMoved(vec2(700., 400.))], "usual");
+    app.desk.extra.accent = Some(0xff6f91);
+    run(&mut app, 2., &[], "own");
+    app.desk.extra.accent_song = true;
+    run(&mut app, 2., &[], "song");
+    app.desk.navigate_side(Route::Settings, 7);
+    run(&mut app, 2., &[], "settings");
+    for n in 0..5 {
+        for _ in 0..5 {
+            run(&mut app, 0.02, &[E::Scroll(vec2(0., -110.))], &format!("settings-{n}"));
+        }
+        run(&mut app, 0.8, &[], &format!("settings-{n}"));
+    }
+}
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "films one design of the bar turning into another into RUSTIFY_DEMO_DIR"]
+async fn bar_turns() {
+    const W: u32 = 2010;
+    const H: u32 = 1266;
+    let dir = PathBuf::from(std::env::var_os("RUSTIFY_DEMO_DIR").expect("RUSTIFY_DEMO_DIR"));
+    let (mut host, mut app, _, playing) = demo_set(W, H, 1.5).await;
+    app.state = playing(0, 70_000);
+    host.step(&mut app, 0.016, &[E::Focus(true), E::PointerMoved(vec2(700., 600.))]);
+    for (n, shape) in [meter::MIRROR, meter::CURVE, meter::HEARTBEAT, meter::RINGS, meter::COLUMNS].into_iter().enumerate() {
+        app.desk.extra.bar = meter::Style { shape, ..Default::default() };
+        for k in 0..60 {
+            for _ in 0..4 {
+                host.step(&mut app, 1. / 120., &[]);
+            }
+            let all = image::RgbaImage::from_raw(W, H, host.pixels()).unwrap();
+            let line = app.desk.v.bar_line;
+            let left = (line.left() * 1.5) as u32 - 20;
+            let wide = (line.width() * 1.5) as u32 + 40;
+            image::imageops::crop_imm(&all, left, H - 105, wide.min(W - left), 90)
+                .to_image()
+                .save(dir.join(format!("turn-{n}-{k:03}.png")))
+                .unwrap();
+        }
+    }
+}
 async fn bar_film(cursor: usize, name: &str) {
     const W: u32 = 2010;
     const H: u32 = 1266;
@@ -1857,7 +1959,9 @@ async fn bar_film(cursor: usize, name: &str) {
     const WIDE: u32 = 640;
     {
         let mut sheet = image::RgbaImage::new(WIDE * STEPS.len() as u32, STRIP * meter::names().len() as u32);
-        for shape in 0..meter::names().len() {
+        // NACRE_BAR draws only that one, after a longer piece of the song.
+        let only = std::env::var("NACRE_BAR").ok().and_then(|v| v.parse::<usize>().ok());
+        for shape in (0..meter::names().len()).filter(|n| only.is_none_or(|o| o == *n)) {
             app.desk.extra.bar = meter::Style { shape, cursor, color: (shape + cursor) % 3, ..Default::default() };
             for (n, step) in STEPS.into_iter().enumerate() {
                 app.state = playing(shape, 70_000);
@@ -1867,7 +1971,7 @@ async fn bar_film(cursor: usize, name: &str) {
                     app.state = Arc::new(quiet);
                 }
                 host.step(&mut app, 1. / 120., &[E::PointerMoved(vec2(700., 600.))]);
-                run(&mut host, &mut app, 1.);
+                run(&mut host, &mut app, if only.is_some() { 7. } else { 1. });
                 let line = app.desk.v.bar_line;
                 let grip = vec2(line.left() + line.width() * 0.42, line.center().y);
                 if matches!(step, "near" | "pulled") {
@@ -2132,3 +2236,61 @@ async fn partial_frames_match_full_ones() {
 }
 
 mod showcase;
+
+/// Runs the app like its window does on a screen of 240 Hz: a frame is drawn
+/// when something asked for one. Tells how many that are and what they cost.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "counts and times the frames of a window in front and behind others, on a GPU"]
+async fn idle_cost() {
+    let (mut host, mut app, _, playing) = demo_set(2010, 1266, 1.5).await;
+    host.ctx.quality = Quality::Reduced;
+    let clip: Vec<Arc<Vec<u8>>> = (0..96)
+        .map(|n| Arc::new((0..(worker::VW * worker::VH * 3 / 2) as usize).map(|i| ((i / 97 + n * 5) % 200) as u8).collect()))
+        .collect();
+    for (name, front, play, video, pane) in [
+        ("in front, paused", true, false, false, Pane::None),
+        ("in front, playing", true, true, false, Pane::None),
+        ("in front, film", true, true, true, Pane::Details),
+        ("behind, paused", false, false, false, Pane::None),
+        ("behind, playing", false, true, false, Pane::None),
+        ("behind, details", false, true, false, Pane::Details),
+        ("behind, lyrics", false, true, false, Pane::Lyrics),
+        ("behind, film", false, true, true, Pane::Details),
+    ] {
+        app.state = playing(1, 30_000);
+        if !play {
+            let mut s = (*app.state).clone();
+            s.paused = true;
+            app.state = Arc::new(s);
+        }
+        demo_lyrics(&mut app);
+        app.desk.extra.canvas = video;
+        app.desk.v.pane = pane;
+        app.desk.movie = Default::default();
+        app.desk.movie.uri = app.state.now_playing.as_ref().unwrap().uri.clone();
+        app.desk.movie.available = Some(video);
+        if video {
+            app.desk.movie.video_loaded(host.ctx.time, clip.clone());
+            app.desk.movie.available = Some(true);
+        }
+        host.step(&mut app, 1. / 240., &[E::Focus(front), E::PointerLeft]);
+        for _ in 0..240 {
+            host.step(&mut app, 1. / 120., &[]);
+        }
+        let (mut frames, mut ms, mut wait) = (0, 0., 0.);
+        let mut state = (*app.state).clone();
+        for tick in 0..240 * 4 {
+            wait += 1. / 240.;
+            if !(host.ctx.wants_repaint() || host.ctx.repaint_deadline().is_some_and(|at| at <= host.ctx.time + wait)) {
+                continue;
+            }
+            state.position_ms = 30_000 + if play { tick * 1000 / 240 } else { 0 };
+            app.state = Arc::new(state.clone());
+            host.step(&mut app, wait, &[]);
+            wait = 0.;
+            frames += 1;
+            ms += host.info.last.ui_ms + host.info.last.encode_ms;
+        }
+        println!("{name}: {:.0} frames a second, {:.2} ms each, {:.1} % of a core", frames as f32 / 4., ms / frames.max(1) as f32, ms / 40.);
+    }
+}

@@ -35,6 +35,9 @@ A small player that lives at the top edge of your screen, over your other apps. 
 
 - Liquid glass that bends what is really behind it, or the colors of the cover, or a plain color of your choice
 - Transparency, curved edges, size and what it shows at rest are yours to set
+- A new song shows its cover for a moment, and its name arrives in the colors of that cover
+- Like a song and the little bars close up into a heart
+- Can show the line that is being sung
 - Works over games: a keyboard shortcut opens it even when the game holds the mouse
 - Can stay out of screenshots and screen sharing
 
@@ -48,7 +51,7 @@ The dock is off at first. The tour offers it, and the switch is on the Nacre Pat
   <img src="docs/nacre/designs.webp" alt="All 26 progress bar designs moving with the music" width="100%">
 </p>
 
-The progress bar is a live equalizer: bass on the left, treble on the right, and a pulse on every kick. Pick one of **26 designs**, then set its color, height, detail and movement. Even the cursor is yours: a wave, a pearl, or your own PNG or SVG, with a tool that cuts out the background.
+The progress bar is a live equalizer: bass on the left, treble on the right, and a pulse on every kick. Pick one of **26 designs**, then set its color, height, detail and movement. Even the cursor is yours: a wave, a pearl, or your own PNG or SVG, with a tool that cuts out the background. Choose another design and a wave runs from the cursor and turns the old one into the new one.
 
 ## A new full screen
 
@@ -66,6 +69,9 @@ When Spotify has no lyrics for a song, or only knows the time of each line, Nacr
 - Play, like, volume and menus redrawn with motion of their own
 - A new search field, and a background that drifts with the music
 - An opening animation, and a short guided tour the first time
+- Your own color for the app, or the color of the song, which melts into the next one
+- Previous, play, next and like in the Windows taskbar, when you point at the icon of the app
+- *Start with Windows*, which waits quietly in the tray
 - Crossfade between songs
 - A complete French translation, next to the five languages Rustify already had
 - One page for all Nacre settings. Every effect can be turned off, and the reduced motion setting is respected
@@ -82,7 +88,9 @@ More design, same memory. I measured the original 0.1.8 and the patched app on t
 | --- | --- | --- |
 | Memory in Task Manager | 163 MB | 164 MB |
 
-In daily use, signed in and playing, my own Rustify with Nacre sits at roughly 300 to 360 MB. That depends on your library, your window size and the options you turn on.
+In daily use, signed in, Task Manager usually shows 10 to 60 MB for my own Rustify with Nacre. That depends on your library, your window size and the options you turn on.
+
+**It steps aside when you do something else.** Since 1.9.0 the window draws almost nothing while you work in another one. In my test on a 240 Hz screen, music playing behind another window went from about 17 % of one processor core to 0.2 %. *Game mode* rests the window and holds the dock still while a game fills the screen, and on battery the app draws 30 frames a second. Both can be turned off.
 
 ## Small bugs fixed on the way
 
@@ -125,7 +133,7 @@ When a new Rustify is out, the app tells you but does not install it, because th
 
 ## What's next
 
-This is version 1.8.0 and there is a lot more to come:
+This is version 1.9.0 and there is a lot more to come:
 
 - **Themes** you can make, save and share
 - Newer versions of Rustify
@@ -158,6 +166,8 @@ This repository starts from Rustify at commit [`3fffd5b`](https://github.com/Dav
 | Opening, tour, flying covers | `crates/rustify/src/intro.rs`, `tour.rs`, `flight.rs` |
 | Launcher | `crates/rustify/src/setup/launcher.rs`, `setup/patch.rs` |
 | Updates | `crates/rustify/src/renew.rs` |
+| Game mode, battery | `crates/rustify/src/calm.rs` |
+| Taskbar buttons, start with Windows | `crates/rustify/src/taskbar.rs`, `autostart.rs` |
 | Liquid glass | `vendor/rust-glass/src/liquid.rs`, `overlay.rs` |
 
 </details>

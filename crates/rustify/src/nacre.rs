@@ -4,7 +4,7 @@ use super::*;
 use look::smooth;
 
 pub const NAME: &str = "Nacre Patcher";
-pub const VERSION: &str = "1.8.0";
+pub const VERSION: &str = "1.9.0";
 pub const AUTHOR: &str = "Ludovic Thenot";
 /// Where it is published, and where the app looks for new versions.
 pub const HOME: &str = "https://github.com/ludovicthenot/Nacre-Patcher-for-rustify-";
@@ -72,22 +72,15 @@ pub fn wordmark(ui: &mut Ui) {
     text(ui, small, NAME, 11., Weight::Medium, look::FAINT);
 }
 
-/// The entry in the side menu. Under the pointer the shell opens into its
-/// colours and lets a pearl go, which rolls below the name, lights up every
+/// The entry in the side menu. Under the pointer the shell gets its colours,
+/// a wave goes through its ribs and it lets a pearl go, which rolls below the name, lights up every
 /// letter it passes and comes to rest behind the last one. It rolls back when
 /// the pointer leaves.
 #[allow(clippy::too_many_arguments)]
-pub fn entry(ui: &mut Ui, b: Rect, at: Vec2, size: f32, colors: [Color; 2], hover: f32, sweep: f32, narrow: bool) {
+pub fn entry(ui: &mut Ui, shell: &mut emblem::Emblem, b: Rect, at: Vec2, size: f32, colors: [Color; 2], hover: f32, sweep: f32, narrow: bool) {
     let sweep = sweep.clamp(0., 1.);
+    shell.mark(ui, at, size, sweep, colors[0].lerp(Color::white(1.), hover));
     let mut p = ui.painter();
-    if hover > 0.01 {
-        for (n, hue) in [ROSE, MINT, SKY].into_iter().enumerate() {
-            let angle = n as f32 * std::f32::consts::TAU / 3. - 2.2 + 2.6 * sweep;
-            let off = vec2(angle.cos(), angle.sin()) * 1.9 * hover;
-            p.icon(at + off, size, Icon::Shell, hue.fade(0.8 * hover));
-        }
-    }
-    p.icon(at, size, Icon::Shell, colors[0].lerp(PEARL, hover));
     let pearl = |p: &mut rust_glass::Painter, c: Vec2, alpha: f32| {
         let size = 5.4;
         for (hue, off) in [(ROSE, vec2(-0.7, -0.4)), (SKY, vec2(0.7, 0.5)), (MINT, vec2(0.3, -0.7))] {

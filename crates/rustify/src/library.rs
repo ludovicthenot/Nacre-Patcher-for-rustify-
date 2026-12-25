@@ -1,6 +1,8 @@
 use super::*;
 use menus::Menu;
 use rust_glass::animation::Spring;
+/// Colors for the app to choose from without the picker.
+const APP_COLORS: [u32; 5] = [0x9b8cff, 0x4fa8ff, 0xff6f91, 0xff9f4a, 0xffd54a];
 impl Desk {
     pub fn library_page(&mut self, ui: &mut Ui, l: &LibraryV3) {
         let route = self.route.clone();
@@ -157,7 +159,7 @@ impl Desk {
             );
             if item.pinned {
                 ui.painter()
-                    .icon(vec2(b.right() - 134., b.center().y), 18., Icon::Pin, ACCENT)
+                    .icon(vec2(b.right() - 134., b.center().y), 18., Icon::Pin, accent_color())
             }
             let u = match item.kind {
                 LikedSongs => LIKED,
@@ -378,7 +380,7 @@ impl Desk {
             if dance > 0.01 {
                 self.v
                     .beat
-                    .bars(&mut ui.painter(), index.center(), 15., ACCENT.fade(dance));
+                    .bars(&mut ui.painter(), index.center(), 15., accent_color().fade(dance));
             }
             let vis = vis * (1. - dance);
             if vis > 0.01 {
@@ -390,7 +392,7 @@ impl Desk {
                     } else {
                         Icon::Play
                     },
-                    ACCENT.fade(vis),
+                    accent_color().fade(vis),
                 );
             }
             if vis < 0.99 && active < 0.99 {
@@ -410,7 +412,7 @@ impl Desk {
                 item_title(&t.uri, &t.title),
                 15.5,
                 Weight::Semibold,
-                WHITE.lerp(ACCENT, active),
+                WHITE.lerp(accent_color(), active),
             );
             let artist_x = if t.explicit {
                 102. + explicit_badge(ui, sub(b, 102., 29., 17., 22.))
@@ -865,6 +867,15 @@ impl Desk {
         if self.setting_switch(ui, tr("Blurred artwork"), !self.extra.plain) {
             self.extra.plain ^= true
         }
+        let b = self.setting(ui, tr("App color"));
+        let enabled = ui.enabled;
+        ui.enabled &= !self.extra.accent_song;
+        dock::colors(ui, "app-color", b, &mut self.extra.accent, &APP_COLORS, Some(ACCENT));
+        ui.enabled = enabled;
+        if self.setting_switch(ui, tr("Take the color of the song"), self.extra.accent_song) {
+            self.extra.accent_song ^= true
+        }
+        para(ui, tr("The color melts into the next one when the song changes."));
         let b = self.setting(ui, tr("Frame rate limit"));
         let mut limit = match self.extra.fps_limit {
             FpsLimit::Fps60 => 0,
@@ -890,6 +901,26 @@ impl Desk {
         para(ui, tr("Adaptive follows the display refresh rate."));
         if self.setting_switch(ui, tr("Energy saver · 30 fps"), self.extra.eco) {
             self.extra.eco ^= true
+        }
+        if cfg!(windows) {
+            if self.setting_switch(ui, tr("On battery · 30 fps"), !self.extra.no_battery_saver) {
+                self.extra.no_battery_saver ^= true
+            }
+            if self.setting_switch(ui, tr("Game mode"), !self.extra.no_game_mode) {
+                self.extra.no_game_mode ^= true
+            }
+            para(ui, tr("While a game fills the screen, Rustify leaves the computer to it: the window rests, the dock stands still and the music goes on."));
+        }
+        #[cfg(windows)]
+        {
+            let on = *self.v.autostart.get_or_insert_with(autostart::on);
+            if self.setting_switch(ui, tr("Start with Windows"), on) {
+                if !autostart::set(!on) {
+                    ui.ctx.toast(Some(Icon::Warning), tr("Windows did not allow that."));
+                }
+                self.v.autostart = Some(autostart::on());
+            }
+            para(ui, tr("Rustify gets ready in the tray when you sign in to Windows. Windows lists it under Startup apps, too."));
         }
         // Closing always quits where the window cannot be hidden (Wayland).
         if tray::can_hide() {

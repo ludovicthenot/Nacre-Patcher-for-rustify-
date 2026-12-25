@@ -458,7 +458,7 @@ impl Desk {
         let active = ui.enabled;
         ui.enabled &= o.material != ARTWORK;
         let b = self.setting(ui, tr("Color"));
-        colors(ui, "dock-color", b, &mut o.color, &COLORS);
+        colors(ui, "dock-color", b, &mut o.color, &COLORS, None);
         ui.enabled = active && o.material == GLASS;
         self.studio_slider(ui, "dock-clear", tr("Transparency"), &mut o.clear, (0., 1.));
         ui.enabled = enabled;
@@ -466,7 +466,7 @@ impl Desk {
 
     fn studio_letters(&mut self, ui: &mut Ui, s: &mut Studio, o: &mut Options) {
         let b = self.setting(ui, tr("Text color"));
-        colors(ui, "studio-text", b, &mut o.text, &LETTER_COLORS);
+        colors(ui, "studio-text", b, &mut o.text, &LETTER_COLORS, None);
         self.studio_slider(ui, "studio-letters", tr("Text size"), &mut o.letters, LETTERS);
         ui.space(4.);
         let a = row(ui, 40.);
@@ -543,7 +543,7 @@ impl Desk {
 
     fn studio_parts(&mut self, ui: &mut Ui, o: &mut Options) {
         let b = self.setting(ui, tr("Progress bar color"));
-        colors(ui, "studio-accent", b, &mut o.accent, &BAR_COLORS);
+        colors(ui, "studio-accent", b, &mut o.accent, &BAR_COLORS, None);
         let names = [tr("Rounded"), tr("Square"), tr("Round"), tr("No cover")];
         self.dock_choice(ui, "studio-cover", tr("Album cover"), &mut o.cover, &names);
         self.dock_choice(ui, "dock-rest", tr("At rest"), &mut o.rest, &[tr("Full"), tr("Song"), tr("Waves")]);
@@ -566,7 +566,7 @@ impl Desk {
         let enabled = ui.enabled;
         ui.enabled &= o.outline > 0.;
         let b = self.setting(ui, tr("Outline color"));
-        colors(ui, "studio-line", b, &mut o.line, &BAR_COLORS);
+        colors(ui, "studio-line", b, &mut o.line, &BAR_COLORS, None);
         ui.enabled = enabled;
         self.studio_slider(ui, "studio-shadow", tr("Shadow"), &mut o.shadow, (0., 1.));
         self.dock_choice(ui, "studio-motion", tr("Opening"), &mut o.motion, &[tr("Lively"), tr("Soft"), tr("Quick")]);

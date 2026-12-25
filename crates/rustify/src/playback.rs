@@ -156,7 +156,7 @@ impl Movie {
         }
         // Between two pictures the display shows a mix of both, and the last
         // ones dissolve into the first, so the clip runs smooth and endless.
-        let smooth = !ui.ctx.theme.reduce_motion && ui.ctx.quality != Quality::Low;
+        let smooth = !ui.ctx.theme.reduce_motion && ui.ctx.quality != Quality::Low && ui.ctx.input.focused;
         if playing {
             self.shown = ui.ctx.time - self.start;
             if smooth {
@@ -254,18 +254,8 @@ impl Desk {
         let shape = self.v.beat.meter.shape();
         let mut look = self.bar_look(ui.ctx, 13.);
         let moving = self.v.beat.meter.live > 0.;
-        // Another design grows out of the flat track.
         let id = ui.make_id("bar-design");
-        let (was, mut since) = ui.ctx.try_get::<(usize, f64)>(id).unwrap_or((look.style.shape, f64::NEG_INFINITY));
-        if was != look.style.shape {
-            since = ui.ctx.time;
-        }
-        ui.ctx.set(id, (look.style.shape, since));
-        let grown = (ui.ctx.time - since) as f32 / 0.55;
-        if grown < 1. && !ui.ctx.theme.reduce_motion {
-            look.reach *= look::ease_out(grown);
-            ui.ctx.request_repaint();
-        }
+        look.before = meter::turning(ui.ctx, id, look.style.shape);
         let mut pos = displayed_progress(
             self.audio.position_ms,
             duration,
@@ -279,8 +269,14 @@ impl Desk {
             self.v.bar_line = rect(b.left(), b.center().y - 1.5, b.width(), 3.);
         }
         // The crest hangs back while the cursor is moved, and swings out.
-        let x = pos * b.width();
-        let behind = ui.ctx.animate(ui.make_id("bar-lean"), x, Tuning::new(0.34, 0.6));
+        let id = ui.make_id("bar-lean");
+        // In whole points, or it would never come to rest while a song plays
+        // and draw the window with every picture of the display.
+        let x = (pos * b.width()).round();
+        if !ui.ctx.input.focused {
+            ui.ctx.set(id, rust_glass::animation::Spring::new(x));
+        }
+        let behind = ui.ctx.animate(id, x, Tuning::new(0.34, 0.6));
         look.pull = (x - behind).clamp(-46., 46.);
         let over = ui.ctx.input.pointer.is_some_and(|p| b.contains(p));
         look.near = ui.ctx.animate_bool(ui.make_id("bar-near"), over, Tuning::new(0.2, 1.));
@@ -578,7 +574,7 @@ impl Desk {
                     &t.title,
                     16.,
                     Weight::Semibold,
-                    WHITE.lerp(ACCENT, h),
+                    WHITE.lerp(accent_color(), h),
                 );
                 if r.clicked() {
                     self.expand_player()
@@ -824,7 +820,7 @@ impl Desk {
                 let (r, hover) = hit(ui, ("player-more-item", i), b, label);
                 ui.painter()
                     .fill(b, 13., Color::white(if on { 0.13 } else { 0.08 * hover }));
-                let color = if on { ACCENT } else { text_color() };
+                let color = if on { accent_color() } else { text_color() };
                 if i == 3 {
                     // This one stays open, so the switch can be seen moving.
                     let mut shown = on;
@@ -893,7 +889,7 @@ impl Desk {
                 label,
                 13.5,
                 Weight::Semibold,
-                ACCENT,
+                accent_color(),
             );
             if clear
                 && self.remote_target().is_none()
@@ -1087,7 +1083,7 @@ impl Desk {
                             tr("NOW PLAYING"),
                             10.5,
                             Weight::Bold,
-                            ACCENT,
+                            accent_color(),
                         );
                         text(
                             ui,

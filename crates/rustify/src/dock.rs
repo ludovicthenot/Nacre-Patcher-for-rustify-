@@ -12,6 +12,7 @@ use std::{
     },
 };
 
+mod acts;
 mod face;
 pub mod skin;
 mod studio;
@@ -20,6 +21,8 @@ pub use studio::Studio;
 mod scene;
 #[cfg(windows)]
 mod window;
+#[cfg(windows)]
+pub use window::game_ahead;
 
 /// The choices of the person.
 #[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
@@ -44,6 +47,8 @@ pub struct Options {
     pub size: f32,
     /// What it shows at rest: [`BOTH`], [`NAME_ONLY`] or [`WAVES`].
     pub rest: usize,
+    /// At rest it shows the line that is sung.
+    pub verses: bool,
     /// The keys that open it from anywhere: a number in [`KEYS`].
     pub keys: usize,
     /// The kept picture lies on the body.
@@ -94,6 +99,7 @@ impl Default for Options {
             flow: 0.6,
             size: 1.,
             rest: BOTH,
+            verses: false,
             keys: 0,
             picture: false,
             zoom: 1.,
@@ -149,7 +155,7 @@ impl Options {
 
     /// The usual look again. What the dock does and when stays as it is.
     pub fn plain(&self) -> Self {
-        Self { on: self.on, captured: self.captured, full: self.full, keys: self.keys, ..Self::default() }
+        Self { on: self.on, captured: self.captured, verses: self.verses, full: self.full, keys: self.keys, ..Self::default() }
     }
 }
 pub const STAY: usize = 1;
@@ -226,7 +232,12 @@ pub struct State {
     /// Counts the pictures of the body.
     pub skin: u32,
     pub still: bool,
+    /// Fewer pictures, for a battery.
+    pub slow: bool,
+    /// It stands still over a game.
+    pub games: bool,
     pub theme: css::CustomTheme,
+    pub lines: Option<acts::Lines>,
     pub options: Options,
 }
 impl State {
@@ -258,7 +269,10 @@ impl State {
             && self.cursor == o.cursor
             && self.skin == o.skin
             && self.still == o.still
+            && self.slow == o.slow
+            && self.games == o.games
             && self.theme == o.theme
+            && self.lines.as_ref().map(Arc::as_ptr) == o.lines.as_ref().map(Arc::as_ptr)
             && self.options == o.options
     }
 }
@@ -406,6 +420,7 @@ impl Desk {
             let greet = std::mem::take(&mut self.v.dock_greets);
             self.dock = Some(Dock::open(self.player.sound(), ctx.waker(), greet));
         }
+        self.dock_lines();
         let state = self.dock_state();
         let art = self.audio.now_playing.as_ref().and_then(|t| t.art.pick(300));
         let Some(dock) = &mut self.dock else { return };
@@ -428,6 +443,30 @@ impl Desk {
         }
     }
 
+    /// Gets the lines of the song for the dock, also while the window rests.
+    fn dock_lines(&mut self) {
+        let uri = match &self.audio.now_playing {
+            Some(t) if self.extra.dock.verses && verse::sung(&t.uri) => t.uri.clone(),
+            _ => return self.v.dock_lines = None,
+        };
+        if self.v.dock_lines.as_ref().is_some_and(|l| l.0 == uri) {
+            return;
+        }
+        self.v.dock_lines = None;
+        let key = Route::Lyrics(uri.clone());
+        self.ensure(&key);
+        let kept = self.v.kept.iter().rev().find_map(|e| match e {
+            Event::Page(r, _, Ok(p)) if *r == key => Some(p),
+            _ => None,
+        });
+        let page: Option<&Page> = self.pages.get(&key).map(|p| p.as_ref()).or(kept.map(|p| p.as_ref()));
+        if let Some(Page::Lyrics(l)) = page {
+            let timed = l.sync_type != "UNSYNCED";
+            let lines = l.lines.iter().filter(|_| timed).map(|l| (l.start_ms, l.words.trim().to_string())).collect();
+            self.v.dock_lines = Some((uri, Arc::new(lines)));
+        }
+    }
+
     fn dock_state(&self) -> State {
         let a = &self.audio;
         let mut state = State {
@@ -442,9 +481,19 @@ impl Desk {
             style: self.extra.bar,
             cursor: self.v.cursor.count,
             still: self.extra.reduce || self.extra.eco,
-            theme: css::active(),
+            slow: self.v.on_battery && !self.extra.no_battery_saver,
+            games: !self.extra.no_game_mode,
+            theme: {
+                let mut theme = css::active();
+                let own = self.accent_goal();
+                if own != ACCENT {
+                    theme.accent.get_or_insert(own);
+                }
+                theme
+            },
             options: self.extra.dock.clone(),
             skin: self.v.dock_skins,
+            lines: self.v.dock_lines.as_ref().map(|l| l.1.clone()),
             ..Default::default()
         };
         if let Some(t) = &a.now_playing {
@@ -525,6 +574,9 @@ impl Desk {
         ) {
             self.extra.dock.captured ^= true
         }
+        if nacre::effect(ui, tr("Lyrics in the dock"), tr("At rest it shows the line that is sung, and the name in between."), self.extra.dock.verses) {
+            self.extra.dock.verses ^= true
+        }
         para(ui, tr("In a game that holds the mouse, the keys open the dock and free the pointer. Escape gives both back."));
         para(ui, tr("The dock stays in sight over games. Over a film it waits until the pointer touches the top edge."));
         let mut o = self.extra.dock.sound();
@@ -550,7 +602,7 @@ impl Desk {
 }
 
 /// A row of colors: the one that fits by itself, a few others and a picker.
-fn colors(ui: &mut Ui, key: &str, b: Rect, color: &mut Option<u32>, swatches: &[u32]) {
+pub fn colors(ui: &mut Ui, key: &str, b: Rect, color: &mut Option<u32>, swatches: &[u32], usual: Option<Color>) {
     let count = swatches.len();
     let step = ((b.width() - 50.) / (count + 1) as f32).min(31.);
     let left = b.width() - 50. - step * (count + 1) as f32;
@@ -569,6 +621,7 @@ fn colors(ui: &mut Ui, key: &str, b: Rect, color: &mut Option<u32>, swatches: &[
         match own {
             Some(c) => p.fill(dot, Corner::Capsule, Color::hex(c)),
             // Glass has no color of its own.
+            None if usual.is_some() => p.fill(dot, Corner::Capsule, usual.unwrap_or(ACCENT)),
             None => p.gradient(dot, Corner::Capsule, meter::ROSE.lerp(meter::SKY, 0.3), meter::MINT, vec2(0.7, 0.9)),
         }
         p.stroke(dot, Corner::Capsule, 1., Color::white(0.20));

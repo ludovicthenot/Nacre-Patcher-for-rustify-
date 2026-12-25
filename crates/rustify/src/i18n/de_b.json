@@ -341,5 +341,16 @@
   "{count} week ago": "vor {count} Woche",
   "{count} weeks ago": "vor {count} Wochen",
   "{count} weeks few ago": "vor {count} Wochen",
-  "{count} weeks many ago": "vor {count} Wochen"
+  "{count} weeks many ago": "vor {count} Wochen",
+ "App color": "App-Farbe",
+ "Take the color of the song": "Farbe des Songs übernehmen",
+ "The color melts into the next one when the song changes.": "Beim Songwechsel geht die Farbe weich in die nächste über.",
+ "On battery · 30 fps": "Im Akkubetrieb · 30 fps",
+ "Game mode": "Spielmodus",
+ "While a game fills the screen, Rustify leaves the computer to it: the window rests, the dock stands still and the music goes on.": "Füllt ein Spiel den Bildschirm, überlässt Rustify ihm den Computer: Das Fenster ruht, das Dock steht still und die Musik läuft weiter.",
+ "Start with Windows": "Mit Windows starten",
+ "Windows did not allow that.": "Windows hat das nicht erlaubt.",
+ "Rustify gets ready in the tray when you sign in to Windows. Windows lists it under Startup apps, too.": "Rustify startet bei der Windows-Anmeldung im Infobereich. Windows führt es auch unter den Autostart-Apps auf.",
+ "Lyrics in the dock": "Liedtexte im Dock",
+ "At rest it shows the line that is sung, and the name in between.": "In Ruhe zeigt es die gesungene Zeile und dazwischen den Titel."
 }

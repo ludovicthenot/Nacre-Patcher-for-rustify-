@@ -55,7 +55,8 @@ pub struct Pulse {
     shown: u64,
     /// Beats shown without knowing the tempo.
     guesses: u8,
-    ear: [Ear; 2],
+    ear: [Ear; 3],
+    strokes: Strokes,
     /// The start of a kick clicks a few milliseconds before its bass is up.
     click: f32,
     heard: usize,
@@ -83,8 +84,37 @@ impl Default for Pulse {
             shown: 0,
             guesses: 0,
             ear: Default::default(),
+            strokes: Default::default(),
             click: 0.,
             heard: 0,
+        }
+    }
+}
+
+/// Every stroke of the song, not only the kicks: snares, claps, notes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Strokes {
+    /// Counts them.
+    pub count: u32,
+    /// How strong the newest one is, 0 to 1. It still grows while the stroke
+    /// rises.
+    pub strength: f32,
+    /// Steps of the quick ear since it began.
+    age: u32,
+}
+impl Strokes {
+    /// `rise` is how much louder it just became.
+    fn hear(&mut self, rise: f32) {
+        self.age = self.age.saturating_add(1);
+        let seconds = self.age as f32 / QUICK as f32;
+        if self.count > 0 && seconds < 0.04 {
+            self.strength = self.strength.max(rise.min(1.));
+            return;
+        }
+        // Right after a stroke only a stronger one counts, so that neither its
+        // tail nor a roll of the drums fills the paper.
+        if seconds > 0.10 && rise > 0.17 + 1.1 * self.strength * (-seconds / 0.07).exp() {
+            *self = Self { count: self.count.wrapping_add(1), strength: rise.min(1.), age: 0 };
         }
     }
 }
@@ -113,6 +143,11 @@ impl Ear {
 }
 
 impl Pulse {
+    /// The newest stroke of any kind.
+    pub fn strokes(&self) -> Strokes {
+        self.strokes
+    }
+
     /// Listens to what was played since the last call.
     pub fn read(&mut self, eq: &EqShared) -> Option<Beat> {
         let tap = &eq.tap;
@@ -126,7 +161,7 @@ impl Pulse {
         let new = head.wrapping_sub(self.last).min(CAP - 512);
         self.last = head;
         let rate = eq.sample_rate() as f32;
-        let falls = [0.022, 0.006].map(|s: f32| (-1. / (s * rate)).exp());
+        let falls = [0.022, 0.006, 0.012].map(|s: f32| (-1. / (s * rate)).exp());
         let mut beat = None;
         for i in 0..new {
             let bits = tap.ring[head.wrapping_sub(new).wrapping_add(i) % CAP].load(Ordering::Relaxed);
@@ -136,7 +171,7 @@ impl Pulse {
         beat
     }
 
-    fn hear(&mut self, x: f32, rate: f32, falls: [f32; 2]) -> Option<Beat> {
+    fn hear(&mut self, x: f32, rate: f32, falls: [f32; 3]) -> Option<Beat> {
         let slope = |hz: f32| 1. - (-std::f32::consts::TAU * hz / rate).exp();
         self.low[0] += (x - self.low[0]) * slope(140.);
         self.low[1] += (self.low[0] - self.low[1]) * slope(140.);
@@ -147,6 +182,7 @@ impl Pulse {
         self.energy[1] += (x - self.high) * (x - self.high);
         self.ear[0].hear(self.body[1], falls[0]);
         self.ear[1].hear(x - self.high, falls[1]);
+        self.ear[2].hear(self.high - self.body[1], falls[2]);
         self.heard += 1;
         let mut beat = None;
         if self.heard >= rate as usize / QUICK {
@@ -191,7 +227,12 @@ impl Pulse {
     /// Looks for a stroke that has just started.
     fn stroke(&mut self) -> Option<Beat> {
         let (bass, level) = self.ear[0].rise();
-        let (click, _) = self.ear[1].rise();
+        let (click, high) = self.ear[1].rise();
+        let middle = self.ear[2].rise();
+        // Held chords swell a little by themselves. Hats are quick and many,
+        // and only count when they stand out.
+        let clear = |(rise, level): (f32, f32)| if rise > 0.24 * level { rise } else { 0. };
+        self.strokes.hear(clear((bass, level)).max(clear(middle)).max(clear((click, high)) * 0.6));
         // Hiss has a little of every tone. A kick is mostly bass.
         let heavy = self.ear[0].now > 0.25 * self.ear[1].now;
         self.click = click.max(self.click * 0.95);
@@ -488,6 +529,62 @@ mod tests {
                 }
                 assert!(!times.iter().any(|t| (6.9..8.99).contains(t)), "{gains:?} {volume}: {times:?}");
             }
+        }
+    }
+
+    /// How many strokes of any kind are heard in ten seconds.
+    fn strokes(song: impl Fn(f32) -> f32) -> u32 {
+        let mut p = Pulse::default();
+        let falls = [0.022, 0.006, 0.012].map(|s: f32| (-1. / (s * 48_000.)).exp());
+        let mut before = 0;
+        for i in 0..12 * 48_000 {
+            if i == 2 * 48_000 {
+                before = p.strokes().count;
+            }
+            p.hear(song(i as f32 / 48_000.), 48_000., falls);
+        }
+        p.strokes().count - before
+    }
+
+    #[test]
+    fn strokes_are_more_than_kicks() {
+        let tone = |t: f32, hz: f32| (t * hz * std::f32::consts::TAU).sin();
+        let hit = |t: f32, hz: f32, fall: f32| tone(t, hz) * (-t * fall).exp();
+        // 120 a minute: the kick on 1 and 3, a snare on 2 and 4.
+        let drums = strokes(|t| 0.7 * hit(t % 1., 55., 14.) + 0.4 * hit((t + 0.5) % 1., 900., 22.));
+        assert!((19..=22).contains(&drums), "{drums}");
+        // A piano alone, three notes a second.
+        let piano = strokes(|t| {
+            let n = (t * 3.) as usize;
+            0.3 * hit(t % (1. / 3.), [262., 330., 392., 523.][n % 4], 5.)
+        });
+        assert!((27..=32).contains(&piano), "{piano}");
+        // Nothing starts in a held chord or in silence.
+        let held = strokes(|t| 0.2 * (tone(t, 220.) + tone(t, 277.) + tone(t, 330.)));
+        assert!(held < 2, "{held}");
+        assert_eq!(strokes(|_| 0.), 0);
+        // A fast roll does not fill the paper.
+        let roll = strokes(|t| 0.4 * hit(t % 0.06, 900., 60.));
+        assert!(roll < 95, "{roll}");
+    }
+
+    #[test]
+    #[ignore = "counts the strokes in the songs of the folder NACRE_PCM, 48 kHz mono as f32"]
+    fn strokes_of_real_songs() {
+        for path in std::fs::read_dir(std::env::var("NACRE_PCM").unwrap()).unwrap().flatten().map(|e| e.path()) {
+            let mut p = Pulse::default();
+            let falls = [0.022, 0.006, 0.012].map(|s: f32| (-1. / (s * 48_000.)).exp());
+            let bytes = std::fs::read(&path).unwrap();
+            let (mut kicks, mut tens, mut last) = (0, Vec::new(), 0);
+            for (i, x) in bytes.chunks_exact(4).enumerate() {
+                kicks += p.hear(f32::from_le_bytes(x.try_into().unwrap()), 48_000., falls).is_some() as u32;
+                if (i + 1) % 480_000 == 0 {
+                    tens.push(p.strokes().count - last);
+                    last = p.strokes().count;
+                }
+            }
+            let minutes = bytes.len() as f32 / 4. / 48_000. / 60.;
+            eprintln!("{}: {:.0} kicks and {:.0} strokes a minute, in ten seconds each: {tens:?}", path.file_name().unwrap().to_string_lossy(), kicks as f32 / minutes, last as f32 / minutes);
         }
     }
 

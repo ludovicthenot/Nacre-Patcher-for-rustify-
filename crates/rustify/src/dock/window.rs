@@ -236,6 +236,16 @@ unsafe fn front(w: HWND, screen: RECT, pill: RECT) -> Front {
     }
 }
 
+/// Whether a game fills one of the screens and is played.
+pub fn game_ahead() -> bool {
+    unsafe {
+        let w = GetForegroundWindow();
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let known = GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mut info).as_bool();
+        known && matches!(front(w, info.rcMonitor, RECT::default()), Front::Game)
+    }
+}
+
 /// Whether what this program shows on the full screen is to be watched. All
 /// others are taken for games.
 fn shows_films(exe: &std::path::Path) -> bool {
@@ -416,6 +426,11 @@ unsafe fn run(link: Arc<Link>, greet: bool) -> windows::core::Result<()> {
                 Front::Film => options.full != STAY,
                 Front::Own => greeting.is_none(),
             };
+            let frozen = place == Front::Game && face.state.games;
+            if frozen != face.frozen {
+                face.frozen = frozen;
+                due = Some(now);
+            }
             if tucked != face.tucked {
                 face.tucked = tucked;
                 due = Some(now);

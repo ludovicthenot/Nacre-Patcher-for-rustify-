@@ -11,7 +11,7 @@ use updater::{update_primary, update_secondary, CURRENT_VERSION};
 
 mod drives;
 pub use drives::check_space;
-mod install;
+pub(crate) mod install;
 mod launcher;
 pub mod patch;
 

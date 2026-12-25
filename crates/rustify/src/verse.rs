@@ -333,7 +333,7 @@ fn pearls(ui: &mut Ui, left: Vec2, size: f32, part: &Part, now: u64, lit: f32, d
 }
 
 /// Songs that may have lyrics somewhere.
-fn sung(uri: &str) -> bool {
+pub fn sung(uri: &str) -> bool {
     uri.starts_with("spotify:track:") || local_files::is_local_uri(uri)
 }
 
@@ -494,7 +494,7 @@ impl Desk {
                 .ctx
                 .animate_bool(id.with("free"), free || !timed, Tuning::new(0.35, 1.))
                 .clamp(0., 1.);
-            let tint = song.color.map(Color::hex).unwrap_or(ACCENT).lerp(WHITE, 0.82);
+            let tint = song.color.map(Color::hex).unwrap_or(accent_color()).lerp(WHITE, 0.82);
 
             ScrollArea::new()
                 .id("lines")

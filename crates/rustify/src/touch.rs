@@ -61,7 +61,7 @@ pub fn heart(ui: &mut Ui, center: Vec2, size: f32, fill: f32, hover: f32, rest: 
                 let angle = n as f32 * TAU / 6. - TAU / 4. + TAU / 12.;
                 let way = vec2(angle.cos(), angle.sin());
                 let at = |q: f32| center + way * size * (0.52 + 0.62 * ease_out(q));
-                let hue = if n % 2 == 0 { c } else { look::LEAF };
+                let hue = if n % 2 == 0 { c } else { look::leaf() };
                 p.line(at(q - 0.22), at(q), 2.4 * (1. - q) + 0.3, hue.fade(1. - q * q));
             }
         }

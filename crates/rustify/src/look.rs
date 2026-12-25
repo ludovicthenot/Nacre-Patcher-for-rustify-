@@ -11,16 +11,65 @@ pub const MUTED: Color = Color::hex(0xb3b3b3);
 pub const FAINT: Color = Color::hex(0x8c8c8c);
 pub const ACCENT: Color = Color::hex(0x1ed760);
 pub const INK: Color = Color::hex(0x000000);
-/// The heart of a saved song.
-pub const HEART: Color = ACCENT;
 pub const DANGER: Color = Color::hex(0xff5c6c);
 /// Light and dark end of brand gradients.
-pub const LEAF: Color = Color::hex(0xb9ffd2);
-pub const PINE: Color = Color::hex(0x0f7a3a);
+const LEAF: Color = Color::hex(0xb9ffd2);
+const PINE: Color = Color::hex(0x0f7a3a);
 pub const BASE_TOP: Color = Color::hex(0x1c1c1c);
 pub const BASE_BOTTOM: Color = Color::hex(0x080808);
 /// Hue of the background light when no cover gives one.
 pub const GLOW: u32 = 0x1a7f46;
+pub fn ground() -> u32 {
+    let c = accent_color();
+    if c == ACCENT { GLOW } else { pine().to_hex() & 0xff_ffff }
+}
+
+thread_local! {
+    /// The color the app wears now, on its way to the next one.
+    static TONE: std::cell::Cell<Color> = const { std::cell::Cell::new(ACCENT) };
+}
+pub fn accent() -> Color {
+    TONE.get()
+}
+/// The light and the dark end that belong to the accent.
+pub fn leaf() -> Color {
+    let c = accent_color();
+    if c == ACCENT { LEAF } else { c.lerp(WHITE, 0.68) }
+}
+pub fn pine() -> Color {
+    let c = accent_color();
+    if c == ACCENT { PINE } else { c.lerp(Color::BLACK, 0.45) }
+}
+/// Black letters stand on the accent and the accent stands on black, so it is
+/// never dark.
+pub fn wearable(c: Color) -> Color {
+    let luma = c.luma();
+    if luma >= 0.42 { c } else { c.lerp(WHITE, (0.42 - luma) / (1. - luma)) }
+}
+/// An accent made of the color of a cover. A grey cover gives a quiet one.
+pub fn from_cover(c: Color) -> Color {
+    let (hue, sat, _) = c.to_hsv();
+    let sat = if sat < 0.10 { sat } else { sat.clamp(0.45, 0.80) };
+    wearable(Color::from_hsv(hue, sat, 0.92))
+}
+/// Seconds one accent needs to melt into the next.
+const MELT: f64 = 0.9;
+/// Lets the accent melt towards `goal`. Returns whether it is still on its way.
+pub fn melt(ctx: &mut Context, goal: Color) -> bool {
+    let id = Id::new("accent-melt");
+    let first = ctx.try_get::<(Color, Color, f64)>(id);
+    let (mut from, mut to, mut since) = first.unwrap_or((goal, goal, f64::NEG_INFINITY));
+    if to != goal {
+        (from, to, since) = (accent(), goal, ctx.time);
+    }
+    ctx.set(id, (from, to, since));
+    let t = if ctx.theme.reduce_motion || !ctx.input.focused { 1. } else { smooth(((ctx.time - since) / MELT) as f32) };
+    TONE.set(if t >= 1. { to } else { from.lerp(to, t) });
+    if t < 1. {
+        ctx.request_repaint();
+    }
+    t < 1.
+}
 
 /// Corners get rounder with the size of what they belong to.
 pub const PANEL: f32 = 30.;
@@ -286,6 +335,8 @@ pub fn swap_icon(ui: &mut Ui, id: Id, center: Vec2, size: f32, i: Icon, c: Color
 pub struct Beat {
     spectrum: Option<Spectrum>,
     pulse: Option<Pulse>,
+    /// Number of the last stroke it heard.
+    strokes: u32,
     /// Bass, low mids, high mids and treble, each 0 to 1.
     pub bands: [f32; 4],
     sampled: f64,
@@ -362,7 +413,12 @@ impl Beat {
             }
             self.sampled = now;
         }
-        if let Some(beat) = self.pulse.get_or_insert_with(Pulse::default).read(sound) {
+        let pulse = self.pulse.get_or_insert_with(Pulse::default);
+        let beat = pulse.read(sound);
+        let strokes = pulse.strokes();
+        let new = std::mem::replace(&mut self.strokes, strokes.count) != strokes.count;
+        self.meter.stroke(new, strokes.strength);
+        if let Some(beat) = beat {
             self.meter.strike(beat.strength, beat.period);
         }
     }

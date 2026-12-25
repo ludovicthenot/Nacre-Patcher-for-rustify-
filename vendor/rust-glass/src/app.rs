@@ -94,6 +94,9 @@ pub trait App {
     fn frame_limit(&self) -> Option<Duration> { None }
     /// Opt in to servicing background work without drawing a minimized window.
     fn minimized_interval(&self) -> Option<Duration> { None }
+    /// Whether a window that is on the screen may be treated like a minimized
+    /// one, because nobody can see it. Asked before every wait.
+    fn resting(&self) -> bool { false }
     /// Service non-visual work at the interval requested above.
     fn minimized_update(&mut self, _ctx: &mut Context) {}
     /// Retain the host window when native integration needs a live window handle.
@@ -880,8 +883,10 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         let Some(live) = &mut self.live else { return };
         let now = Instant::now();
         let woken = std::mem::take(&mut self.woken);
+        let resting = self.app.resting();
         if let Some(dt) = self.app.minimized_interval()
-            && (live.window.is_minimized() == Some(true)
+            && (resting
+                || live.window.is_minimized() == Some(true)
                 || live.window.is_visible() == Some(false))
         {
             if woken || now.duration_since(self.last) >= dt {

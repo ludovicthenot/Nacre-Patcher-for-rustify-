@@ -1,10 +1,10 @@
 use super::*;
 use std::hash::Hash;
-pub use crate::look::{ACCENT, DANGER, FAINT, HEART, INK, MUTED, WHITE};
-use crate::look::{self, cover_corner, BASE_BOTTOM, BASE_TOP, LEAF, PINE};
+pub use crate::look::{ACCENT, DANGER, FAINT, INK, MUTED, WHITE};
+use crate::look::{self, cover_corner, BASE_BOTTOM, BASE_TOP};
 pub const UV: Rect = rect(0., 0., 1., 1.);
 pub fn accent_color() -> Color {
-    css::active().accent.unwrap_or(ACCENT)
+    css::active().accent.unwrap_or_else(look::accent)
 }
 pub fn text_color() -> Color {
     css::active().text.unwrap_or(WHITE)
@@ -61,6 +61,8 @@ pub fn background(ctx: &mut Context, g: ImageId, color: u32) {
         );
     }
 }
+/// The mark of Rustify keeps its own colors, whatever the app wears.
+const LOGO: [Color; 2] = [Color::hex(0xffdbff), Color::hex(0x9670ff)];
 pub fn logo(ui: &mut Ui, a: Rect) {
     let mut p = ui.painter();
     let z = a.width();
@@ -72,8 +74,8 @@ pub fn logo(ui: &mut Ui, a: Rect) {
         p.gradient(
             b,
             Corner::Capsule,
-            LEAF,
-            ACCENT,
+            LOGO[0],
+            LOGO[1],
             vec2(0.2, 1.),
         )
     }
@@ -126,8 +128,8 @@ pub fn welcome_header(ui: &mut Ui, title: &str, subtitle: &str, t: f32, busy: bo
         p.gradient(
             bar,
             Corner::Capsule,
-            LEAF.fade(alpha),
-            ACCENT.fade(alpha),
+            LOGO[0].fade(alpha),
+            LOGO[1].fade(alpha),
             vec2(0.2, 1.),
         );
     }
@@ -158,7 +160,7 @@ pub fn themed_text_color(c: Color) -> Color {
     } else if c == FAINT {
         theme.faint.unwrap_or(c)
     } else if c == ACCENT {
-        theme.accent.unwrap_or(c)
+        accent_color()
     } else if c == INK {
         theme.ink.unwrap_or(c)
     } else {
@@ -244,7 +246,7 @@ pub fn link_text_ex(
     }
     let b = rect(a.left(), a.top(), w, a.height());
     let (r, h) = hit(ui, key, b, label);
-    let c = base.lerp(ACCENT, h);
+    let c = base.lerp(accent_color(), h);
     draw_text(ui, b, label, size, weight, c, false);
     if h > 0.01 {
         let y = a.center().y + size * 0.52 + 1.;
@@ -252,7 +254,7 @@ pub fn link_text_ex(
             vec2(b.left(), y),
             vec2(b.right(), y),
             1.25,
-            ACCENT.fade(h.min(1.)),
+            accent_color().fade(h.min(1.)),
         );
     }
     (r.clicked(), r.secondary_clicked)
@@ -529,7 +531,7 @@ pub fn draw_bio(
                 layout.line_h,
             );
             let (r, h) = hit(ui, id.with(("bio-link", i)), a, &w.text);
-            let c = WHITE.lerp(ACCENT, h);
+            let c = WHITE.lerp(accent_color(), h);
             ui.painter().text(pos, &l, c);
             if h > 0.01 {
                 let y = origin.y + w.y + size * 1.16;
@@ -537,7 +539,7 @@ pub fn draw_bio(
                     vec2(a.left(), y),
                     vec2(a.left() + a.width(), y),
                     1.2,
-                    ACCENT.fade(h.min(1.)),
+                    accent_color().fade(h.min(1.)),
                 );
             }
             if r.clicked() {
@@ -616,7 +618,7 @@ pub fn icon(ui: &mut Ui, key: impl Hash, a: Rect, i: Icon, label: &str, on: bool
     let acc = accent_color();
     let txt = text_color();
     let mut_c = theme.icon_color.unwrap_or_else(muted_color);
-    let c = if i == Icon::Heart { HEART } else { acc };
+    let c = if i == Icon::Heart { accent_color() } else { acc };
     let click = look::since_click(ui.ctx, &r);
     let flip = look::since_flip(ui.ctx, r.id, on, click);
     let mode = matches!(i, Icon::Shuffle | Icon::Repeat | Icon::RepeatOne);
@@ -660,7 +662,7 @@ pub fn icon(ui: &mut Ui, key: impl Hash, a: Rect, i: Icon, label: &str, on: bool
         Icon::Backward => touch::skip(ui, a.center(), size, i, rest, -1., click, h, d),
         Icon::Shuffle => touch::shuffle(ui, a.center(), size, rest.lerp(c, t), click),
         Icon::Repeat | Icon::RepeatOne => {
-            touch::repeat(ui, a.center(), size, i, rest.lerp(c, t), look::LEAF, r.id, click)
+            touch::repeat(ui, a.center(), size, i, rest.lerp(c, t), look::leaf(), r.id, click)
         }
         _ => {
             let k = look::pop(ui.ctx, flip.min(click), 0.22);
@@ -1230,7 +1232,7 @@ impl Desk {
         }
         if loaded.is_none() || (!instant && alpha < 1.) {
             let (hi, lo) = if fallback == Icon::Heart {
-                (PINE, ACCENT)
+                (look::pine(), accent_color())
             } else {
                 (Color::hex(0x3a3a3a), Color::hex(0x181818))
             };
@@ -1342,7 +1344,7 @@ impl Desk {
             );
         } else {
             let (hi, lo) = if fallback == Icon::Heart {
-                (PINE, ACCENT)
+                (look::pine(), accent_color())
             } else {
                 (Color::hex(0x3a3a3a), Color::hex(0x181818))
             };

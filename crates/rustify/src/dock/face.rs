@@ -65,6 +65,10 @@ pub struct Face {
     pub open: bool,
     /// Something else needs the top of the screen.
     pub tucked: bool,
+    /// A game is played, so at rest the bars hold their pose.
+    pub frozen: bool,
+    pub(super) acts: acts::Acts,
+    pose: f32,
     /// The pointer touched the edge while the dock was away.
     pub touched: bool,
     /// The keys opened it. It stays until the pointer has come and gone.
@@ -73,7 +77,7 @@ pub struct Face {
     out_since: Option<f64>,
     cover: Option<ImageId>,
     old_cover: Option<ImageId>,
-    cover_at: f64,
+    pub(super) cover_at: f64,
     spread: bool,
     /// The song whose letters are ready for the open dock.
     warm: String,
@@ -97,6 +101,8 @@ pub struct Face {
     /// The letters are dark, and their color on its way to a new one.
     dark: bool,
     ink: Option<Color>,
+    accent: Option<Color>,
+    accent_seen: Option<()>,
     old: Option<(String, String)>,
     song_at: f64,
     sign: f32,
@@ -139,12 +145,16 @@ impl Face {
         // It comes out of the edge the first time, too.
         ctx.set(Id::new("dock-away"), Spring::new(1.));
         ctx.set(Id::new("dock-spread"), Spring::new(0.));
+        acts::ready(ctx);
         Self {
             link,
             state: State::default(),
             beat: Beat::default(),
             open: false,
             tucked: false,
+            frozen: false,
+            acts: Default::default(),
+            pose: 0.,
             touched: false,
             called: false,
             over_since: None,
@@ -168,6 +178,8 @@ impl Face {
             fonts: Default::default(),
             dark: false,
             ink: None,
+            accent: None,
+            accent_seen: None,
             old: None,
             song_at: f64::NEG_INFINITY,
             sign: 1.,
@@ -193,6 +205,9 @@ impl Face {
             self.old = shown.then(|| (self.state.title.clone(), self.state.artist.clone()));
             self.song_at = ctx.time;
             self.seek = None;
+            if shown && new.song() {
+                self.present(ctx.time);
+            }
         }
         // An empty dock keeps the last song while it leaves.
         if new.song() {
@@ -294,6 +309,19 @@ impl Face {
         if let Some(c) = o.accent {
             theme.accent = Some(Color::hex(c));
         }
+        if theme.accent != self.accent {
+            let from = self.accent.unwrap_or(ACCENT);
+            let to = theme.accent.unwrap_or(ACCENT);
+            let far = (from.r - to.r).abs().max((from.g - to.g).abs()).max((from.b - to.b).abs());
+            if far < 0.01 || self.state.still || self.accent_seen.is_none() {
+                self.accent = theme.accent;
+            } else {
+                self.accent = Some(from.lerp(to, 1. - (-ctx.dt / 0.22).exp()));
+                theme.accent = self.accent;
+                ctx.request_repaint();
+            }
+        }
+        self.accent_seen = Some(());
         css::set_active(theme);
     }
 
@@ -446,7 +474,9 @@ impl Face {
     }
 
     fn listen(&mut self, ctx: &mut Context, playing: bool, seen: bool) {
-        let alive = playing && seen && !self.state.still;
+        let posed = playing && seen && self.frozen && !self.open;
+        self.pose = ctx.animate_bool(Id::new("dock-pose"), posed, Tuning::new(0.4, 1.)).clamp(0., 1.);
+        let alive = playing && seen && !self.state.still && !posed;
         let id = Id::new("dock-life");
         let life = ctx.animate_bool(id, alive, Tuning::new(0.4, 1.)).clamp(0., 1.);
         let b = &mut self.beat;
@@ -455,7 +485,11 @@ impl Face {
             b.rest();
             return;
         }
-        let every = if self.open { LIVELY } else { CALM };
+        let every = match (self.open, self.state.slow) {
+            (true, false) => LIVELY,
+            (true, true) | (false, false) => CALM,
+            (false, true) => CALM * 1.5,
+        };
         if self.state.elsewhere {
             b.pretend(ctx.time);
             b.meter.live = 0.;
@@ -499,6 +533,10 @@ impl Face {
         }
     }
 
+    fn liked_now(&mut self, now: f64) -> bool {
+        self.liked.or(self.state.liked, now)
+    }
+
     fn look(&self, ppp: f32) -> meter::Look {
         let style = self.state.style;
         let tint = match style.color {
@@ -510,7 +548,7 @@ impl Face {
             _ => meter::Tint::Plain(accent_color()),
         };
         let picture = if style.cursor == meter::PICTURE { self.cursor } else { None };
-        meter::Look { style, tint, reach: 12., ppp, picture, pull: 0., near: 0., button: None, room: 21. }
+        meter::Look { style, tint, reach: 12., ppp, picture, pull: 0., near: 0., button: None, room: 21., before: None }
     }
 
     /// The colors of the body for the chosen material. They take a moment to
@@ -581,7 +619,8 @@ impl Face {
     fn bars(&self, p: &mut Painter, c: Vec2, size: f32, alpha: f32, look: &meter::Look) {
         for (i, band) in [1usize, 0, 2, 3].into_iter().enumerate() {
             let w = size * 0.19;
-            let h = w + (size - w) * self.beat.level(band) * self.beat.life;
+            let level = (self.beat.level(band) * self.beat.life).max([0.42, 0.78, 0.56, 0.30][i] * self.pose);
+            let h = w + (size - w) * level;
             let x = c.x + (i as f32 - 1.5) * size * 0.31;
             let tone = look.tint.at(i as f32 / 3.);
             p.fill(Rect::from_center_size(vec2(x, c.y), vec2(w, h)), Corner::Capsule, tone.fade(alpha));
@@ -624,16 +663,18 @@ impl Face {
     fn words(&self, ui: &mut Ui, body: Rect, t: f32) {
         let (title, artist) = (&self.state.title, &self.state.artist);
         let o = &self.state.options;
-        let rows = rows(ui.ctx, title, artist, body, t, o);
+        let off = vec2(acts::HAIL_WIDE, acts::HAIL_TALL * 0.5) * self.acts.hail;
+        let seen = 1. - smooth(self.acts.sung * 1.5);
+        let rows = rows(ui.ctx, title, artist, body, t, o, off, seen);
         let age = (ui.ctx.time - self.song_at) as f32;
-        let long = look::rise_length(title).max(look::rise_length(artist)) + 0.13;
+        let long = acts::arrival(title).max(acts::arrival(artist)) + 0.15;
         if let Some((name, by)) = self.old.as_ref().filter(|_| age < long && !ui.ctx.theme.reduce_motion) {
-            let before = self::rows(ui.ctx, name, by, body, t, o);
+            let before = self::rows(ui.ctx, name, by, body, t, o, off, seen);
             for (n, s) in [name, by].into_iter().enumerate() {
-                turn(ui, s, &before[n], age - 0.05 * n as f32, true, self.sign);
+                acts::arrive(ui, s, &before[n], age - 0.05 * n as f32, true, self.sign, self.hues[0], 0.);
             }
             for (n, s) in [title, artist].into_iter().enumerate() {
-                turn(ui, s, &rows[n], age - 0.05 * n as f32 - 0.07, false, self.sign);
+                acts::arrive(ui, s, &rows[n], age - 0.07 * n as f32 - 0.12, false, self.sign, meter::bright(self.hues[n]), 0.);
             }
             ui.ctx.request_repaint();
             return;
@@ -759,6 +800,7 @@ impl Face {
         let b = sub(a, pad, 0., a.width() - 2. * pad, a.height());
         let shape = self.beat.meter.shape();
         let mut look = self.look(ui.ctx.pixels_per_point);
+        look.before = meter::turning(ui.ctx, Id::new("dock-design"), look.style.shape);
         let x = pos * b.width();
         // In whole points, or it would never come to rest while a song plays.
         let goal = x.round();
@@ -801,13 +843,13 @@ impl Face {
 
 /// Where a line of text stands and how it looks.
 #[derive(Clone, Copy)]
-struct Row {
-    area: Rect,
+pub(super) struct Row {
+    pub area: Rect,
     /// Its size now, and at rest.
-    size: f32,
-    rest: f32,
-    weight: Weight,
-    color: Color,
+    pub size: f32,
+    pub rest: f32,
+    pub weight: Weight,
+    pub color: Color,
 }
 
 /// Where everything beside the cover begins.
@@ -816,7 +858,10 @@ fn beside(o: &Options) -> f32 {
 }
 
 /// Name and artist: side by side at rest, one below the other when open.
-fn rows(ctx: &mut Context, title: &str, artist: &str, body: Rect, t: f32, o: &Options) -> [Row; 2] {
+/// `off` moves what stands there at rest, and `seen` is how much of it is shown.
+fn rows(ctx: &mut Context, title: &str, artist: &str, body: Rect, t: f32, o: &Options, off: Vec2, seen_at_rest: f32) -> [Row; 2] {
+    let middle = REST * 0.5 + off.y;
+    let first = 35. + off.x;
     let rest = o.rest;
     let (name, by) = widths(ctx, title, artist, o);
     let mix = |a: f32, b: f32| a + (b - a) * t;
@@ -834,16 +879,17 @@ fn rows(ctx: &mut Context, title: &str, artist: &str, body: Rect, t: f32, o: &Op
         weight,
         color,
     };
-    let seen = if rest == WAVES { smooth((t - 0.25) / 0.5) } else { 1. };
-    let title = row(35., REST * 0.5, name, 12.5 * k, [left, 33., 16. * k], Weight::Semibold, text_color().fade(seen));
+    let seen = if rest == WAVES { 0. } else { seen_at_rest }.max(smooth((t - 0.25) / 0.5));
+    let title = row(first, middle, name, 12.5 * k, [left, 33., 16. * k], Weight::Semibold, text_color().fade(seen));
     // The artist would run through the name on the straight way, so this line
     // leaves its place and comes back below.
     let (below, shown) = if t < 0.32 { (0., 1. - smooth(t / 0.26)) } else { (1., smooth((t - 0.40) / 0.45)) };
     let shown = if by == 0. && below == 0. { 0. } else { shown };
+    let shown = if below == 0. { shown * seen_at_rest } else { shown };
     let away = 8. * (1. - shown) * if below > 0. { 1. } else { -1. };
     let place = |x: f32, y: f32, w: f32| rect(body.left() + x, body.top() + y - 13., w, 26.);
     let artist = Row {
-        area: if below > 0. { place(left, 54. - away, wide) } else { place(35. + name + 7. - away, REST * 0.5, by) },
+        area: if below > 0. { place(left, 54. - away, wide) } else { place(first + name + 7. - away, middle, by) },
         size: k * if below > 0. { 13. } else { 12.5 },
         rest: 12.5 * k,
         weight: Weight::Regular,
@@ -864,21 +910,6 @@ fn widths(ctx: &mut Context, title: &str, artist: &str, o: &Options) -> (f32, f3
         return (name.ceil(), 0.);
     }
     (name.ceil(), by.min(TEXT_WIDE - name).max(0.).ceil())
-}
-
-/// A line whose letters come or leave one after the other. It fades out at its
-/// end like the resting one, so nothing jumps when it has arrived.
-fn turn(ui: &mut Ui, s: &str, r: &Row, age: f32, leave: bool, sign: f32) {
-    let wide = ui.ctx.measure(s, r.size, r.weight).x + 2.;
-    let over = wide - r.area.width() > 2.5;
-    let mask = ui.mask;
-    if over {
-        let around = r.area.expand2(vec2(0., 8.));
-        ui.mask = ui.painter().add_mask(around, 0., false, Feather { right: 20., ..Default::default() });
-    }
-    let line = rect(r.area.left(), r.area.top(), wide.max(r.area.width()), r.area.height());
-    look::rise(ui, line, s, r.size, r.weight, r.color, age, leave, sign);
-    ui.mask = mask;
 }
 
 /// A line that fades out at its end where it does not fit.
@@ -935,15 +966,21 @@ impl App for Face {
         // The height follows the width, which makes it look soft.
         let tall = ctx.animate_bool(Id::new("dock-tall"), self.open, Tuning::new(speed.response + 0.05, speed.damping));
         let (name, by) = widths(ctx, &self.state.title, &self.state.artist, &self.state.options);
+        let liked = self.liked_now(now);
+        self.act(ctx, liked, now);
+        let verse = self.verse_width(ctx);
         let rest = match (name, by) {
+            _ if verse.is_some() => 50. + verse.unwrap_or(0.),
             (0., _) => BORN,
             (name, 0.) => 35. + name + 15.,
             _ => 35. + name + 7. + by + 15.,
         };
         let rest = ctx.animate(Id::new("dock-rest"), rest, Tuning::new(0.38, 0.9));
-        let rest = BORN + (rest - BORN) * spread;
+        let hail = self.acts.hail;
+        let rest = BORN + (rest - BORN) * spread + acts::HAIL_WIDE * hail;
         let w = rest + (OPEN.x - rest) * grown;
-        let h = (REST + (OPEN.y - REST) * tall).max(REST * 0.7);
+        let low = REST + acts::HAIL_TALL * hail;
+        let h = (low + (OPEN.y - low) * tall).max(REST * 0.7);
         // The part that is out of the screen.
         let y = -(h + 14.) * away;
         let body = rect((ROOM.x - w) * 0.5, y, w, h);
@@ -953,7 +990,7 @@ impl App for Face {
             ctx.request_repaint();
         }
         self.turning = (spread - f32::from(wanted)).abs() > 0.004 || (tall - f32::from(self.open)).abs() > 0.004 || away > 0.004;
-        let still = rect((ROOM.x - rest) * 0.5, 0., rest, REST).expand2(vec2(self.flare(0.).x, 0.));
+        let still = rect((ROOM.x - rest) * 0.5, 0., rest, low.max(REST)).expand2(vec2(self.flare(0.).x, 0.));
         self.hole = if self.open || grown.abs() > 0.004 {
             rect((ROOM.x - OPEN.x) * 0.5, 0., OPEN.x, OPEN.y).expand2(vec2(self.flare(1.).x, 0.))
         } else {
@@ -962,7 +999,7 @@ impl App for Face {
         let hidden = away > 0.995;
         self.used = if hidden {
             None
-        } else if self.open || grown.abs() > 0.004 || tall.abs() > 0.004 || (w - rest).abs() > 0.1 || away > 0.004 || (spread - 1.).abs() > 0.004 {
+        } else if self.open || grown.abs() > 0.004 || tall.abs() > 0.004 || (w - rest).abs() > 0.1 || away > 0.004 || (spread - 1.).abs() > 0.004 || self.acting() {
             Some(Rect { min: Vec2::ZERO, max: ROOM })
         } else {
             let more = self.flare(0.).x + 1.;
@@ -985,11 +1022,24 @@ impl App for Face {
             let look = self.look(ppp);
             let alone = self.state.options.rest == WAVES;
             let small = vec2(if alone { body.center().x - (body.width() * 0.5 - 20.) * t } else { body.left() + 20. }, body.top() + REST * 0.5);
+            let small = small + vec2(if alone { 0. } else { 6. }, acts::HAIL_TALL * 0.5) * hail;
+            let mini = smooth((hail - 0.12) / 0.6) * (1. - smooth(t / 0.2));
+            let love = self.love_room(now) * (1. - smooth(t / 0.2));
+            let heart = vec2(body.right() - 35., body.top() + 36.);
+            self.glow(ui, body, small.lerp(heart, smooth(t * 2.)), now);
             // The pearl rolls to where the bars are and comes apart into them.
             let ready = smooth((spread - 0.72) / 0.26);
-            let bars = (1. - smooth(t / 0.30)) * ready;
+            let bars = (1. - smooth(t / 0.30)) * ready * (1. - mini) * (1. - love);
             if bars > 0.01 {
-                self.bars(&mut ui.painter(), small, 13., bars, &look);
+                self.bars(&mut ui.painter(), small, 13. * (1. - 0.4 * love), bars, &look);
+            }
+            if mini > 0.01 {
+                // A small copy of the cover presents the song.
+                let side = 13. + 17. * mini.min(1.) + 2. * (hail - 1.).max(0.);
+                self.picture(ui, Rect::from_center_size(small, Vec2::splat(side)), mini * (1. - love));
+            }
+            if love > 0.01 {
+                self.heart_at_rest(ui, small, now);
             }
             if ready < 0.99 && t < 0.3 {
                 let size = 11. * (1. - away).clamp(0., 1.) * (1. - 0.35 * ready);
@@ -1016,7 +1066,8 @@ impl App for Face {
                 let (r, hover) = hit(ui, "dock-cover", a, "");
                 let d = press(ui, &r);
                 ui.enabled = true;
-                let k = 1. + 0.025 * hover - 0.04 * d;
+                let jump = if t > 0.5 && self.state.options.heart { self.pearls(ui, heart, a.center(), now) } else { 0. };
+                let k = 1. + 0.025 * hover - 0.04 * d + jump;
                 self.picture(ui, a.scale_from_center(k, k), come);
                 if r.clicked() {
                     self.link.send(Command::Show);
@@ -1026,6 +1077,7 @@ impl App for Face {
             }
             if self.spread {
                 self.words(ui, body, t);
+                self.verse(ui, body, t, now);
             }
             if t > 0.38 {
                 self.controls(ui, body, t);
@@ -1346,6 +1398,74 @@ mod tests {
             film(&mut host, &mut face, 1.4, &[E::PointerLeft], &format!("{name}-rest"), 0);
             film(&mut host, &mut face, 1., &[E::PointerMoved(vec2(234., 0.))], name, 0);
         }
+    }
+
+    #[test]
+    #[ignore = "films a new song, a heart and lyrics into RUSTIFY_DEMO_DIR"]
+    fn dock_acts_film() {
+        let (link, mut host, mut face) = set();
+        link.show_cover(Some(cover(0)));
+        face.sung = true;
+        look_around(&mut host, desktop);
+        let mut clock = Clock(0.);
+        clock.run(&mut host, &mut face, 2., &[E::Focus(true)]);
+        let mut film = |host: &mut Overlay, face: &mut Face, seconds: f64, first: &[E], name: &str| {
+            for n in 0..(seconds * 30.) as usize {
+                clock.run(host, face, 4. / 120. - 1e-6, if n == 0 { first } else { &[] });
+                save(host, &format!("act-{name}-{n:03}.png"));
+            }
+        };
+        *link.state.lock().unwrap() = state(1);
+        link.show_cover(Some(cover(1)));
+        film(&mut host, &mut face, 3.6, &[], "1song");
+        link.state.lock().unwrap().liked = true;
+        film(&mut host, &mut face, 2., &[], "2heart");
+        *link.state.lock().unwrap() = State { liked: false, ..state(1) };
+        film(&mut host, &mut face, 1., &[E::PointerMoved(vec2(234., 0.))], "3open");
+        link.state.lock().unwrap().liked = true;
+        film(&mut host, &mut face, 1.7, &[], "4love");
+        *link.state.lock().unwrap() = state(0);
+        link.show_cover(Some(cover(0)));
+        film(&mut host, &mut face, 1.4, &[], "5turn");
+        {
+            let mut s = link.state.lock().unwrap();
+            let lines = ["We were driving through the night", "Every light a little word", "And all of the things that I never could say were waiting outside in the rain for you", "♪"];
+            s.lines = Some(Arc::new(lines.into_iter().enumerate().map(|(n, l)| (n as u64 * 2_000, l.to_string())).collect()));
+            s.options.verses = true;
+            (s.position, s.at) = (0, Some(Instant::now()));
+        }
+        // The song runs with the real clock.
+        clock.run(&mut host, &mut face, 0.01, &[E::PointerLeft]);
+        let begun = Instant::now();
+        for n in 0..8 * 30 {
+            clock.run(&mut host, &mut face, 4. / 120. - 1e-6, &[]);
+            save(&host, &format!("act-6verse-{n:03}.png"));
+            std::thread::sleep(Duration::from_secs_f64((n + 1) as f64 / 30.).saturating_sub(begun.elapsed()));
+        }
+    }
+
+    #[test]
+    fn a_new_song_presents_itself_and_makes_room_again() {
+        let (link, mut host, mut face) = set();
+        let mut clock = Clock(0.);
+        clock.run(&mut host, &mut face, 2., &[]);
+        let low = face.used.unwrap().height();
+        *link.state.lock().unwrap() = State { playing: false, ..state(1) };
+        clock.run(&mut host, &mut face, 1., &[]);
+        assert!(face.acts.hail > 0.9);
+        clock.run(&mut host, &mut face, 3., &[]);
+        assert_eq!(face.used.unwrap().height(), low);
+        assert!(!host.ctx.wants_repaint() && host.ctx.repaint_deadline().is_none());
+        // A heart is celebrated once, and then nothing moves any more.
+        link.state.lock().unwrap().liked = true;
+        clock.run(&mut host, &mut face, 0.5, &[]);
+        assert!(face.love(clock.0).is_some());
+        clock.run(&mut host, &mut face, 2., &[]);
+        assert!(!host.ctx.wants_repaint() && face.love(clock.0).is_none());
+        // Songs that were liked before are not.
+        *link.state.lock().unwrap() = State { liked: true, ..state(0) };
+        clock.run(&mut host, &mut face, 0.2, &[]);
+        assert!(face.love(clock.0).is_none());
     }
 
     /// A calm picture in the colours of mother-of-pearl. The dock is in the

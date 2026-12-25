@@ -1,5 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod artist_modal;
+#[cfg(windows)]
+mod autostart;
+mod calm;
 mod chrome;
 mod connect;
 mod credits;
@@ -43,6 +46,8 @@ mod setup;
 mod shell;
 #[cfg(test)]
 mod smoke;
+#[cfg(windows)]
+mod taskbar;
 mod tray;
 mod ui_kit;
 mod updater;
@@ -93,6 +98,9 @@ struct Rustify {
     css: css::CssWatcher,
     /// The dock asked for the window.
     show: bool,
+    calm: calm::Calm,
+    /// Started together with the computer: it gets ready in the tray.
+    quiet: Option<Instant>,
 }
 fn signed_out() -> PathBuf {
     user_data::data_dir().join("signed-out")
@@ -104,7 +112,14 @@ impl Rustify {
             tray::set_visible(shown);
         }
     }
-    fn pump_tray(&mut self) {
+    /// Whether it still gets ready without a window: it signs in and brings
+    /// the last song back, which only happens while it draws.
+    fn waking(&self) -> bool {
+        let hidden = || self.window.as_ref().is_some_and(|w| w.is_visible() == Some(false));
+        let ready = || self.desk.as_ref().is_some_and(|d| d.local.now_playing.is_some());
+        self.quiet.is_some_and(|t| t.elapsed().as_secs() < 30) && hidden() && !ready()
+    }
+    fn pump_tray(&mut self, ctx: &mut Context) {
         let mut show = std::mem::take(&mut self.show);
         let mut hide = false;
         let mut quit = false;
@@ -116,6 +131,13 @@ impl Rustify {
                 tray::Command::Toggle => {
                     if let Some(d) = self.desk.as_mut() {
                         d.toggle()
+                    }
+                }
+                tray::Command::Like => {
+                    if let Some(d) = self.desk.as_mut() {
+                        if let Some(t) = d.audio.now_playing.clone() {
+                            d.like(ctx, &t)
+                        }
                     }
                 }
                 tray::Command::Next => {
@@ -263,7 +285,7 @@ impl Rustify {
                     );
                     let code_box = sub(a, 80., 147., w - 160., 68.);
                     surface(ui, code_box, 21., 0.25);
-                    center(ui, code_box.shrink(8.), code, 36., Weight::Bold, ACCENT);
+                    center(ui, code_box.shrink(8.), code, 36., Weight::Bold, accent_color());
                     center(
                         ui,
                         sub(a, 0., 222., w, 26.),
@@ -349,7 +371,16 @@ impl App for Rustify {
         // get their native window decorations for moving/closing the window.
         !cfg!(windows)
     }
+    fn resting(&self) -> bool {
+        self.calm.look(self.window.as_deref());
+        let Some(d) = &self.desk else { return false };
+        self.calm.step_back(self.calm.game() && !d.extra.no_game_mode);
+        self.intro.is_none() && self.calm.view() == calm::View::Covered
+    }
     fn minimized_interval(&self) -> Option<Duration> {
+        if self.waking() {
+            return None;
+        }
         // After a click in the dock the answer should show there soon.
         let quick = self.desk.as_ref().is_some_and(|d| d.dock.as_ref().is_some_and(|d| d.busy()));
         Some(Duration::from_millis(if quick { 60 } else { 400 }))
@@ -359,8 +390,9 @@ impl App for Rustify {
         if let Some(d) = &mut self.desk {
             d.hidden_events(ctx);
             self.show |= d.pump_dock(ctx);
+            d.v.on_battery = self.calm.on_battery();
         }
-        self.pump_tray();
+        self.pump_tray(ctx);
         if let Some(d) = &mut self.desk {
             let a = d.player.snapshot();
             if let Some(media) = &mut d.media {
@@ -377,11 +409,13 @@ impl App for Rustify {
     }
     fn frame_limit(&self) -> Option<Duration> {
         self.desk.as_ref().and_then(|d| {
-            if d.extra.eco {
-                Some(Duration::from_micros(33333))
-            } else {
-                d.extra.fps_limit.interval()
-            }
+            let beside = self.calm.view() != calm::View::Front;
+            let saves = d.extra.eco || !d.extra.no_battery_saver && self.calm.on_battery();
+            calm::slowest([
+                d.extra.fps_limit.interval(),
+                (saves || beside).then_some(calm::EASY),
+                (beside && self.calm.game() && !d.extra.no_game_mode || self.waking()).then_some(calm::SLOW),
+            ])
         })
     }
     fn host_window(&mut self, w: Arc<Window>) {
@@ -389,6 +423,10 @@ impl App for Rustify {
         tray::init(w.clone());
         tray::set_visible(true);
         self.css.set_window(w.clone());
+        #[cfg(windows)]
+        if let Some(h) = calm::handle(&w) {
+            taskbar::init(h);
+        }
         self.window = Some(w)
     }
 
@@ -404,6 +442,8 @@ impl App for Rustify {
         ctx.theme.thick.blur = 32.;
         ctx.theme.regular.blur = 24.;
         ctx.quality = Quality::Reduced;
+        #[cfg(windows)]
+        taskbar::wake_with(ctx.waker());
         self.css.poll();
         css::apply_to_context(ctx, ACCENT);
         self.glow = Some(glow(ctx));
@@ -416,8 +456,9 @@ impl App for Rustify {
         self.sync_tray_visibility();
         if let Some(d) = &mut self.desk {
             self.show |= d.pump_dock(ctx);
+            d.v.on_battery = self.calm.on_battery();
         }
-        self.pump_tray();
+        self.pump_tray(ctx);
         while let Ok(event) = self.rx.try_recv() {
             match event {
                 Auth::Ready(s) => {
@@ -440,9 +481,10 @@ impl App for Rustify {
         self.css
             .set_enabled(self.desk.as_ref().is_some_and(|d| d.extra.custom_css));
         self.css.poll();
-        css::apply_to_context(ctx, ACCENT);
         if let Some(d) = self.desk.as_mut() {
             d.tick(ctx);
+            look::melt(ctx, d.accent_goal());
+            css::apply_to_context(ctx, look::accent());
             d.shell(ctx, self.glow.unwrap());
             d.windows(self.window.as_deref());
             if d.v.logout {
@@ -457,6 +499,8 @@ impl App for Rustify {
                 }
             }
         } else {
+            look::melt(ctx, ACCENT);
+            css::apply_to_context(ctx, ACCENT);
             background(ctx, self.glow.unwrap(), look::GLOW);
             if !matches!(self.auth, Auth::Checking) {
                 self.intro = None;
@@ -534,6 +578,11 @@ fn run_app() -> Result<(), String> {
         .build()
         .map_err(|e| e.to_string())?;
     let _enter = rt.enter();
+    // Only where the tray can bring the window back.
+    #[cfg(windows)]
+    let quiet = std::env::args_os().skip(1).any(|a| a == autostart::QUIET);
+    #[cfg(not(windows))]
+    let quiet = false;
     let app = Rustify {
         window: None,
         auth: Auth::Start(tr("Sign in to listen on this device.")),
@@ -541,10 +590,12 @@ fn run_app() -> Result<(), String> {
         task: None,
         desk: None,
         glow: None,
-        intro: session::opening_wanted().then(Default::default),
+        intro: (!quiet && session::opening_wanted()).then(Default::default),
         login_since: None,
         css: css::CssWatcher::new(css::default_css_path()),
         show: false,
+        calm: Default::default(),
+        quiet: quiet.then(Instant::now),
     };
     let result = run(
         Options {
@@ -552,6 +603,7 @@ fn run_app() -> Result<(), String> {
             icon: Some(chrome::app_icon()),
             size: (1340., 844.),
             min_size: (760., 540.),
+            visible: !quiet,
             ..Default::default()
         },
         app,

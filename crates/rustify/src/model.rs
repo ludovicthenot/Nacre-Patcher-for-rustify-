@@ -327,6 +327,14 @@ pub struct Extras {
     pub reduce: bool,
     pub compact: bool,
     pub eco: bool,
+    /// The color of the app. Without one it is the green of Spotify.
+    pub accent: Option<u32>,
+    /// It takes the color of the song instead.
+    pub accent_song: bool,
+    /// Games do not get the computer for themselves.
+    pub no_game_mode: bool,
+    /// The full frame rate on a battery, too.
+    pub no_battery_saver: bool,
     pub fps_limit: FpsLimit,
     pub close_behavior: CloseBehavior,
     pub plain: bool,
@@ -469,6 +477,12 @@ pub struct View {
     pub dock_skins: u32,
     pub studio: Option<dock::Studio>,
     pub dock_fonts: HashSet<PathBuf>,
+    pub on_battery: bool,
+    /// Lines of a song for the dock.
+    pub dock_lines: Option<(String, Arc<Vec<(u64, String)>>)>,
+    /// Whether it starts with Windows, once that was looked up.
+    #[cfg(windows)]
+    pub autostart: Option<bool>,
     pub plan: String,
     pub market: String,
     pub edit_when_ready: Option<String>,
@@ -580,6 +594,8 @@ pub struct View {
     pub beat: look::Beat,
     /// The shell on the page of Nacre Patcher.
     pub emblem: emblem::Emblem,
+    /// The small one in the side menu.
+    pub mark: emblem::Emblem,
     /// Crossfade the player was last told to use.
     pub crossfade_sent: Option<u8>,
     pub bar_since: f64,

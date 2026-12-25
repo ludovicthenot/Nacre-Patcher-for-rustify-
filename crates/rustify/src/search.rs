@@ -364,16 +364,19 @@ impl Desk {
                 let x = x + name_w + 7.;
                 let a = line(x, (drop.right() - 12. - x).max(1.));
                 let c = look::MUTED;
-                if still {
-                    text(ui, a, tr(WORDS[0]), SIZE, Weight::Regular, c);
+                let word = Id::new("search-word");
+                if still || !ui.ctx.input.focused {
+                    // In a window that is not used the word stays, or it would
+                    // draw the whole window for each new one.
+                    let n = if still { 0 } else { ui.ctx.try_get::<usize>(word).unwrap_or(0) };
+                    text(ui, a, tr(WORDS[n % WORDS.len()]), SIZE, Weight::Regular, c);
                 } else {
                     let (n, age) = ((ui.ctx.time / WORD) as usize, (ui.ctx.time % WORD) as f32);
+                    ui.ctx.set(word, n);
                     let old = tr(WORDS[(n + WORDS.len() - 1) % WORDS.len()]);
                     look::rise(ui, a, old, SIZE, Weight::Regular, c, age, true, 1.);
                     look::rise(ui, a, tr(WORDS[n % WORDS.len()]), SIZE, Weight::Regular, c, age, false, 1.);
-                    if ui.ctx.input.focused {
-                        ui.ctx.request_repaint_after(Duration::from_secs_f64(WORD - age as f64));
-                    }
+                    ui.ctx.request_repaint_after(Duration::from_secs_f64(WORD - age as f64));
                 }
             }
             if wide > 0.35 {

@@ -124,8 +124,10 @@ impl Ripple {
     }
 }
 
-/// Seconds since each of the last beats and its strength, the newest first.
-type Beats = [(f32, f32); 24];
+/// Seconds since each of the last strokes and its strength, the newest first.
+/// Kicks are the strong ones, from [`KICK`] up.
+type Beats = [(f32, f32); 64];
+const KICK: f32 = 0.6;
 
 /// Where the bar passes from one slider of the equalizer to the next, in Hz.
 /// Each slider moves its own sixth of the bar.
@@ -180,7 +182,7 @@ impl Default for Meter {
             kick: 0.,
             turn: 0.,
             ripples: Default::default(),
-            beats: Default::default(),
+            beats: [(0., 0.); 64],
             live: 0.,
         }
     }
@@ -228,9 +230,23 @@ impl Meter {
     /// the next beat in seconds.
     pub fn strike(&mut self, strength: f32, period: f32) {
         self.kick = self.kick.max(strength);
-        self.beats.rotate_right(1);
-        self.beats[0] = (0., strength);
+        // It was most likely heard as a stroke already.
+        if self.beats[0].0 > 0.09 || self.beats[0].1 <= 0. {
+            self.beats.rotate_right(1);
+            self.beats[0] = (0., 0.);
+        }
+        self.beats[0].1 = KICK + (1. - KICK) * strength;
         self.ripple(strength, (period * 0.85).clamp(0.3, 0.6));
+    }
+    /// The newest stroke of any kind, which may still be growing.
+    pub fn stroke(&mut self, new: bool, strength: f32) {
+        if new {
+            self.beats.rotate_right(1);
+            self.beats[0] = (0., 0.);
+        }
+        if self.beats[0].0 < 0.05 && self.beats[0].1 < KICK {
+            self.beats[0].1 = self.beats[0].1.max(strength.min(1.) * 0.55);
+        }
     }
     /// Sends a ripple from the cursor, in place of the oldest one.
     pub fn ripple(&mut self, strength: f32, life: f32) {
@@ -278,7 +294,7 @@ impl Meter {
         }
         let mut beats = self.beats;
         if self.live < 0.5 {
-            beats = std::array::from_fn(|i| (0.22 + 0.5 * i as f32, 0.8));
+            beats = std::array::from_fn(|i| (0.22 + 0.25 * i as f32, if i % 2 == 0 { 0.9 } else { 0.3 }));
         }
         Shape { beat: 0.5 + (self.kick - 0.5) * self.live, awake: 1., turn: self.turn, ripples, beats, levels: part(&self.levels, 0.), caps: part(&self.caps, 0.10) }
             .with_beat()
@@ -366,6 +382,39 @@ pub struct Look {
     pub button: Option<f32>,
     /// How far the cursor may reach above the track.
     pub room: f32,
+    /// The design that was there before, and how far this one has replaced it.
+    pub before: Option<(usize, f32)>,
+}
+/// Seconds one design needs to turn into another.
+const TURN: f64 = 0.85;
+/// Remembers the design under `id` and says what it turns from.
+pub fn turning(ctx: &mut Context, id: Id, shape: usize) -> Option<(usize, f32)> {
+    let (mut old, mut new, mut since) = ctx.try_get::<(usize, usize, f64)>(id).unwrap_or((shape, shape, f64::NEG_INFINITY));
+    if new != shape {
+        (old, new, since) = (new, shape, ctx.time);
+    }
+    ctx.set(id, (old, new, since));
+    let q = ((ctx.time - since) / TURN) as f32;
+    if q >= 1. || ctx.theme.reduce_motion {
+        return None;
+    }
+    ctx.request_repaint();
+    Some((old, q.max(0.)))
+}
+/// The part of the track a design is drawn in while it turns into another. It
+/// lies down at the seam.
+#[derive(Clone, Copy)]
+struct Part {
+    left: f32,
+    right: f32,
+    /// Whether the left and the right edge are seams.
+    seams: [bool; 2],
+}
+impl Part {
+    fn gate(&self, x: f32) -> f32 {
+        let far = |on: bool, d: f32| if on { smooth(d / 34.) } else { 1. };
+        far(self.seams[0], x - self.left) * far(self.seams[1], self.right - x)
+    }
 }
 impl Look {
     fn cursor_kind(&self) -> usize {
@@ -381,6 +430,38 @@ impl Look {
     /// The cursor is a crest in the sound itself. Every kick sends a ripple
     /// from it along the track, and a drop comes out of it for the hand.
     pub fn draw(&self, p: &mut Painter, a: Rect, px: f32, lift: f32, shape: &Shape) {
+        // The reels of the cassette stand beside the track.
+        let (first, last) = (a.left() - 30., a.right() + 30.);
+        let whole = Part { left: first, right: last, seams: [false; 2] };
+        let Some((old, q)) = self.before else { return self.paint(p, a, px, lift, shape, whole, true) };
+        // A wave runs from the cursor to both ends. Behind it is the new one.
+        let q = smooth(q);
+        let reach = (px - first).max(last - px) * q;
+        let (l, r) = (px - reach, px + reach);
+        let before = Look { style: Style { shape: old, ..self.style }, before: None, ..*self };
+        if l > first {
+            before.paint(p, a, px, lift, shape, Part { left: first, right: l, seams: [false, true] }, false);
+        }
+        if r < last {
+            before.paint(p, a, px, lift, shape, Part { left: r, right: last, seams: [true, false] }, false);
+        }
+        let new = Part { left: l.max(first), right: r.min(last), seams: [l > first, r < last] };
+        self.paint(p, a, px, lift, shape, new, true);
+        // Two sparks of the drop ride on the wave.
+        for x in [l, r] {
+            let end = smooth((x - a.left()) / 26.) * smooth((a.right() - x) / 26.);
+            let alpha = end * smooth(reach / 24.);
+            if alpha > 0.01 {
+                let c = vec2(x, a.center().y);
+                p.shadow(Rect::from_center_size(c, vec2(9., 15.)), Corner::Capsule, 11., self.tint.at(((x - a.left()) / a.width()).clamp(0., 1.)).fade(0.65 * alpha));
+                pearl(p, c, vec2(8.5, 5.), 0.8, alpha);
+            }
+        }
+    }
+
+    /// One design in one part of the track, and the cursor if `hand` is set.
+    #[allow(clippy::too_many_arguments)]
+    fn paint(&self, p: &mut Painter, a: Rect, px: f32, lift: f32, shape: &Shape, part: Part, cursor: bool) {
         let reach = self.reach * [0.60, 0.84, 1.08][self.style.height.min(2)];
         let kind = self.cursor_kind();
         let hand = self.near.max(lift);
@@ -404,7 +485,7 @@ impl Look {
             let open = if rides { 1. } else { 1. - 0.85 * out * (1. - smooth(((x - px).abs() - 8.) / 9.)) };
             let u = (x - a.left()) / a.width();
             let sound = along(v, u) * ends(a, x);
-            soft(sound + height * crest(x) + 0.5 * ripple(x)) * open
+            soft(sound + height * crest(x) + 0.5 * ripple(x)) * open * part.gate(x)
         };
         let cy = a.center().y;
         let top = |x: f32| match self.style.shape {
@@ -414,9 +495,9 @@ impl Look {
             }
             BEADS => cy + 5. * shape.awake - (reach + 4.) * level(&shape.levels, x),
             CURVE => cy + 5. - (reach + 5.) * level(&shape.levels, x),
-            LINE => cy - reach * (height * crest(x) + 0.5 * ripple(x)) * ends(a, x),
+            LINE => cy - reach * (height * crest(x) + 0.5 * ripple(x)) * ends(a, x) * part.gate(x),
             AURORA => cy + 5. - 4.5 * shape.beat * out,
-            HEARTBEAT => cy + 3. - reach * designs::trace(&shape.beats, px - x) - 3. * crest(x) * hand,
+            HEARTBEAT => cy + 3. - reach * designs::trace(&shape.beats, px - x) * part.gate(x) - 3. * crest(x) * hand,
             PENDULUMS => cy - designs::RAIL,
             RAIN => cy + 5. - 4.5 * shape.beat * out,
             STEPS => cy + 5. - (reach + 5.) * level(&shape.levels, x),
@@ -449,14 +530,31 @@ impl Look {
             _ => Feather { left: far, right: far, ..Default::default() },
         };
         let around = Rect::from_center_size(a.center(), vec2(a.width() + if self.style.shape == CASSETTE { 60. } else { 6. }, 120.));
+        let mut around = around;
+        let mut feather = feather;
+        // At a seam the design ends softly there instead.
+        // Near the end of the track it takes over the fade of the track.
+        if part.seams[0] && part.left > around.min.x {
+            feather.left = (feather.left - (part.left - around.min.x)).max(10.);
+            around.min.x = part.left;
+        }
+        if part.seams[1] && part.right < around.max.x {
+            feather.right = (feather.right - (around.max.x - part.right)).max(10.);
+            around.max.x = part.right;
+        }
+        if around.width() < 1. {
+            return;
+        }
         let mask = p.add_mask(around, 0., false, feather);
         p.with_mask(mask, |p| {
-            p.shadow(
-                Rect::from_center_size(vec2(px - self.pull, cy), halo),
-                Corner::Capsule,
-                12.,
-                glow.fade((0.42 * height).min(0.4)),
-            );
+            if cursor {
+                p.shadow(
+                    Rect::from_center_size(vec2(px - self.pull, cy), halo),
+                    Corner::Capsule,
+                    12.,
+                    glow.fade((0.42 * height).min(0.4)),
+                );
+            }
             match self.style.shape {
                 MIRROR | COLUMNS => {
                     let bar = |x: f32| (level(&shape.levels, x), color(x));
@@ -490,7 +588,7 @@ impl Look {
                 _ => self.line(p, a, px),
             }
         });
-        if out > 0.02 {
+        if cursor && out > 0.02 {
             self.drop(p, kind, vec2(px, top(px)), cy, out, lift, shape.beat, [top(px - 5.), top(px + 5.)]);
         }
     }
@@ -652,7 +750,7 @@ impl Desk {
         };
         let picture = if style.cursor == PICTURE { self.cursor_picture(ctx) } else { None };
         let ppp = ctx.pixels_per_point;
-        Look { style, tint, reach, ppp, picture, pull: 0., near: 0., button: None, room: 30. }
+        Look { style, tint, reach, ppp, picture, pull: 0., near: 0., button: None, room: 30., before: None }
     }
 
     /// The part of the Nacre Patcher page that sets the bar up.

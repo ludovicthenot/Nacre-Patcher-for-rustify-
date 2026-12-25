@@ -1349,7 +1349,7 @@ impl News {
                 for (i, line) in highlights().enumerate() {
                     let y = first + i as f32 * 40.;
                     ui.painter()
-                        .icon(sub(a, 22., y, 24., 32.).center(), 17., Icon::Check, ACCENT);
+                        .icon(sub(a, 22., y, 24., 32.).center(), 17., Icon::Check, accent_color());
                     text(
                         ui,
                         sub(a, 56., y, a.width() - 62., 32.),

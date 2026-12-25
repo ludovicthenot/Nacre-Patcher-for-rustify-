@@ -22,18 +22,57 @@ struct Cut {
     rgba: Vec<u8>,
 }
 
+/// Below this width in pixels the gaps between the ribs would be too thin.
+const SMALL: u32 = 90;
+
+/// Makes a picture `k` times smaller, with an edge that moved in by `inset` of
+/// the large pixels.
+fn slimmed(map: &resvg::tiny_skia::Pixmap, k: u32, inset: f32) -> Option<resvg::tiny_skia::Pixmap> {
+    let (large, small) = (map.width() as i32, map.width() / k);
+    let reach = inset.ceil() as i32;
+    let near: Vec<(i32, i32)> = (-reach..=reach)
+        .flat_map(|y| (-reach..=reach).map(move |x| (x, y)))
+        .filter(|(x, y)| ((x * x + y * y) as f32).sqrt() <= inset)
+        .collect();
+    let alpha = |x: i32, y: i32| {
+        let inside = (0..large).contains(&x) && (0..large).contains(&y);
+        if inside { map.pixels()[(y * large + x) as usize].alpha() } else { 0 }
+    };
+    let mut out = resvg::tiny_skia::Pixmap::new(small, small)?;
+    for (i, pixel) in out.data_mut().chunks_exact_mut(4).enumerate() {
+        let (left, top) = ((i as u32 % small * k) as i32, (i as u32 / small * k) as i32);
+        let mut sum = [0u32; 4];
+        for (x, y) in (top..top + k as i32).flat_map(|y| (left..left + k as i32).map(move |x| (x, y))) {
+            if alpha(x, y) > 0 && near.iter().all(|n| alpha(x + n.0, y + n.1) > 127) {
+                let c = map.pixels()[(y * large + x) as usize];
+                for (s, v) in sum.iter_mut().zip([c.red(), c.green(), c.blue(), c.alpha()]) {
+                    *s += v as u32;
+                }
+            }
+        }
+        for (v, s) in pixel.iter_mut().zip(sum) {
+            *v = (s / (k * k)) as u8;
+        }
+    }
+    Some(out)
+}
+
 /// Draws all parts for a shell that is `size` pixels wide.
 fn cut(size: u32) -> Option<Vec<Cut>> {
     use resvg::{tiny_skia, usvg};
     let tree = usvg::Tree::from_data(DRAWING, &usvg::Options::default(), &usvg::Resolvers::default()).ok()?;
-    let scale = size as f32 / tree.size().width();
+    let fine = if size < SMALL { 8 } else { 1 };
+    let scale = (size * fine) as f32 / tree.size().width();
     let part = |name: &str| {
         let node = tree.node_by_id(name)?;
         let b = node.abs_layer_bounding_box()?;
-        let mut map = tiny_skia::Pixmap::new(size, size)?;
+        let mut map = tiny_skia::Pixmap::new(size * fine, size * fine)?;
         // It would start in the corner otherwise.
         let at = tiny_skia::Transform::from_scale(scale, scale).pre_translate(b.x(), b.y());
         resvg::render_node(node, at, &mut map.as_mut())?;
+        if fine > 1 {
+            map = slimmed(&map, fine, 0.26 * fine as f32)?;
+        }
         let seen = map.pixels().iter().enumerate().filter(|p| p.1.alpha() > 0);
         let [x0, y0, x1, y1] = seen.fold([size, size, 0, 0], |b, (i, _)| {
             let (x, y) = (i as u32 % size, i as u32 / size);
@@ -104,7 +143,7 @@ impl Emblem {
     }
 
     /// Paints the shell around `c`. `pose` tells how each part stands.
-    fn draw(&self, p: &mut rust_glass::Painter, c: Vec2, size: f32, pose: impl Fn(usize, Vec2) -> Pose) {
+    fn draw(&self, p: &mut rust_glass::Painter, c: Vec2, size: f32, tint: Color, pose: impl Fn(usize, Vec2) -> Pose) {
         let hinge = c + (HINGE - vec2(0.5, 0.5)) * size;
         for (n, (image, place)) in self.parts.iter().enumerate() {
             let away = (place.center() - HINGE) * size;
@@ -115,13 +154,30 @@ impl Emblem {
             let (sin, cos) = angle.sin_cos();
             let at = hinge + vec2(away.x * cos - away.y * sin, away.x * sin + away.y * cos) * scale + push;
             let b = Rect::from_center_size(at, place.size() * size * scale);
-            p.image_rolled(b, *image, Color::rgb(light, light, light).fade(alpha), angle);
+            p.image_rolled(b, *image, Color::rgb(tint.r * light, tint.g * light, tint.b * light).fade(tint.a * alpha), angle);
         }
+    }
+
+    /// The small one in the side menu. A wave goes through its ribs on the way
+    /// of `sweep` from 0 to 1, and `tint` dims it.
+    pub fn mark(&mut self, ui: &mut Ui, c: Vec2, size: f32, sweep: f32, tint: Color) {
+        let sharp = (24. * ui.ctx.pixels_per_point).round().clamp(16., 256.) as u32;
+        if !self.ready(ui.ctx, sharp) {
+            return;
+        }
+        let mut p = ui.painter();
+        self.draw(&mut p, c, size, tint, |n, way| {
+            let Some(rib) = rib(n) else {
+                return Pose { angle: if n + 1 == PARTS.len() { -0.10 * wave(sweep, 0.5) } else { 0. }, ..Pose::default() };
+            };
+            let lift = wave(sweep, 0.2 + 0.6 * rib as f32 / (RIBS as f32 - 1.));
+            Pose { push: way * size * 0.085 * lift, ..Pose::default() }
+        });
     }
 
     /// Lies still, for a small one.
     pub fn still(&self, p: &mut rust_glass::Painter, c: Vec2, size: f32) {
-        self.draw(p, c, size, |_, _| Pose::default());
+        self.draw(p, c, size, Color::white(1.), |_, _| Pose::default());
     }
 }
 
@@ -138,6 +194,11 @@ impl Default for Pose {
     fn default() -> Self {
         Self { angle: 0., scale: 1., push: Vec2::ZERO, light: 1., alpha: 1. }
     }
+}
+
+/// A bump that passes `at` while `sweep` goes from 0 to 1.
+fn wave(sweep: f32, at: f32) -> f32 {
+    (-((sweep - at) / 0.16).powi(2)).exp() * smooth(sweep * 8.) * smooth((1. - sweep) * 8.)
 }
 
 /// The number of a rib from left to right.
@@ -228,7 +289,7 @@ impl Desk {
         glow(&mut p, meter::ROSE, vec2(-0.15, 0.03), strong);
         glow(&mut p, meter::SKY, vec2(0.15, 0.03), strong);
         glow(&mut p, meter::MINT, vec2(0., -0.12), strong * 0.8);
-        self.v.emblem.draw(&mut p, c, size * (1. - 0.035 * down), |n, way| {
+        self.v.emblem.draw(&mut p, c, size * (1. - 0.035 * down), Color::white(1.), |n, way| {
             let mut pose = opening(n, way, size, age);
             let loud = rib(n).map_or(0., |k| sound[k]) * settled;
             pose.push = pose.push + way * size * (0.045 * lifts[n] + 0.040 * loud);

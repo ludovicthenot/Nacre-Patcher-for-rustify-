@@ -7,6 +7,9 @@ pub enum Command {
     Toggle,
     Next,
     Previous,
+    /// Only the buttons in the taskbar have it.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Like,
     #[cfg_attr(windows, allow(dead_code))]
     Quit,
 }
@@ -35,6 +38,12 @@ pub fn exiting() -> bool {
 #[cfg(windows)]
 pub fn request_show(hwnd: isize) {
     imp::request_show(hwnd)
+}
+
+/// Puts a command in line with those of the menu.
+#[cfg(windows)]
+pub fn request(command: Command) {
+    imp::push(command)
 }
 
 #[cfg(windows)]
@@ -884,7 +893,7 @@ mod imp {
         }
     }
 
-    fn push(command: Command) {
+    pub fn push(command: Command) {
         if let Ok(mut queue) = QUEUE.lock() {
             if queue.len() < 8 {
                 queue.push_back(command);

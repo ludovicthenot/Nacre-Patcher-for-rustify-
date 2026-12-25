@@ -12,7 +12,7 @@ use windows::{
     Win32::{System::Com::*, UI::Shell::*},
 };
 pub(super) use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Programs};
-pub(super) use windows_registry::CURRENT_USER;
+pub(crate) use windows_registry::CURRENT_USER;
 use windows_registry::{Key, Transaction};
 
 pub(super) const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Rustify";
@@ -330,6 +330,7 @@ fn remove_installed() -> Result<()> {
         fs::rename(retired, exe)?;
         return Err(e.into());
     }
+    crate::autostart::remove();
     let _ = fs::remove_file(exe.with_file_name(super::patch::ORIGINAL));
     for path in std::iter::once(&locations.menu).chain(locations.desktop.iter()) {
         let _ = shortcut(path, &exe, false);

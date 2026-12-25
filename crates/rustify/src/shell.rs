@@ -174,7 +174,7 @@ impl Desk {
             ctx,
             wall.filter(|_| !self.extra.plain),
             g,
-            hint.or(color).unwrap_or(look::GLOW),
+            hint.or(color).unwrap_or_else(look::ground),
             if self.v.expanded {
                 a.center()
             } else {
@@ -602,7 +602,7 @@ impl Desk {
         }
         for (i, (ic, label, route, on)) in links.into_iter().enumerate() {
             let b = rect(x, top + i as f32 * step, w, step - 3.);
-            if nav(ui, b, label, ic, on, narrow) {
+            if nav(ui, b, label, ic, on, narrow, None) {
                 self.navigate_side(route, i);
                 if ic == Icon::Search {
                     self.v.focus_search = true
@@ -636,7 +636,8 @@ impl Desk {
             if ic == Icon::Shell {
                 self.v.marks.nacre = Some(b);
             }
-            if nav(ui, b, label, ic, on == Some(i), narrow) {
+            let shell = (ic == Icon::Shell).then_some(&mut self.v.mark);
+            if nav(ui, b, label, ic, on == Some(i), narrow, shell) {
                 self.navigate_side(route, 7 + i)
             }
         }
@@ -755,7 +756,7 @@ fn nav_mark(ui: &mut Ui, b: Rect, alpha: f32) {
         accent_color().fade(alpha),
     );
 }
-fn nav(ui: &mut Ui, b: Rect, label: &str, i: Icon, on: bool, narrow: bool) -> bool {
+fn nav(ui: &mut Ui, b: Rect, label: &str, i: Icon, on: bool, narrow: bool, shell: Option<&mut emblem::Emblem>) -> bool {
     let (r, h) = hit(ui, label, b, label);
     let on = ui
         .ctx
@@ -774,14 +775,15 @@ fn nav(ui: &mut Ui, b: Rect, label: &str, i: Icon, on: bool, narrow: bool) -> bo
     ui.painter().fill(b.shrink(d * 2.), look::NAV, hov_bg);
     let at = vec2(b.left() + 23., b.center().y);
     let tint = if i == Icon::Heart {
-        base.lerp(HEART, on.max(h))
+        base.lerp(accent_color(), on.max(h))
     } else {
         base.lerp(acc, on)
     };
-    if i == Icon::Shell {
+    if let Some(shell) = shell {
         let id = r.id.with("sweep");
         let sweep = ui.ctx.animate_bool(id, r.hovered, Tuning::new(0.62, 1.));
-        nacre::entry(ui, b, at, 21. - d * 2., [tint, c], h, sweep, narrow);
+        let tint = base.lerp(Color::white(1.), on);
+        nacre::entry(ui, shell, b, at, 25. - d * 2., [tint, c], h, sweep, narrow);
         if narrow && r.hovered {
             tooltip(ui.ctx, r.id, b, label)
         }

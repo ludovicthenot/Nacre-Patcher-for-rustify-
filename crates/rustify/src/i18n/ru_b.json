@@ -341,5 +341,16 @@
  "{count} week ago": "{count} неделю назад",
  "{count} weeks ago": "{count} недель назад",
  "{count} weeks few ago": "{count} недели назад",
- "{count} weeks many ago": "{count} недель назад"
+ "{count} weeks many ago": "{count} недель назад",
+ "App color": "Цвет приложения",
+ "Take the color of the song": "Брать цвет из песни",
+ "The color melts into the next one when the song changes.": "При смене песни цвет плавно переходит в следующий.",
+ "On battery · 30 fps": "От батареи · 30 fps",
+ "Game mode": "Игровой режим",
+ "While a game fills the screen, Rustify leaves the computer to it: the window rests, the dock stands still and the music goes on.": "Когда игра занимает весь экран, Rustify уступает ей компьютер: окно отдыхает, док замирает, а музыка играет дальше.",
+ "Start with Windows": "Запускать вместе с Windows",
+ "Windows did not allow that.": "Windows не разрешила это сделать.",
+ "Rustify gets ready in the tray when you sign in to Windows. Windows lists it under Startup apps, too.": "Rustify запускается в трее при входе в Windows. Windows также показывает его среди автозагружаемых приложений.",
+ "Lyrics in the dock": "Текст песни в доке",
+ "At rest it shows the line that is sung, and the name in between.": "В покое он показывает строку, которую поют, а между ними — название."
 }

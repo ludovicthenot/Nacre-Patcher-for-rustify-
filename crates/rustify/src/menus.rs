@@ -978,12 +978,12 @@ impl Desk {
                                 let item = b.shrink(down * 1.5);
                                 let danger = entry.danger;
                                 let icon_color = if danger || entry.icon == Icon::Heart {
-                                    HEART
+                                    accent_color()
                                 } else {
                                     MUTED.lerp(WHITE, hv)
                                 };
                                 let text_color = if danger {
-                                    HEART
+                                    accent_color()
                                 } else {
                                     WHITE.lerp(MUTED, 0.08 * (1. - hv))
                                 };
@@ -1462,7 +1462,7 @@ impl Desk {
                             } else {
                                 Icon::Music
                             };
-                            let ic = if is_liked { HEART } else { MUTED.lerp(WHITE, h) };
+                            let ic = if is_liked { accent_color() } else { MUTED.lerp(WHITE, h) };
                             ui.painter()
                                 .icon(vec2(b.left() + 19., b.center().y), 17., icon, ic);
                             let c = MUTED.lerp(WHITE, h);
