@@ -130,6 +130,10 @@ impl Desk {
             self.bar_gallery(ui);
             return;
         }
+        if *route == Route::Studio {
+            self.dock_studio(ui);
+            return;
+        }
         let Some(p) = p else {
             if let Some(err) = self.errors.get(route) {
                 empty(ui, Icon::Wifi, tr("Couldn’t open this page"), err);

@@ -7,8 +7,8 @@ use rust_glass::{animation::Spring, liquid::Liquid, paint::Feather, ui::Ui, Pain
 
 /// Room for the open dock and its shadow, in points.
 pub const ROOM: Vec2 = Vec2 { x: 546., y: 184. };
-const OPEN: Vec2 = Vec2 { x: 430., y: 142. };
-const REST: f32 = 28.;
+pub const OPEN: Vec2 = Vec2 { x: 430., y: 142. };
+pub const REST: f32 = 28.;
 /// Width of the dock while it is only a pearl.
 const BORN: f32 = 40.;
 pub const COVER: f32 = 84.;
@@ -85,6 +85,18 @@ pub struct Face {
     /// What hides the desktop behind it now.
     pub hole: Rect,
     seen: u32,
+    /// The picture on the body.
+    skin: Option<Skin>,
+    skin_seen: u32,
+    source: Option<skin::Source>,
+    source_at: f64,
+    loading: Arc<Loading>,
+    /// Nothing of what is behind the dock can be seen.
+    pub covered: bool,
+    fonts: HashSet<PathBuf>,
+    /// The letters are dark, and their color on its way to a new one.
+    dark: bool,
+    ink: Option<Color>,
     old: Option<(String, String)>,
     song_at: f64,
     sign: f32,
@@ -103,6 +115,24 @@ pub struct Face {
     #[cfg(test)]
     sung: bool,
 }
+
+/// The picture as it is drawn now.
+struct Skin {
+    image: ImageId,
+    cut: skin::Cut,
+    dark: bool,
+    solid: bool,
+    slack: Vec2,
+}
+/// Reads the picture while the dock goes on.
+#[derive(Default)]
+struct Loading {
+    busy: AtomicBool,
+    done: Mutex<Option<Option<skin::Source>>>,
+}
+/// How long the whole picture stays in memory after it was last needed.
+const KEEP: f64 = 6.;
+const DARK_INK: Color = Color::hex(0x15151a);
 
 impl Face {
     pub fn new(link: Arc<Link>, ctx: &mut Context) -> Self {
@@ -129,6 +159,15 @@ impl Face {
             turning: false,
             hole: Rect { min: Vec2::ZERO, max: Vec2::ZERO },
             seen: 0,
+            skin: None,
+            skin_seen: 0,
+            source: None,
+            source_at: 0.,
+            loading: Default::default(),
+            covered: false,
+            fonts: Default::default(),
+            dark: false,
+            ink: None,
             old: None,
             song_at: f64::NEG_INFINITY,
             sign: 1.,
@@ -161,7 +200,8 @@ impl Face {
         } else {
             self.state = State { uri: String::new(), playing: false, title: self.state.title.clone(), artist: self.state.artist.clone(), ..new };
         }
-        css::set_active(self.state.theme);
+        self.state.options = self.state.options.sound();
+        self.dress(ctx);
         css::apply_to_context(ctx, ACCENT);
         ctx.theme.dark = true;
         ctx.theme.focus_ring = false;
@@ -193,6 +233,139 @@ impl Face {
             self.hues = cover.as_ref().map_or([Color::gray(0.45); 2], |c| c.hues);
             self.cover = cover.map(|c| ctx.add_image(c.side, c.side, c.rgba));
         }
+    }
+
+    /// Font, picture and colors.
+    fn dress(&mut self, ctx: &mut Context) {
+        let o = &self.state.options;
+        if !o.font.is_empty() && !ctx.text.has(&o.font) {
+            skin::load_fonts(&mut ctx.text, &mut self.fonts);
+        }
+        ctx.text.use_font(&o.font);
+        let dark = o.text.map(|c| Color::hex(c).luma() < 0.4);
+        if o.picture {
+            let cut = skin::Cut {
+                ppp: ctx.pixels_per_point,
+                zoom: o.zoom,
+                pan: o.pan,
+                blur: o.blur,
+                veil: o.veil,
+                fade: o.strength,
+                dark,
+            };
+            self.paper(ctx, cut);
+        } else if let Some(s) = self.skin.take() {
+            ctx.remove_image(s.image);
+            self.source = None;
+        }
+        self.covered = self.skin.as_ref().is_some_and(|s| s.solid);
+        let o = &self.state.options;
+        let bright = |c: u32| Color::hex(c).luma() > 0.55;
+        self.dark = dark.unwrap_or(match &self.skin {
+            Some(s) => s.dark,
+            None => o.material == PLAIN && o.color.is_some_and(bright),
+        });
+        // Themes of the app count while nothing here says otherwise.
+        let mut theme = self.state.theme;
+        let usual = theme.text.unwrap_or(WHITE);
+        let goal = match o.text {
+            Some(c) => Color::hex(c),
+            None if self.dark => DARK_INK,
+            None if self.skin.is_some() && usual.luma() < 0.4 => WHITE,
+            None => usual,
+        };
+        let now = self.ink.unwrap_or(goal);
+        let far = (now.r - goal.r).abs().max((now.g - goal.g).abs()).max((now.b - goal.b).abs());
+        let next = if far < 0.01 || self.state.still { goal } else { now.lerp(goal, 1. - (-ctx.dt / 0.10).exp()) };
+        if next != goal {
+            ctx.request_repaint();
+        }
+        self.ink = Some(next);
+        if next != usual {
+            theme.text = Some(next);
+            theme.muted = Some(next.fade(0.74));
+            theme.faint = Some(next.fade(0.5));
+            theme.icon_color = None;
+            theme.icon_hover_bg = None;
+        } else {
+            // Glass can be bright, so this is lighter than elsewhere.
+            theme.muted = Some(theme.muted.unwrap_or(MUTED).lerp(WHITE, 0.35));
+        }
+        if let Some(c) = o.accent {
+            theme.accent = Some(Color::hex(c));
+        }
+        css::set_active(theme);
+    }
+
+    /// Lays the picture out anew when something about it changed.
+    fn paper(&mut self, ctx: &mut Context, cut: skin::Cut) {
+        if let Some(new) = self.loading.done.lock().unwrap().take() {
+            self.loading.busy.store(false, Ordering::Release);
+            self.source = new;
+            self.source_at = ctx.time;
+            if let Some(s) = &mut self.skin {
+                s.cut.ppp = 0.;
+            }
+        }
+        let fresh = self.skin_seen != self.state.skin + 1;
+        if !fresh && self.skin.as_ref().is_some_and(|s| s.cut == cut) {
+            if self.source.is_some() {
+                let left = self.source_at + KEEP - ctx.time;
+                if left <= 0. {
+                    self.source = None;
+                } else {
+                    ctx.request_repaint_after(Duration::from_secs_f64(left + 0.01));
+                }
+            }
+            return;
+        }
+        if fresh || self.source.is_none() {
+            // A picture that cannot be read is not asked for again.
+            if fresh || self.skin.is_some() {
+                self.skin_seen = self.state.skin + 1;
+                self.fetch();
+            }
+            if self.source.is_none() || fresh {
+                return;
+            }
+        }
+        let Some(source) = &self.source else { return };
+        self.source_at = ctx.time;
+        let layer = skin::Layer::new(source, &cut);
+        let image = ctx.add_image(layer.size.0 as u32, layer.size.1 as u32, layer.rgba);
+        let new = Skin { image, cut, dark: layer.dark, solid: layer.solid, slack: layer.slack };
+        if let Some(old) = self.skin.replace(new) {
+            ctx.remove_image(old.image);
+        }
+        ctx.request_repaint();
+    }
+
+    fn fetch(&self) {
+        #[cfg(test)]
+        let named = || skin::open(&std::fs::read(std::env::var_os("RUSTIFY_DOCK_PICTURE")?).ok()?);
+        #[cfg(test)]
+        if let Some(p) = self.link.skin.lock().unwrap().clone().or_else(named) {
+            *self.loading.done.lock().unwrap() = Some(Some(skin::Source::new(p)));
+            return;
+        }
+        if self.loading.busy.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let (loading, link) = (self.loading.clone(), self.link.clone());
+        std::thread::spawn(move || {
+            let source = skin::Source::load();
+            *loading.done.lock().unwrap() = Some(source);
+            link.nudge();
+        });
+    }
+
+    /// Something came from another thread.
+    pub fn stale(&self) -> bool {
+        self.loading.done.lock().unwrap().is_some() || self.link.cover.lock().unwrap().0 != self.seen
+    }
+    /// How far the picture can be moved, in points.
+    pub fn slack(&self) -> Option<Vec2> {
+        self.skin.as_ref().map(|s| s.slack)
     }
 
     /// Opens it for the keys, or closes it again.
@@ -316,18 +489,22 @@ impl Face {
             return ctx.request_repaint_after(Duration::from_millis(300));
         }
         self.warm = self.state.uri.clone();
-        ctx.warm_text("0123456789:", 11.5, Weight::Medium, 1.);
-        ctx.warm_text(&self.state.title, 16., Weight::Semibold, 1.);
-        ctx.warm_text(&self.state.artist, 13., Weight::Regular, 1.);
+        let k = self.state.options.letters;
+        ctx.warm_text("0123456789:", 11.5 * k, Weight::Medium, 1.);
+        ctx.warm_text(&self.state.title, 16. * k, Weight::Semibold, 1.);
+        ctx.warm_text(&self.state.artist, 13. * k, Weight::Regular, 1.);
         let grown = 3. / (12.5 * ctx.pixels_per_point);
         for step in [6., 7., 8.] {
-            ctx.warm_text(&self.state.title, 12.5, Weight::Semibold, step * grown);
+            ctx.warm_text(&self.state.title, 12.5 * k, Weight::Semibold, step * grown);
         }
     }
 
     fn look(&self, ppp: f32) -> meter::Look {
         let style = self.state.style;
         let tint = match style.color {
+            _ if self.state.options.accent.is_some() => meter::Tint::Plain(accent_color()),
+            // Light colors would get lost on a bright ground.
+            _ if self.dark => meter::Tint::Plain(text_color()),
             1 => meter::Tint::Plain(self.state.color.map_or(accent_color(), |c| meter::bright(Color::hex(c)))),
             2 => meter::Tint::Pearl,
             _ => meter::Tint::Plain(accent_color()),
@@ -339,9 +516,10 @@ impl Face {
     /// The colors of the body for the chosen material. They take a moment to
     /// change, like everything else.
     fn tint(&mut self, ctx: &mut Context, t: f32) -> [Color; 2] {
-        let o = self.state.options.sound();
+        let o = &self.state.options;
+        let dark = self.dark;
         // White text has to stay readable on every color.
-        let calm = |c: Color| c.lerp(Color::BLACK, 1. - (0.26 / c.luma().max(0.26)).min(1.));
+        let calm = |c: Color| if dark { c } else { c.lerp(Color::BLACK, 1. - (0.26 / c.luma().max(0.26)).min(1.)) };
         let own = o.color.map(|c| calm(Color::hex(c)));
         let goal = match o.material {
             ARTWORK => self.hues.map(|h| BODY.lerp(calm(h), 0.50)),
@@ -359,7 +537,7 @@ impl Face {
             ctx.request_repaint();
         }
         self.tone = Some(next);
-        if o.material == GLASS {
+        if o.material == GLASS || dark {
             return next;
         }
         // Without glass a little more light comes with the size.
@@ -368,7 +546,7 @@ impl Face {
 
     /// How far the body flows along the edge of the screen.
     fn flare(&self, t: f32) -> Vec2 {
-        let k = self.state.options.sound().flow;
+        let k = self.state.options.flow;
         let mix = |a: f32, b: f32| a + (b - a) * t;
         vec2(mix(7. + 25. * k, 12. + 42. * k), mix(4. + 11. * k, 10. + 30. * k))
     }
@@ -376,19 +554,26 @@ impl Face {
     /// The shape itself: a drop that hangs from the edge and flows into it.
     /// `pull` is how fast it grows, which stretches it.
     fn body(&self, p: &mut Painter, b: Rect, t: f32, pull: f32, tint: [Color; 2]) {
-        let o = self.state.options.sound();
+        let o = &self.state.options;
         let flare = self.flare(t);
+        let mix = |a: f32, b: f32, k: f32| a + (b - a) * k;
+        // The usual corners are in the middle of the range.
+        let round = |sharp: f32, usual: f32, most: f32| match o.round * 2. {
+            k if k < 1. => mix(sharp, usual, k),
+            k => mix(usual, most, k - 1.),
+        };
         p.liquid(&Liquid {
             rect: b,
             flare: vec2((flare.x * (1. + 0.05 * pull.abs())).min((ROOM.x - b.width()) * 0.5 - 1.), flare.y),
-            corner: 13. + 17. * t,
+            corner: mix(round(3., 13., 14.), round(4., 30., 50.), t),
             sag: (1.1 * pull).clamp(-4., 8.),
-            shadow: 0.34 * t,
+            shadow: 0.68 * o.shadow * t,
             tint,
             clear: 0.14 + 0.48 * o.clear,
-            picture: None,
-            scroll: 0.,
-            outline: (0., Color::BLACK),
+            picture: self.skin.as_ref().map(|s| s.image),
+            // The strip at rest shows its own part and slides to the top.
+            scroll: o.strip * (OPEN.y - REST) * (1. - t),
+            outline: (o.outline * (0.6 + 0.4 * t), o.line.map_or_else(text_color, Color::hex)),
         });
     }
 
@@ -405,14 +590,18 @@ impl Face {
 
     fn picture(&self, ui: &mut Ui, a: Rect, alpha: f32) {
         let whole = Rect { min: Vec2::ZERO, max: Vec2::splat(1.) };
-        let corner = cover_corner(a.width());
+        let corner = match self.state.options.cover {
+            SQUARE => Corner::Radius(2.),
+            ROUND => Corner::Capsule,
+            _ => cover_corner(a.width()),
+        };
         let age = (ui.ctx.time - self.cover_at) as f32 / 0.34;
         let turning = age < 1. && !ui.ctx.theme.reduce_motion;
         if turning {
             ui.ctx.request_repaint();
         }
         let (image, angle, side) = match age {
-            t if !turning => (self.cover, 0., t * 0.),
+            _ if !turning => (self.cover, 0., 0.),
             t if t < 0.5 => (self.old_cover, t * 2., -1.),
             t => (self.cover, 2. - 2. * t, 1.),
         };
@@ -434,12 +623,12 @@ impl Face {
     /// Name and artist, on their way between one line and two.
     fn words(&self, ui: &mut Ui, body: Rect, t: f32) {
         let (title, artist) = (&self.state.title, &self.state.artist);
-        let mode = self.state.options.rest;
-        let rows = rows(ui.ctx, title, artist, body, t, mode);
+        let o = &self.state.options;
+        let rows = rows(ui.ctx, title, artist, body, t, o);
         let age = (ui.ctx.time - self.song_at) as f32;
         let long = look::rise_length(title).max(look::rise_length(artist)) + 0.13;
         if let Some((name, by)) = self.old.as_ref().filter(|_| age < long && !ui.ctx.theme.reduce_motion) {
-            let before = self::rows(ui.ctx, name, by, body, t, mode);
+            let before = self::rows(ui.ctx, name, by, body, t, o);
             for (n, s) in [name, by].into_iter().enumerate() {
                 turn(ui, s, &before[n], age - 0.05 * n as f32, true, self.sign);
             }
@@ -465,7 +654,7 @@ impl Face {
         let step = |n: f32| smooth((t - 0.38 - 0.09 * n) / 0.45);
         ui.enabled = self.open && t > 0.5;
 
-        if self.state.can_like {
+        if self.state.can_like && self.state.options.heart {
             ui.opacity = page * step(0.);
             let on = self.liked.or(self.state.liked, now);
             if icon(ui, "dock-like", sub(body, body.width() - 53., 18., 36., 36.), Icon::Heart, "", on) {
@@ -474,8 +663,13 @@ impl Face {
             }
         }
 
-        let left = COVER + 34.;
+        let o = self.state.options.clone();
         let y = 84.;
+        let left = match o.volume {
+            true => beside(&o),
+            // Alone they stand in the middle of their room.
+            false => (beside(&o) + body.width() - 20.) * 0.5 - 54.,
+        };
         ui.opacity = page * step(0.5);
         if icon(ui, "dock-back", sub(body, left - 9., y - 18., 36., 36.), Icon::Backward, "", false) {
             self.sign = -1.;
@@ -495,7 +689,9 @@ impl Face {
 
         ui.opacity = page * step(1.);
         let x = left + 138.;
-        self.loudness(ui, body, sub(body, x, y - 17., body.width() - 20. - x, 34.));
+        if o.volume {
+            self.loudness(ui, body, sub(body, x, y - 17., body.width() - 20. - x, 34.));
+        }
         ui.opacity = page * step(1.4);
         self.progress(ui, sub(body, 16., 107., body.width() - 32., 30.));
         ui.opacity = page;
@@ -554,7 +750,12 @@ impl Face {
         let duration = self.state.duration.max(1);
         let real = self.state.position_now() as f32 / duration as f32;
         let mut pos = self.seek.unwrap_or(real).clamp(0., 1.);
-        let pad = if duration >= 3_600_000 { 54. } else { 40. };
+        let k = self.state.options.letters;
+        let pad = match (self.state.options.times, duration >= 3_600_000) {
+            (false, _) => 4.,
+            (_, true) => 54. * k.max(1.),
+            _ => 40. * k.max(1.),
+        };
         let b = sub(a, pad, 0., a.width() - 2. * pad, a.height());
         let shape = self.beat.meter.shape();
         let mut look = self.look(ui.ctx.pixels_per_point);
@@ -588,8 +789,10 @@ impl Face {
         }
         let time = |ms: u64| format_ms(ms);
         let shown = (duration as f32 * pos) as u64;
-        center(ui, sub(a, 0., 0., pad, a.height()), &time(shown), 11.5, Weight::Medium, MUTED);
-        center(ui, sub(a, a.width() - pad, 0., pad, a.height()), &time(duration), 11.5, Weight::Medium, MUTED);
+        if self.state.options.times {
+            center(ui, sub(a, 0., 0., pad, a.height()), &time(shown), 11.5 * k, Weight::Medium, MUTED);
+            center(ui, sub(a, a.width() - pad, 0., pad, a.height()), &time(duration), 11.5 * k, Weight::Medium, MUTED);
+        }
         if self.state.playing && self.beat.life == 0. {
             ui.ctx.request_repaint_after(Duration::from_millis(250));
         }
@@ -607,11 +810,19 @@ struct Row {
     color: Color,
 }
 
+/// Where everything beside the cover begins.
+fn beside(o: &Options) -> f32 {
+    if o.cover == NO_COVER { 24. } else { COVER + 34. }
+}
+
 /// Name and artist: side by side at rest, one below the other when open.
-fn rows(ctx: &mut Context, title: &str, artist: &str, body: Rect, t: f32, rest: usize) -> [Row; 2] {
-    let (name, by) = widths(ctx, title, artist, rest);
+fn rows(ctx: &mut Context, title: &str, artist: &str, body: Rect, t: f32, o: &Options) -> [Row; 2] {
+    let rest = o.rest;
+    let (name, by) = widths(ctx, title, artist, o);
     let mix = |a: f32, b: f32| a + (b - a) * t;
-    let wide = OPEN.x - COVER - 34. - 62.;
+    let k = o.letters;
+    let left = beside(o);
+    let wide = OPEN.x - left - if o.heart { 62. } else { 22. };
     let row = |x: f32, y: f32, w: f32, rest: f32, open: [f32; 3], weight, color| Row {
         area: {
             let w = mix(w, wide);
@@ -623,9 +834,8 @@ fn rows(ctx: &mut Context, title: &str, artist: &str, body: Rect, t: f32, rest: 
         weight,
         color,
     };
-    let left = COVER + 34.;
     let seen = if rest == WAVES { smooth((t - 0.25) / 0.5) } else { 1. };
-    let title = row(35., REST * 0.5, name, 12.5, [left, 33., 16.], Weight::Semibold, text_color().fade(seen));
+    let title = row(35., REST * 0.5, name, 12.5 * k, [left, 33., 16. * k], Weight::Semibold, text_color().fade(seen));
     // The artist would run through the name on the straight way, so this line
     // leaves its place and comes back below.
     let (below, shown) = if t < 0.32 { (0., 1. - smooth(t / 0.26)) } else { (1., smooth((t - 0.40) / 0.45)) };
@@ -634,22 +844,22 @@ fn rows(ctx: &mut Context, title: &str, artist: &str, body: Rect, t: f32, rest: 
     let place = |x: f32, y: f32, w: f32| rect(body.left() + x, body.top() + y - 13., w, 26.);
     let artist = Row {
         area: if below > 0. { place(left, 54. - away, wide) } else { place(35. + name + 7. - away, REST * 0.5, by) },
-        size: if below > 0. { 13. } else { 12.5 },
-        rest: 12.5,
+        size: k * if below > 0. { 13. } else { 12.5 },
+        rest: 12.5 * k,
         weight: Weight::Regular,
-        // Glass can be bright, so this is lighter than elsewhere.
-        color: muted_color().lerp(WHITE, 0.35).fade(shown),
+        color: muted_color().fade(shown),
     };
     [title, artist]
 }
 
 /// Width of name and artist at rest.
-fn widths(ctx: &mut Context, title: &str, artist: &str, rest: usize) -> (f32, f32) {
+fn widths(ctx: &mut Context, title: &str, artist: &str, o: &Options) -> (f32, f32) {
+    let (rest, size) = (o.rest, 12.5 * o.letters);
     if rest == WAVES {
         return (0., 0.);
     }
-    let name = (ctx.measure(title, 12.5, Weight::Semibold).x + 1.).min(NAME_WIDE);
-    let by = ctx.measure(artist, 12.5, Weight::Regular).x + 1.;
+    let name = (ctx.measure(title, size, Weight::Semibold).x + 1.).min(NAME_WIDE);
+    let by = ctx.measure(artist, size, Weight::Regular).x + 1.;
     if rest == NAME_ONLY {
         return (name.ceil(), 0.);
     }
@@ -714,11 +924,17 @@ impl App for Face {
         } else if spread < 0.01 {
             self.spread = false;
         }
-        let speed = if self.open { Tuning::new(0.36, 0.84) } else { Tuning::new(0.32, 1.) };
+        let speed = match (self.state.options.motion, self.open) {
+            (SOFT, true) => Tuning::new(0.54, 1.),
+            (SOFT, false) => Tuning::new(0.44, 1.),
+            (QUICK, _) => Tuning::new(0.22, 1.),
+            (_, true) => Tuning::new(0.36, 0.84),
+            (_, false) => Tuning::new(0.32, 1.),
+        };
         let grown = ctx.animate_bool(Id::new("dock-wide"), self.open, speed);
         // The height follows the width, which makes it look soft.
         let tall = ctx.animate_bool(Id::new("dock-tall"), self.open, Tuning::new(speed.response + 0.05, speed.damping));
-        let (name, by) = widths(ctx, &self.state.title, &self.state.artist, self.state.options.rest);
+        let (name, by) = widths(ctx, &self.state.title, &self.state.artist, &self.state.options);
         let rest = match (name, by) {
             (0., _) => BORN,
             (name, 0.) => 35. + name + 15.,
@@ -783,7 +999,16 @@ impl App for Face {
                 meter::pearl(&mut p, at, vec2(size * (1. + 0.5 * (spread * 3.).min(1.) * (1. - ready)), size), 0.9, 1. - ready);
             }
             let come = smooth((t - 0.06) / 0.34);
-            if come > 0.01 {
+            if come > 0.01 && self.state.options.cover == NO_COVER {
+                // The words lead to the app then.
+                ui.enabled = self.open && t > 0.5;
+                let r = hit(ui, "dock-words", sub(body, 16., 16., body.width() - 76., 48.), "").0;
+                ui.enabled = true;
+                if r.clicked() {
+                    self.link.send(Command::Show);
+                    (self.open, self.called) = (false, false);
+                }
+            } else if come > 0.01 {
                 let big = body.min + vec2(17. + COVER * 0.5, 17. + COVER * 0.5);
                 let side = 13. + (COVER - 13.) * tall.max(0.);
                 let a = Rect::from_center_size(small.lerp(big, t), Vec2::splat(side));
@@ -897,6 +1122,81 @@ mod tests {
         assert_eq!(click(ROOM.x * 0.5 + OPEN.x * 0.5 - 35., 36.), [Command::Like]);
         assert!(matches!(click(ROOM.x * 0.5, 122.)[..], [Command::Seek(ms)] if ms.abs_diff(107_000) < 6_000));
         assert_eq!(click((ROOM.x - OPEN.x) * 0.5 + 50., 60.), [Command::Show]);
+    }
+
+    #[test]
+    fn hidden_parts_leave_no_trace_and_the_others_still_work() {
+        let (link, mut host, mut face) = set();
+        {
+            let o = &mut link.state.lock().unwrap().options;
+            (o.cover, o.heart, o.volume, o.times) = (NO_COVER, false, false, false);
+        }
+        let mut clock = Clock(0.);
+        clock.run(&mut host, &mut face, 1.3, &[E::Focus(true), E::PointerMoved(vec2(ROOM.x * 0.5, 0.))]);
+        let left = (ROOM.x - OPEN.x) * 0.5;
+        let mut click = |x: f32, y: f32| {
+            clock.run(&mut host, &mut face, 0.03, &[E::PointerMoved(vec2(x, y))]);
+            clock.run(&mut host, &mut face, 0.03, &[E::PointerDown]);
+            clock.run(&mut host, &mut face, 0.03, &[E::PointerUp]);
+            link.queue.lock().unwrap().drain(..).collect::<Vec<_>>()
+        };
+        // Without the volume the buttons stand in the middle.
+        let mid = left + (24. + OPEN.x - 20.) * 0.5;
+        assert_eq!(click(mid - 45., 84.), [Command::Previous]);
+        assert_eq!(click(mid, 84.), [Command::Toggle]);
+        assert_eq!(click(mid + 45., 84.), [Command::Next]);
+        assert_eq!(click(left + OPEN.x - 35., 36.), []);
+        assert_eq!(click(left + OPEN.x - 90., 84.), []);
+        assert_eq!(click(left + 60., 36.), [Command::Show]);
+    }
+
+    #[test]
+    fn a_picture_colors_the_letters_and_goes_again() {
+        let (link, mut host, mut face) = set();
+        link.state.lock().unwrap().playing = false;
+        link.state.lock().unwrap().options.picture = true;
+        let sand = image::RgbaImage::from_pixel(900, 300, image::Rgba([244, 214, 130, 255]));
+        *link.skin.lock().unwrap() = Some(sand);
+        let mut clock = Clock(0.);
+        clock.run(&mut host, &mut face, 1.5, &[]);
+        assert!(face.covered && face.dark && face.ink == Some(DARK_INK));
+        let at = (20 * SIZE.0 + SIZE.0 / 2 - 60) * 4;
+        assert!(host.pixels()[at + 2] > 200, "the sand is seen");
+        // The large copy is let go, and then nothing happens any more.
+        clock.run(&mut host, &mut face, KEEP + 0.5, &[]);
+        assert!(face.source.is_none());
+        assert!(!host.ctx.wants_repaint() && host.ctx.repaint_deadline().is_none());
+        // It is read again when it lies in another way.
+        link.state.lock().unwrap().options.zoom = 2.;
+        clock.run(&mut host, &mut face, 0.2, &[]);
+        assert_eq!(face.skin.as_ref().unwrap().cut.zoom, 2.);
+        link.state.lock().unwrap().options.picture = false;
+        clock.run(&mut host, &mut face, 1., &[]);
+        assert!(!face.covered && !face.dark && face.skin.is_none() && face.ink == Some(WHITE));
+    }
+
+    #[test]
+    fn without_a_cover_a_note_stands_in_its_place() {
+        let (link, mut host, mut face) = set();
+        link.state.lock().unwrap().playing = false;
+        let mut clock = Clock(0.);
+        clock.run(&mut host, &mut face, 1.5, &[E::Focus(true), E::PointerMoved(vec2(ROOM.x * 0.5, 0.))]);
+        let at = |x: f32, y: f32| {
+            let i = ((y * PPP) as usize * SIZE.0 + (x * PPP) as usize) * 4;
+            host.pixels()[i + 1]
+        };
+        let left = (ROOM.x - OPEN.x) * 0.5;
+        assert!(at(left + 24., 40.) > at(left + 8., 40.) + 12, "the place of the cover is lighter than the body");
+        assert_eq!(at(left + OPEN.x - 110., 60.), at(left + OPEN.x - 100., 60.));
+    }
+
+    #[test]
+    fn old_settings_keep_the_usual_look() {
+        let old: Options = serde_json::from_str(r#"{"on":true,"material":2,"size":1.1}"#).unwrap();
+        assert_eq!(old, Options { on: true, material: PLAIN, size: 1.1, ..Default::default() });
+        let wild = Options { zoom: f32::NAN, letters: 40., pan: [-1., f32::INFINITY], outline: 99., ..old.clone() }.sound();
+        assert_eq!((wild.zoom, wild.letters, wild.pan, wild.outline), (1., 1.2, [0., 0.5], 5.));
+        assert_eq!(wild.plain(), Options { on: true, ..Default::default() });
     }
 
     #[test]
@@ -1026,12 +1326,19 @@ mod tests {
         film(&mut host, &mut face, 1., &[], "long", 0);
         link.state.lock().unwrap().playing = false;
         film(&mut host, &mut face, 1., &[], "paused", 0);
-        let looks: [(&str, fn(&mut Options)); 5] = [
+        let looks: [(&str, fn(&mut Options)); 11] = [
             ("tinted", |o| o.color = Some(0x3b1d5c)),
             ("clear", |o| o.clear = 1.),
             ("artwork", |o| o.material = ARTWORK),
             ("plain", |o| (o.material, o.color, o.flow) = (PLAIN, Some(0x12355b), 1.)),
             ("waves", |o| (o.rest, o.flow) = (WAVES, 0.2)),
+            // These need a file in RUSTIFY_DOCK_PICTURE.
+            ("picture", |o| o.picture = true),
+            ("picture-font", |o| (o.picture, o.font, o.cover, o.round, o.outline) = (true, "Segoe Print".into(), SQUARE, 0.8, 2.5)),
+            ("picture-blur", |o| (o.picture, o.blur, o.strength, o.text) = (true, 0.6, 0.6, Some(0xffffff))),
+            ("picture-zoom", |o| (o.picture, o.zoom, o.pan, o.volume, o.times) = (true, 1.8, [0.5, 0.3], false, false)),
+            ("bright", |o| (o.material, o.color, o.cover, o.round) = (PLAIN, Some(0xffd76a), ROUND, 0.)),
+            ("bare", |o| (o.cover, o.heart, o.letters, o.accent, o.shadow) = (NO_COVER, false, 1.2, Some(0xff6b9a), 1.)),
         ];
         for (name, choose) in looks {
             *link.state.lock().unwrap() = state(0);
@@ -1045,14 +1352,7 @@ mod tests {
     /// middle of its upper edge.
     const WALL: (u32, u32) = (1240, 420);
     fn wall(x: u32, y: u32) -> [u8; 3] {
-        let (u, v) = (x as f32 / WALL.0 as f32, y as f32 / WALL.1 as f32);
-        let mut c = Color::hex(0x101a3a).lerp(Color::hex(0x2a1540), u);
-        for (at, wide, color) in [(0.16, 0.30, 0x3f8cff), (0.46, 0.26, 0xff7fb0), (0.74, 0.24, 0x7de8c8), (0.97, 0.2, 0xffc27a)] {
-            let line = at + 0.10 * (v * 4.2 + at * 9.).sin() - 0.12 * v;
-            let near = (-((u - line) / wide * 2.6).powi(2)).exp();
-            let folds = 0.72 + 0.28 * ((u - line) * 46. + v * 5.).sin();
-            c = c.lerp(Color::hex(color), 0.85 * near * folds);
-        }
+        let c = studio::wall(x as f32 / WALL.0 as f32, y as f32 / WALL.1 as f32);
         [c.r, c.g, c.b].map(|v| (v * 255.) as u8)
     }
 
@@ -1125,6 +1425,20 @@ mod tests {
         time(&mut host, &mut face, 4, 1. / 60., &[], "open over something that moves");
         link.state.lock().unwrap().playing = false;
         time(&mut host, &mut face, 300, 1. / 60., &[], "paused");
+        let photo = image::RgbaImage::from_fn(2048, 1365, |x, y| image::Rgba([(x / 9) as u8, (y / 7) as u8, (x ^ y) as u8, 255]));
+        *link.skin.lock().unwrap() = Some(photo);
+        link.state.lock().unwrap().options.picture = true;
+        time(&mut host, &mut face, 100, 1. / 240., &[E::PointerLeft], "a picture comes");
+        time(&mut host, &mut face, 100, 1. / 240., &[E::PointerMoved(vec2(234., 0.))], "opening with a picture");
+        for (blur, name) in [(0., "moving the picture"), (0.7, "moving a blurred picture")] {
+            link.state.lock().unwrap().options.blur = blur;
+            let start = Instant::now();
+            for n in 0..60 {
+                link.state.lock().unwrap().options.pan[1] = n as f32 / 60.;
+                time(&mut host, &mut face, 1, 1. / 60., &[], "");
+            }
+            eprintln!("{name}: {:.0} us", start.elapsed().as_micros() as f64 / 60.);
+        }
     }
 
     /// `NACRE_GAME` is a script that fills the screen with a window and saves

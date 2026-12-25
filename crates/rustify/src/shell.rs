@@ -615,7 +615,7 @@ impl Desk {
         ];
         let on = ends
             .iter()
-            .position(|v| v.2 == self.route || v.2 == Route::Nacre && self.route == Route::Bars);
+            .position(|v| v.2 == self.route || v.2 == Route::Nacre && matches!(self.route, Route::Bars | Route::Studio));
         let at = ui.make_id("nav-end");
         if let Some(i) = on {
             ui.ctx.set(at, i as f32);

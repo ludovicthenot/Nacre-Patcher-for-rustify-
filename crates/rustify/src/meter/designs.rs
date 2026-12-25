@@ -55,14 +55,14 @@ impl Look {
     /// throws sparks behind it.
     pub(super) fn comet(&self, p: &mut Painter, a: Rect, px: f32, reach: f32, shape: &Shape, level: impl Fn(f32) -> f32, color: impl Fn(f32) -> Color) {
         let cy = a.center().y;
-        p.fill(Rect::from_center_size(a.center(), vec2(a.width(), 1.8)), Corner::Capsule, Color::white(0.24));
+        p.fill(Rect::from_center_size(a.center(), vec2(a.width(), 1.8)), Corner::Capsule, pale(0.24));
         let long = (px - a.left()).max(0.);
         let part = |x: f32| ((x - a.left()) / long.max(1.)).clamp(0., 1.);
         let wide = |x: f32| {
             let flame = (0.35 * reach * level(x) + 2.5 * shape.beat) * shape.awake;
             1.8 + (2.2 + flame) * part(x).powf(2.4)
         };
-        let hue = |x: f32| Color::gray(0.34).lerp(color(x), smooth(part(x) * 1.6));
+        let hue = |x: f32| groove(0.34).lerp(color(x), smooth(part(x) * 1.6));
         look::taper(p, a.left(), px, cy, 2, self.ppp, wide, hue);
         let c = self.tint.at((long / a.width().max(1.)).clamp(0., 1.));
         for r in &shape.ripples {
@@ -100,7 +100,7 @@ impl Look {
                 paint(p, color(x + w * 0.5));
                 continue;
             }
-            paint(p, Color::white(0.30));
+            paint(p, pale(0.30));
             let done = Rect { min: vec2(x, b.top()), max: vec2(px, b.bottom()) };
             let mask = p.add_mask(done, 0., false, Default::default());
             p.with_mask(mask, |p| paint(p, self.tint.at((px - a.left()) / a.width()).lerp(Color::WHITE, 0.4)));
@@ -174,7 +174,7 @@ impl Look {
         let half = (reach * 0.72).clamp(2.4, 10.);
         let cy = a.center().y;
         let tube = Rect::from_center_size(a.center(), vec2(a.width() + 6., 2. * half));
-        p.fill(tube, Corner::Capsule, Color::white(0.09));
+        p.fill(tube, Corner::Capsule, pale(0.09));
         let mask = p.add_mask(tube.shrink(1.6), Corner::Capsule, false, Default::default());
         let glow = self.tint.at(((px - a.left()) / a.width().max(1.)).clamp(0., 1.));
         p.with_mask(mask, |p| {
@@ -205,9 +205,9 @@ impl Look {
                 }
             }
         });
-        p.stroke(tube, Corner::Capsule, 1., Color::white(0.20));
+        p.stroke(tube, Corner::Capsule, 1., pale(0.20));
         let shine = rect(tube.left() + half, tube.top() + 1.8, tube.width() - 2. * half, 1.2);
-        p.fill(shine, Corner::Capsule, Color::white(0.16));
+        p.fill(shine, Corner::Capsule, pale(0.16));
         p.shadow(Rect::from_center_size(vec2(px, cy), vec2(6., half)), Corner::Capsule, 10., glow.fade(0.3 * shape.beat));
     }
 

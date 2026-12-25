@@ -482,6 +482,10 @@ impl App for Rustify {
                 d.go(Route::Files)
             } else if d.route == Route::Nacre && cursor::is_picture(p) {
                 d.jobs.take_cursor(p.to_path_buf());
+            } else if d.route == Route::Studio && cursor::is_picture(p) {
+                d.jobs.take_dock_picture(Some(p.to_path_buf()));
+            } else if d.route == Route::Studio && dock::skin::is_font(p) {
+                d.jobs.take_dock_font(Some(p.to_path_buf()));
             }
         }
     }

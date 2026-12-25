@@ -292,7 +292,7 @@ pub fn speaker(ui: &mut Ui, key: impl Hash, a: Rect, volume: f32, beat: f32, lab
     let center = a.center() + vec2(if volume == 0. { shake } else { 0. }, 0.);
     let zero = center - vec2(12., 12.) * u;
     let mut p = ui.painter();
-    p.fill(a.shrink(2. * d), Corner::Capsule, Color::white(0.115 * h));
+    p.fill(a.shrink(2. * d), Corner::Capsule, pale(0.115 * h));
     // The body alone, without the waves of the icon.
     let body = rect(zero.x, zero.y, 14.2 * u, size);
     let mask = p.add_mask(body, 0., false, Default::default());
@@ -353,13 +353,13 @@ impl Swell {
             let width = |x: f32| size(x) + beat * (x - left) / (right - left);
             look::taper(p, from, to, cy, 1, ppp, width, |_| c);
         };
-        run(px.min(right), right, 0., Color::gray(0.30));
-        run(left, px.max(left), 1.6 * self.beat, WHITE);
+        run(px.min(right), right, 0., groove(0.30));
+        run(left, px.max(left), 1.6 * self.beat, text_color());
         // The pearl comes out of the end of the line.
         let s = 5. + 6.5 * self.near.max(hand) + 2. * lift;
         let b = Rect::from_center_size(vec2(px, cy), vec2(s, s));
         p.shadow(b, Corner::Capsule, 5., Color::black(0.45 * self.near.max(hand)));
-        p.fill(b, Corner::Capsule, WHITE);
+        p.fill(b, Corner::Capsule, text_color());
     }
     /// The value in a drop that rises out of the pearl.
     pub fn value(&self, ui: &mut Ui, at: Vec2, show: f32, volume: f32) {

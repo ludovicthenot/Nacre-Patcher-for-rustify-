@@ -271,6 +271,23 @@ impl TextEngine {
     pub fn new() -> Self {
         let mut db = fontdb::Database::new();
         db.load_system_fonts();
+        Self::with(db)
+    }
+
+    /// A second engine with the fonts of this one. Nothing is read again.
+    pub fn beside(&self) -> Self {
+        Self::with(self.fonts.db().clone())
+    }
+
+    /// The name of the font in a file, if it is one.
+    pub fn name_of(file: &[u8]) -> Option<String> {
+        let mut db = fontdb::Database::new();
+        db.load_font_data(file.to_vec());
+        let name = db.faces().next()?.families.first()?.0.clone();
+        Some(name)
+    }
+
+    fn with(db: fontdb::Database) -> Self {
         let has =
             |db: &fontdb::Database, name: &str| db.faces().any(|f| f.families.iter().any(|x| x.0 == name));
         let pick =
@@ -362,7 +379,16 @@ impl TextEngine {
 
     /// The names of all fonts that can show the letters of `sample`, in order.
     pub fn families(&self, sample: &str) -> Vec<String> {
-        let db = self.fonts.db();
+        self.search()(sample)
+    }
+
+    /// Does the work of [`Self::families`] on any thread. It opens every font.
+    pub fn search(&self) -> impl Fn(&str) -> Vec<String> + Send + 'static {
+        let db = self.fonts.db().clone();
+        move |sample| Self::names(&db, sample)
+    }
+
+    fn names(db: &fontdb::Database, sample: &str) -> Vec<String> {
         let mut all = std::collections::BTreeMap::new();
         for f in db.faces() {
             let Some((name, _)) = f.families.first() else { continue };

@@ -1118,7 +1118,7 @@ impl Desk {
         );
         sub(a, w - size - 14., 7., size, 34.)
     }
-    fn setting_switch(&self, ui: &mut Ui, label: &str, mut value: bool) -> bool {
+    pub fn setting_switch(&self, ui: &mut Ui, label: &str, mut value: bool) -> bool {
         let a = self.setting(ui, label);
         ui.in_rect(label, sub(a, a.width() - 56., 1., 56., 32.), |ui| {
             ui.add(switch(&mut value).scale(0.86))

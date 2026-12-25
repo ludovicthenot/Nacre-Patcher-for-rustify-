@@ -47,6 +47,15 @@ pub fn pick_picture() -> Option<String> {
 }
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
+pub fn pick_font() -> Option<String> {
+    const KINDS: &str = "*.ttf *.otf *.ttc";
+    ask([
+        ("zenity", vec!["--file-selection", "--file-filter", KINDS]),
+        ("kdialog", vec!["--getopenfilename", ".", KINDS]),
+    ])
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 fn ask(dialogs: [(&str, Vec<&str>); 2]) -> Option<String> {
     use std::process::Command;
     for (bin, args) in dialogs {
@@ -72,6 +81,11 @@ pub fn pick_folder() -> Option<String> {
 #[cfg(target_os = "macos")]
 pub fn pick_picture() -> Option<String> {
     ask("file", crate::i18n::tr("Choose image"))
+}
+
+#[cfg(target_os = "macos")]
+pub fn pick_font() -> Option<String> {
+    ask("file", crate::i18n::tr("Add a font file"))
 }
 
 #[cfg(target_os = "macos")]
@@ -116,16 +130,27 @@ impl Drop for Media {
 
 #[cfg(windows)]
 pub fn pick_folder() -> Option<String> {
-    ask(true)
+    ask(None)
 }
 
 #[cfg(windows)]
 pub fn pick_picture() -> Option<String> {
-    ask(false)
+    use windows::core::w;
+    ask(Some((w!("PNG, JPG, WebP, SVG"), w!("*.png;*.jpg;*.jpeg;*.webp;*.svg"))))
 }
 
 #[cfg(windows)]
-fn ask(folder: bool) -> Option<String> {
+pub fn pick_font() -> Option<String> {
+    use windows::core::w;
+    ask(Some((w!("TTF, OTF, TTC"), w!("*.ttf;*.otf;*.ttc"))))
+}
+
+/// Asks for a file of a kind, given by its name and its endings, or for a
+/// folder.
+#[cfg(windows)]
+fn ask(file: Option<(windows::core::PCWSTR, windows::core::PCWSTR)>) -> Option<String> {
+    // Both are constants of the program, so any thread may read them.
+    let file = file.map(|(a, b)| (a.0 as usize, b.0 as usize));
     // A fresh STA avoids inheriting a media worker's MTA.
     std::thread::spawn(move || unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok()?;
@@ -133,17 +158,14 @@ fn ask(folder: bool) -> Option<String> {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         let options = FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST;
-        if folder {
-            dialog.SetOptions(options | FOS_PICKFOLDERS).ok()?;
-        } else {
-            use windows::{core::w, Win32::UI::Shell::Common::COMDLG_FILTERSPEC};
+        if let Some((name, ends)) = file {
+            use windows::{core::PCWSTR, Win32::UI::Shell::Common::COMDLG_FILTERSPEC};
             dialog.SetOptions(options | FOS_FILEMUSTEXIST).ok()?;
             dialog
-                .SetFileTypes(&[COMDLG_FILTERSPEC {
-                    pszName: w!("PNG, JPG, WebP, SVG"),
-                    pszSpec: w!("*.png;*.jpg;*.jpeg;*.webp;*.svg"),
-                }])
+                .SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(name as _), pszSpec: PCWSTR(ends as _) }])
                 .ok()?;
+        } else {
+            dialog.SetOptions(options | FOS_PICKFOLDERS).ok()?;
         }
         dialog.Show(None).ok()?;
         let path = dialog

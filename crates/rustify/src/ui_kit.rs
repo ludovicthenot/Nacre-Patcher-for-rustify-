@@ -18,6 +18,18 @@ pub fn faint_color() -> Color {
 pub fn ink_color() -> Color {
     css::active().ink.unwrap_or(INK)
 }
+/// Whether the theme writes dark letters on a bright ground.
+fn dark_letters() -> bool {
+    text_color().luma() < 0.4
+}
+/// A quiet gray for the part of a track that is still ahead.
+pub fn groove(level: f32) -> Color {
+    if dark_letters() { text_color().fade(0.75 * level) } else { Color::gray(level) }
+}
+/// A thin layer of light, or of shade on a bright ground.
+pub fn pale(alpha: f32) -> Color {
+    if dark_letters() { text_color().fade(alpha) } else { Color::white(alpha) }
+}
 pub fn glow(ctx: &mut Context) -> ImageId {
     let mut pixels = Vec::with_capacity(256 * 256 * 4);
     for i in 0..65536 {
@@ -621,7 +633,7 @@ pub fn icon(ui: &mut Ui, key: impl Hash, a: Rect, i: Icon, label: &str, on: bool
     } else if let Some(hbg) = theme.icon_hover_bg {
         p.fill(b, Corner::Capsule, hbg.fade((h * 0.6 + t * 0.55).min(1.0)));
     } else {
-        p.fill(b, Corner::Capsule, Color::white(h * 0.115 + t * 0.065));
+        p.fill(b, Corner::Capsule, pale(h * 0.115 + t * 0.065));
     }
     let side = a.width().min(a.height());
     let size = match i {

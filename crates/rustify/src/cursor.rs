@@ -91,7 +91,7 @@ fn open(bytes: &[u8]) -> Option<image::RgbaImage> {
             let whole = reader.decode().ok()?;
             fitted(whole.to_rgba8(), WORK)
         }
-        _ => drawing(bytes)?,
+        _ => drawing(bytes, WORK)?,
     })
 }
 
@@ -103,7 +103,7 @@ fn small(img: image::RgbaImage) -> Option<Picture> {
     Some(Picture { width, height, rgba })
 }
 
-fn fitted(mut img: image::RgbaImage, side: u32) -> image::RgbaImage {
+pub fn fitted(mut img: image::RgbaImage, side: u32) -> image::RgbaImage {
     let (w, h) = img.dimensions();
     if w.max(h) <= side {
         return img;
@@ -114,15 +114,16 @@ fn fitted(mut img: image::RgbaImage, side: u32) -> image::RgbaImage {
     image::imageops::resize(&img, part(w), part(h), image::imageops::FilterType::Lanczos3)
 }
 
-fn drawing(bytes: &[u8]) -> Option<image::RgbaImage> {
+/// Reads a drawing whose longest side becomes `size` pixels.
+pub fn drawing(bytes: &[u8], size: u32) -> Option<image::RgbaImage> {
     use resvg::{tiny_skia, usvg};
     let mut links = usvg::Resolvers::default();
     // A drawing from the web must not open other files or network paths.
     links.image_href.resolve_string = Box::new(|_, _, _| None);
     let tree = usvg::Tree::from_data(bytes, &usvg::Options::default(), &links).ok()?;
     let (w, h) = (tree.size().width(), tree.size().height());
-    let scale = WORK as f32 / w.max(h);
-    let side = |v: f32| ((v * scale).round() as u32).clamp(1, WORK);
+    let scale = size as f32 / w.max(h);
+    let side = |v: f32| ((v * scale).round() as u32).clamp(1, size);
     let mut map = tiny_skia::Pixmap::new(side(w), side(h))?;
     resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut map.as_mut());
     let mut out = Vec::with_capacity(map.pixels().len() * 4);
@@ -147,6 +148,9 @@ fn trimmed(full: image::RgbaImage) -> Option<image::RgbaImage> {
 /// would mix with black otherwise.
 fn bleed(rgba: &mut [u8], w: usize, h: usize) {
     let mut known: Vec<bool> = rgba.chunks_exact(4).map(|p| p[3] > 0).collect();
+    if known.iter().all(|k| *k) {
+        return;
+    }
     for _ in 0..12 {
         let before = known.clone();
         for i in 0..w * h {

@@ -387,14 +387,14 @@ impl Look {
             let c = self.tint.at(u);
             // The ripple carries light, and the crest is nearly white.
             let rest = match self.style.shape {
-                MIRROR | COLUMNS | BEADS | DOTS | BLOCKS => Color::white(0.30),
-                RINGS | STARS | AURORA => Color::white(0.42),
-                _ => Color::gray(0.48),
+                MIRROR | COLUMNS | BEADS | DOTS | BLOCKS => pale(0.30),
+                RINGS | STARS | AURORA => pale(0.42),
+                _ => groove(0.48),
             };
             let ahead = rest.lerp(c, 0.9 * ripple(x));
             let played = ((px - x) / 3. + 0.5).clamp(0., 1.);
             let white = 0.85 * crest(x) * shape.awake.max(hand) + 0.5 * ripple(x) * played;
-            ahead.lerp(c, played).lerp(Color::WHITE, white.min(0.9))
+            ahead.lerp(c, played).lerp(text_color(), white.min(0.9))
         };
 
         let glow = self.tint.at(((px - a.left()) / a.width()).clamp(0., 1.));
@@ -487,7 +487,7 @@ impl Look {
     }
 
     fn line(&self, p: &mut Painter, a: Rect, px: f32) {
-        p.fill(a, Corner::Capsule, Color::white(0.24));
+        p.fill(a, Corner::Capsule, pale(0.24));
         let played = rect(a.left(), a.top(), (px - a.left()).max(a.height()), a.height());
         let end = (played.width() / a.width()).min(1.);
         p.gradient(played, Corner::Capsule, self.tint.at(0.), self.tint.at(end), vec2(1., 0.));

@@ -15,6 +15,8 @@ pub enum Route {
     Settings,
     Nacre,
     Bars,
+    /// Where the dock gets its look.
+    Studio,
     Profile,
     Lyrics(String),
     User(String),
@@ -22,7 +24,7 @@ pub enum Route {
 impl Route {
     /// Pages drawn from what the app knows, with nothing to load.
     pub fn built_in(&self) -> bool {
-        matches!(self, Self::Settings | Self::Nacre | Self::Bars)
+        matches!(self, Self::Settings | Self::Nacre | Self::Bars | Self::Studio)
     }
     pub fn home() -> Self {
         Self::Home(String::new())
@@ -458,6 +460,10 @@ pub struct View {
     pub kept: std::collections::VecDeque<Event>,
     /// The dock was just switched on and shows itself for a moment.
     pub dock_greets: bool,
+    /// Counts the pictures and fonts that were given to the dock.
+    pub dock_skins: u32,
+    pub studio: Option<dock::Studio>,
+    pub dock_fonts: HashSet<PathBuf>,
     pub plan: String,
     pub market: String,
     pub edit_when_ready: Option<String>,
@@ -818,7 +824,7 @@ pub fn sidebar_index(route: &Route) -> Option<usize> {
         Route::Recents(_) => Some(4),
         Route::Files => Some(5),
         Route::Settings => Some(7),
-        Route::Nacre | Route::Bars => Some(8),
+        Route::Nacre | Route::Bars | Route::Studio => Some(8),
         _ => None,
     }
 }

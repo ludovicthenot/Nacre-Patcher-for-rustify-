@@ -50,7 +50,15 @@ impl Default for Overlay {
 impl Overlay {
     /// Creates a host with an empty picture.
     pub fn new() -> Self {
-        let mut ctx = Context::new();
+        Self::with(Context::new())
+    }
+
+    /// Creates a host that has the fonts of another window.
+    pub fn beside(other: &Context) -> Self {
+        Self::with(Context::with_text(other.text.beside()))
+    }
+
+    fn with(mut ctx: Context) -> Self {
         ctx.paint.software = true;
         ctx.text.start_small(SMALL_ATLAS);
         Self {

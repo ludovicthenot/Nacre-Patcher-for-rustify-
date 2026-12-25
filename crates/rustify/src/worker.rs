@@ -17,6 +17,10 @@ pub enum Event {
     Picked(Option<String>),
     /// A new picture for the cursor, or none when the file was not readable.
     Cursor(Option<cursor::Import>),
+    /// Whether the picture for the dock could be read.
+    DockPicture(bool),
+    /// The name of a font that was added.
+    DockFont(Option<String>),
     Scanned(bool),
     Cache(Option<u64>),
     ArtistYear(String, Option<u32>),
@@ -131,7 +135,7 @@ impl Jobs {
                 Page::User(profile)
             }
             Route::Recents(n) => Page::Recent(load_recents(&pf, *n, 50).await?),
-            Route::Profile | Route::Settings | Route::Nacre | Route::Bars => Page::Profile(actions::load_profile(api).await?),
+            Route::Profile | Route::Settings | Route::Nacre | Route::Bars | Route::Studio => Page::Profile(actions::load_profile(api).await?),
             Route::Files => Page::Files(
                 tokio::task::spawn_blocking(local_files::all_tracks)
                     .await
@@ -241,6 +245,23 @@ impl Jobs {
     pub fn take_cursor(&self, path: PathBuf) {
         let j = self.clone();
         tokio::task::spawn_blocking(move || j.send(Event::Cursor(cursor::import(&path))));
+    }
+    /// Without a path the person is asked for one.
+    pub fn take_dock_picture(&self, path: Option<PathBuf>) {
+        let j = self.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Some(path) = path.or_else(|| native::pick_picture().map(PathBuf::from)) {
+                j.send(Event::DockPicture(dock::skin::import(&path)))
+            }
+        });
+    }
+    pub fn take_dock_font(&self, path: Option<PathBuf>) {
+        let j = self.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Some(path) = path.or_else(|| native::pick_font().map(PathBuf::from)) {
+                j.send(Event::DockFont(dock::skin::import_font(&path)))
+            }
+        });
     }
     pub fn cache(&self, clear: bool) {
         let j = self.clone();

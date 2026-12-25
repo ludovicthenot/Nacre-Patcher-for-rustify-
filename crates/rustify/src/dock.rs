@@ -13,13 +13,16 @@ use std::{
 };
 
 mod face;
+pub mod skin;
+mod studio;
+pub use studio::Studio;
 #[cfg(windows)]
 mod scene;
 #[cfg(windows)]
 mod window;
 
 /// The choices of the person.
-#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Options {
     pub on: bool,
@@ -43,6 +46,41 @@ pub struct Options {
     pub rest: usize,
     /// The keys that open it from anywhere: a number in [`KEYS`].
     pub keys: usize,
+    /// The kept picture lies on the body.
+    pub picture: bool,
+    /// How close it is, from 1 to 3, and which part of it is seen.
+    pub zoom: f32,
+    pub pan: [f32; 2],
+    /// How far down in the picture the strip at rest is, from 0 to 1.
+    pub strip: f32,
+    pub blur: f32,
+    /// How much a veil sets the letters off from the picture.
+    pub veil: f32,
+    /// How much of the picture covers the material.
+    pub strength: f32,
+    /// Name of the font. Empty for the one of the app.
+    pub font: String,
+    /// Size of the letters. 1 is the usual one.
+    pub letters: f32,
+    /// Color of letters and buttons. Without one it fits what is behind them.
+    pub text: Option<u32>,
+    /// Color of the progress bar.
+    pub accent: Option<u32>,
+    /// [`ROUNDED`], [`SQUARE`], [`ROUND`] or [`NO_COVER`].
+    pub cover: usize,
+    pub heart: bool,
+    pub volume: bool,
+    pub times: bool,
+    /// How round the corners are, from 0 to 1.
+    pub round: f32,
+    /// Width of a line around the body in points, and its color.
+    pub outline: f32,
+    pub line: Option<u32>,
+    pub shadow: f32,
+    /// How it opens: [`LIVELY`], [`SOFT`] or [`QUICK`].
+    pub motion: usize,
+    /// Where it hangs: [`LEFT`], [`MIDDLE`] or [`RIGHT`].
+    pub place: usize,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -57,16 +95,61 @@ impl Default for Options {
             size: 1.,
             rest: BOTH,
             keys: 0,
+            picture: false,
+            zoom: 1.,
+            pan: [0.5; 2],
+            strip: 0.5,
+            blur: 0.,
+            veil: 0.15,
+            strength: 1.,
+            font: String::new(),
+            letters: 1.,
+            text: None,
+            accent: None,
+            cover: ROUNDED,
+            heart: true,
+            volume: true,
+            times: true,
+            round: 0.5,
+            outline: 0.,
+            line: None,
+            shadow: 0.5,
+            motion: LIVELY,
+            place: MIDDLE,
         }
     }
 }
 impl Options {
     /// The same choices with every number in its range.
-    pub fn sound(mut self) -> Self {
-        let part = |v: f32, usual: f32| if v.is_finite() { v.clamp(0., 1.) } else { usual };
-        (self.clear, self.flow) = (part(self.clear, 0.5), part(self.flow, 0.6));
-        self.size = if self.size.is_finite() { self.size.clamp(SIZES.0, SIZES.1) } else { 1. };
-        self
+    pub fn sound(&self) -> Self {
+        let mut o = self.clone();
+        let usual = Self::default();
+        let within = |v: &mut f32, usual: f32, (low, high): (f32, f32)| {
+            *v = if v.is_finite() { v.clamp(low, high) } else { usual };
+        };
+        within(&mut o.size, usual.size, SIZES);
+        within(&mut o.zoom, usual.zoom, skin::ZOOM);
+        within(&mut o.letters, usual.letters, LETTERS);
+        within(&mut o.outline, usual.outline, OUTLINES);
+        for (v, usual) in [
+            (&mut o.clear, usual.clear),
+            (&mut o.flow, usual.flow),
+            (&mut o.strip, usual.strip),
+            (&mut o.blur, usual.blur),
+            (&mut o.veil, usual.veil),
+            (&mut o.strength, usual.strength),
+            (&mut o.round, usual.round),
+            (&mut o.shadow, usual.shadow),
+        ] {
+            within(v, usual, (0., 1.));
+        }
+        o.pan.iter_mut().for_each(|v| within(v, 0.5, (0., 1.)));
+        o
+    }
+
+    /// The usual look again. What the dock does and when stays as it is.
+    pub fn plain(&self) -> Self {
+        Self { on: self.on, captured: self.captured, full: self.full, keys: self.keys, ..Self::default() }
     }
 }
 pub const STAY: usize = 1;
@@ -83,7 +166,19 @@ pub const WAVES: usize = 2;
 /// Key combinations that open the dock, also in a game that holds the mouse:
 /// name, whether Shift is part of it besides Ctrl, whether Alt is, and the key.
 pub const KEYS: [(&str, bool, bool, u32); 2] = [("Ctrl+Alt+N", false, true, b'N' as u32), ("Ctrl+F8", false, false, 0x77)];
+pub const ROUNDED: usize = 0;
+pub const SQUARE: usize = 1;
+pub const ROUND: usize = 2;
+pub const NO_COVER: usize = 3;
+pub const LIVELY: usize = 0;
+pub const SOFT: usize = 1;
+pub const QUICK: usize = 2;
+pub const LEFT: usize = 0;
+pub const MIDDLE: usize = 1;
+pub const RIGHT: usize = 2;
 const SIZES: (f32, f32) = (0.85, 1.3);
+const LETTERS: (f32, f32) = (0.8, 1.2);
+const OUTLINES: (f32, f32) = (0., 5.);
 /// Colors to choose from without the picker.
 const COLORS: [u32; 6] = [0x0c0c0e, 0x3b1d5c, 0x12355b, 0x0f4a3c, 0x5c1d33, 0x5a3512];
 
@@ -128,6 +223,8 @@ pub struct State {
     pub color: Option<u32>,
     /// Counts the pictures of the cursor.
     pub cursor: u32,
+    /// Counts the pictures of the body.
+    pub skin: u32,
     pub still: bool,
     pub theme: css::CustomTheme,
     pub options: Options,
@@ -159,6 +256,7 @@ impl State {
             && self.style == o.style
             && self.color == o.color
             && self.cursor == o.cursor
+            && self.skin == o.skin
             && self.still == o.still
             && self.theme == o.theme
             && self.options == o.options
@@ -196,6 +294,9 @@ pub struct Link {
     quit: AtomicBool,
     sound: Arc<EqShared>,
     waker: Option<rust_glass::context::Waker>,
+    /// Stands for the kept picture.
+    #[cfg(test)]
+    skin: Mutex<Option<image::RgbaImage>>,
 }
 impl Link {
     fn new(sound: Arc<EqShared>, waker: Option<rust_glass::context::Waker>) -> Self {
@@ -208,6 +309,8 @@ impl Link {
             quit: AtomicBool::new(false),
             sound,
             waker,
+            #[cfg(test)]
+            skin: Default::default(),
         }
     }
     fn send(&self, c: Command) {
@@ -237,6 +340,12 @@ impl Link {
     fn nudge(&self) {
         #[cfg(windows)]
         window::nudge(self.window.load(Ordering::Acquire));
+        // The dock on the settings page is drawn by the app.
+        if self.window.load(Ordering::Acquire) == 0 {
+            if let Some(w) = &self.waker {
+                w.wake()
+            }
+        }
     }
 }
 
@@ -334,7 +443,8 @@ impl Desk {
             cursor: self.v.cursor.count,
             still: self.extra.reduce || self.extra.eco,
             theme: css::active(),
-            options: self.extra.dock,
+            options: self.extra.dock.clone(),
+            skin: self.v.dock_skins,
             ..Default::default()
         };
         if let Some(t) = &a.now_playing {
@@ -418,52 +528,41 @@ impl Desk {
         para(ui, tr("In a game that holds the mouse, the keys open the dock and free the pointer. Escape gives both back."));
         para(ui, tr("The dock stays in sight over games. Over a film it waits until the pointer touches the top edge."));
         let mut o = self.extra.dock.sound();
-        let lists: [(&str, &str, &mut usize, [&str; 3]); 4] = [
+        let lists: [(&str, &str, &mut usize, [&str; 3]); 2] = [
             ("dock-keys", tr("Open with keys"), &mut o.keys, [KEYS[0].0, KEYS[1].0, tr("Off")]),
             ("dock-full", tr("Over full-screen apps"), &mut o.full, [tr("Games"), tr("Always"), tr("Never")]),
-            ("dock-rest", tr("At rest"), &mut o.rest, [tr("Full"), tr("Song"), tr("Waves")]),
-            ("dock-material", tr("Material"), &mut o.material, [tr("Liquid glass"), tr("Artwork"), tr("Plain")]),
         ];
         for (key, label, value, names) in lists {
-            *value = (*value).min(names.len() - 1);
-            let b = self.setting(ui, label);
-            ui.in_rect(key, b, |ui| ui.add(choice(value, &names).width(b.width())));
+            self.dock_choice(ui, key, label, value, &names);
         }
-        let active = ui.enabled;
-        ui.enabled &= o.material != ARTWORK;
-        let b = self.setting(ui, tr("Color"));
-        colors(ui, b, &mut o.color);
-        ui.enabled = active && o.material == GLASS;
-        let bars: [(&str, &str, &mut f32, std::ops::RangeInclusive<f32>, bool); 3] = [
-            ("dock-clear", tr("Transparency"), &mut o.clear, 0.0..=1.0, o.material == GLASS),
-            ("dock-flow", tr("Curved edges"), &mut o.flow, 0.0..=1.0, true),
-            ("dock-size", tr("Size"), &mut o.size, SIZES.0..=SIZES.1, true),
-        ];
-        for (key, label, value, range, useful) in bars {
-            ui.enabled = active && useful;
-            let b = self.setting(ui, label);
-            ui.in_rect(key, b, |ui| ui.add(Slider::new(value, range).width(b.width())));
-        }
-        // Whole steps, so the picture of the dock is not made anew all the time.
-        o.size = (o.size * 40.).round() / 40.;
         self.extra.dock = o;
         ui.enabled = enabled;
+        if action(ui, tr("Customize the dock"), Icon::Sparkles, true) {
+            self.go(Route::Studio);
+        }
+    }
+
+    fn dock_choice(&self, ui: &mut Ui, key: &str, label: &str, value: &mut usize, names: &[&str]) {
+        *value = (*value).min(names.len() - 1);
+        let b = self.setting(ui, label);
+        ui.in_rect(key, b, |ui| ui.add(choice(value, names).width(b.width())));
     }
 }
 
-/// A row of colors: the own tone of the dock, a few others and a picker.
-fn colors(ui: &mut Ui, b: Rect, color: &mut Option<u32>) {
-    let step = ((b.width() - 50.) / (COLORS.len() + 1) as f32).min(31.);
-    let left = b.width() - 50. - step * (COLORS.len() + 1) as f32;
+/// A row of colors: the one that fits by itself, a few others and a picker.
+fn colors(ui: &mut Ui, key: &str, b: Rect, color: &mut Option<u32>, swatches: &[u32]) {
+    let count = swatches.len();
+    let step = ((b.width() - 50.) / (count + 1) as f32).min(31.);
+    let left = b.width() - 50. - step * (count + 1) as f32;
     let shown = ui.opacity;
     ui.opacity = shown * if ui.enabled { 1. } else { 0.4 };
-    for n in 0..=COLORS.len() {
-        let own = n.checked_sub(1).map(|n| COLORS[n]);
+    for n in 0..=count {
+        let own = n.checked_sub(1).map(|n| swatches[n]);
         let at = b.min + vec2(left + step * (n as f32 + 0.5), b.height() * 0.5);
         let label = own.map_or_else(|| tr("Automatic").to_string(), |c| format!("#{c:06X}"));
-        let (r, hover) = hit(ui, &format!("dock-color-{n}"), Rect::from_center_size(at, Vec2::splat(step.min(30.))), &label);
+        let (r, hover) = hit(ui, (key, n), Rect::from_center_size(at, Vec2::splat(step.min(30.))), &label);
         let d = press(ui, &r);
-        let on = ui.ctx.animate_bool(Id::new(("dock-color-on", n)), *color == own, Tuning::new(0.26, 1.)).clamp(0., 1.);
+        let on = ui.ctx.animate_bool(Id::new((key, "on", n)), *color == own, Tuning::new(0.26, 1.)).clamp(0., 1.);
         let side = 19. * (1. + 0.08 * hover - 0.10 * d - 0.12 * on);
         let dot = Rect::from_center_size(at, Vec2::splat(side));
         let mut p = ui.painter();
@@ -478,9 +577,9 @@ fn colors(ui: &mut Ui, b: Rect, color: &mut Option<u32>) {
             *color = own;
         }
     }
-    let mut own = Color::hex(color.unwrap_or(COLORS[0]));
+    let mut own = Color::hex(color.unwrap_or(swatches[0]));
     let area = sub(b, b.width() - 46., 2., 46., 30.);
-    if ui.in_rect("dock-color-own", area, |ui| ui.color_picker(&mut own)).changed() {
+    if ui.in_rect((key, "own"), area, |ui| ui.color_picker(&mut own)).changed() {
         *color = Some(own.to_hex() & 0xff_ffff);
     }
     ui.opacity = shown;

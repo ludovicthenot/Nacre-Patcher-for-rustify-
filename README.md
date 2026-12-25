@@ -38,6 +38,8 @@ A small player that lives at the top edge of your screen, over your other apps. 
 - Works over games: a keyboard shortcut opens it even when the game holds the mouse
 - Can stay out of screenshots and screen sharing
 
+**Make it yours.** *Customize the dock* opens a page with a live preview: put your own picture behind it and drag it into place, pick any font on your PC or add a file, and choose the colors, the corners, the outline, the shape of the cover, what is shown, how it opens and where it hangs. Letters turn dark or light by themselves to fit your picture.
+
 The dock is off at first. The tour offers it, and the switch is on the Nacre Patcher page.
 
 ## A progress bar that hears the music
@@ -119,9 +121,8 @@ Your music, account and settings stay as they are. When the tour is over, the la
 
 ## What's next
 
-This is version 0.1.0 and there is a lot more to come:
+This is version 1.5.0 and there is a lot more to come:
 
-- **Your own dock**: a background picture, any font, your colors, and more shapes
 - **Themes** you can make, save and share
 - Newer versions of Rustify
 

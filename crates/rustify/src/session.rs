@@ -464,7 +464,7 @@ impl Desk {
         }
     }
     pub fn reload(&mut self, r: Route) {
-        if matches!(r, Route::Nacre | Route::Bars) {
+        if matches!(r, Route::Nacre | Route::Bars | Route::Studio) {
             return;
         }
         if r == Route::Settings {
@@ -1579,6 +1579,8 @@ impl Desk {
                     Some(Icon::Warning),
                     tr("This image can't be read. Try a PNG, JPG, WebP or SVG."),
                 ),
+                Event::DockPicture(ok) => self.take_dock_picture(ctx, ok),
+                Event::DockFont(name) => self.take_dock_font(ctx, name),
                 Event::Scanned(ok) => {
                     self.v.scanning = false;
                     if std::mem::take(&mut self.v.rescan) {
@@ -1679,6 +1681,7 @@ impl Desk {
         self.sync_discord();
         self.sync_tray();
         self.sync_dock(ctx);
+        self.tidy_studio(ctx);
         if ctx.time > 0.5 {
             self.v.snapshot_ready = true
         }

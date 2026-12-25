@@ -334,6 +334,7 @@ unsafe fn run(link: Arc<Link>, greet: bool) -> windows::core::Result<()> {
     let mut stirred = start;
     let mut first = true;
     let mut shown: Option<[i32; 4]> = None;
+    let mut stood = 0;
     let mut captured = None;
     let mut touching = 0;
     let mut place = Front::Free;
@@ -380,7 +381,21 @@ unsafe fn run(link: Arc<Link>, greet: bool) -> windows::core::Result<()> {
         }
         // Tests stay out of the way of a dock that is in use.
         let aside = if cfg!(test) { size.0 as i32 + 60 } else { 0 };
-        let left = (screen.left + screen.right - size.0 as i32) / 2 - aside;
+        let spare = screen.right - screen.left - size.0 as i32;
+        let beside = ((12. * ppp) as i32).min(spare / 2);
+        let left = screen.left - aside
+            + match options.place {
+                LEFT => beside,
+                RIGHT => spare - beside,
+                _ => spare / 2,
+            };
+        let middle = left + aside + size.0 as i32 / 2;
+        if left != stood {
+            stood = left;
+            shown = None;
+            // What is behind it is another place now.
+            scene = None;
+        }
         let now = Instant::now();
 
         if now >= watch || news {
@@ -390,7 +405,6 @@ unsafe fn run(link: Arc<Link>, greet: bool) -> windows::core::Result<()> {
                 let _ = SetWindowDisplayAffinity(hwnd, mode);
             }
             let half = (110. * ppp) as i32;
-            let middle = (screen.left + screen.right) / 2;
             let pill = RECT { left: middle - half, right: middle + half, top: screen.top, bottom: screen.top + (30. * ppp) as i32 };
             // While the dock has the keyboard, what was in front before counts.
             let ahead = guest.map_or_else(|| GetForegroundWindow(), |g| g.window);
@@ -447,7 +461,7 @@ unsafe fn run(link: Arc<Link>, greet: bool) -> windows::core::Result<()> {
         if called {
             face.call();
             if face.called {
-                let middle = POINT { x: (screen.left + screen.right) / 2, y: screen.top + (70. * ppp) as i32 };
+                let middle = POINT { x: middle, y: screen.top + (70. * ppp) as i32 };
                 guest.get_or_insert_with(|| Guest::welcome(hwnd, middle));
             }
             due = Some(now);
@@ -548,7 +562,8 @@ unsafe fn run(link: Arc<Link>, greet: bool) -> windows::core::Result<()> {
             }
             // The glass looks at the desktop while it can be seen. Reading the
             // screen would take time from a game, so over one the glass is dark.
-            if place == Front::Game {
+            // Behind a picture nobody sees it.
+            if place == Front::Game || face.covered {
                 scene = None;
                 if !host.backdrop.is_empty() {
                     host.backdrop.clear();

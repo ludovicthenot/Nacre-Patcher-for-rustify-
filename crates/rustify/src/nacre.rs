@@ -4,7 +4,7 @@ use super::*;
 use look::smooth;
 
 pub const NAME: &str = "Nacre Patcher";
-pub const VERSION: &str = "0.1.0";
+pub const VERSION: &str = "1.5.0";
 
 /// Left by the launcher in the data folder until the tour was seen.
 pub const WELCOME: &str = "nacre-welcome.json";

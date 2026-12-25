@@ -1574,13 +1574,67 @@ async fn the_tour() {
     }
 }
 
+/// The page where the dock gets its look, with a picture from
+/// RUSTIFY_DOCK_PICTURE on it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "draws the page of the dock into RUSTIFY_DEMO_DIR"]
+async fn dock_studio() {
+    let dir = PathBuf::from(std::env::var_os("RUSTIFY_DEMO_DIR").expect("RUSTIFY_DEMO_DIR"));
+    for (w, h) in [(1340, 844), (760, 540)] {
+        let (mut host, mut app, ..) = demo_set(w, h, 1.).await;
+        i18n::set(i18n::Language::from_locale(&std::env::var("RUSTIFY_SHOTS_LANG").unwrap_or_default()));
+        let save = |h: &Headless, name: &str| {
+            let name = format!("37-studio-{w}-{name}.png");
+            image::RgbaImage::from_raw(w, h.pixels().len() as u32 / 4 / w, h.pixels()).unwrap().save(dir.join(name)).unwrap()
+        };
+        let run = |host: &mut Headless, app: &mut Scripted, seconds: f32, first: &[E]| {
+            for n in 0..(seconds * 120.).round() as usize {
+                host.step(app, 1. / 120., if n == 0 { first } else { &[] });
+            }
+        };
+        run(&mut host, &mut app, 1., &[E::Focus(true)]);
+        app.desk.go(Route::Nacre);
+        run(&mut host, &mut app, 1., &[]);
+        save(&host, "nacre");
+        app.desk.go(Route::Studio);
+        run(&mut host, &mut app, 1.5, &[]);
+        save(&host, "plain");
+        app.desk.take_dock_picture(&mut host.ctx, true);
+        run(&mut host, &mut app, 1., &[]);
+        save(&host, "picture");
+        // The picture follows the hand.
+        app.desk.extra.dock.zoom = 2.;
+        run(&mut host, &mut app, 0.5, &[E::PointerMoved(vec2(w as f32 * 0.6, 290.))]);
+        run(&mut host, &mut app, 0.1, &[E::PointerDown]);
+        run(&mut host, &mut app, 0.1, &[E::PointerMoved(vec2(w as f32 * 0.6 - 80., 290.))]);
+        run(&mut host, &mut app, 0.1, &[E::PointerUp]);
+        assert!(app.desk.extra.dock.pan[0] > 0.55, "{:?}", app.desk.extra.dock.pan);
+        app.desk.extra.dock.font = "Segoe Print".into();
+        app.desk.v.studio.as_mut().unwrap().show(0, false);
+        run(&mut host, &mut app, 1., &[]);
+        save(&host, "rest");
+        for (n, tab) in ["ground", "text", "content", "shape"].into_iter().enumerate() {
+            app.desk.v.studio.as_mut().unwrap().show(n, true);
+            std::thread::sleep(Duration::from_millis(300));
+            run(&mut host, &mut app, 1., &[]);
+            save(&host, tab);
+            run(&mut host, &mut app, 0.8, &[E::Scroll(vec2(0., -400.))]);
+            save(&host, &format!("{tab}-below"));
+            run(&mut host, &mut app, 0.8, &[E::Scroll(vec2(0., 2000.))]);
+        }
+        app.desk.go(Route::Nacre);
+        run(&mut host, &mut app, 2., &[]);
+        assert!(app.desk.v.studio.is_none(), "it goes when nobody looks");
+    }
+}
+
 /// While a window is minimized or dragged very small nothing may break.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "draws tiny windows with the demo data"]
 async fn tiny_windows() {
     for (w, h) in [(1, 1), (160, 28), (254, 60), (300, 200), (480, 360)] {
         let (mut host, mut app, ..) = demo_set(w, h, 1.).await;
-        for route in [Route::home(), Route::Nacre, Route::Bars, Route::Settings, Route::item(LIKED)] {
+        for route in [Route::home(), Route::Nacre, Route::Bars, Route::Studio, Route::Settings, Route::item(LIKED)] {
             app.desk.navigate_side(route, 1);
             for pane in [Pane::None, Pane::Queue, Pane::Lyrics] {
                 app.desk.v.pane = pane;
