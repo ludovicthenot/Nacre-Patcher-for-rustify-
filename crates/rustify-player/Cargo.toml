@@ -1,0 +1,12 @@
+[package]
+name = "rustify-player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rustify-core = { path = "../rustify-core" }
+rustify-audio = { path = "../rustify-audio" }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
