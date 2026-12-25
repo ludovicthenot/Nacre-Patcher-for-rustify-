@@ -201,6 +201,7 @@ fn paint(
         } else {
             0.
         };
+        let sideways = s.kind == 1 && s.radius[1] < 0.;
         let row = &mut dst[(j * w + x0) * 4..(j * w + x1) * 4];
         for (i, p) in row.chunks_exact_mut(4).enumerate() {
             let x = (x0 + i) as f32 + 0.5;
@@ -219,6 +220,10 @@ fn paint(
                     let k = ty.min(tex.h - 1) * tex.w + tx.min(tex.w - 1);
                     if s.kind == 1 {
                         a *= tex.data[k] as f32 / 255.;
+                        if sideways {
+                            let f = (0.5 + (x - s.radius[0]) / (2. * s.radius[1])).clamp(0., 1.);
+                            mix = f * f * (3. - 2. * f);
+                        }
                     } else {
                         let src = &tex.data[k * 4..k * 4 + 4];
                         c = [src[2], src[1], src[0], 255];

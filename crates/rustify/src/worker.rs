@@ -75,6 +75,20 @@ impl Jobs {
             j.send(Event::Page(r, id, data));
         });
     }
+    /// Lyrics from Spotify, or from the `others` when it has no good ones.
+    pub fn lyrics(&self, uri: String, id: u64, song: Option<lyrics_more::Song>, others: bool) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let load = lyrics_more::load(&j.api, &uri, song, others);
+            let data = tokio::time::timeout(Duration::from_secs(40), load)
+                .await
+                .map_err(|_| tr("Request timed out. Try again."))
+                .and_then(|x| {
+                    x.map(|l| Arc::new(Page::Lyrics(l))).map_err(|e| friendly(&e.to_string()))
+                });
+            j.send(Event::Page(Route::Lyrics(uri), id, data));
+        });
+    }
     pub fn search_more(&self, r: Route, query: String, group: SearchGroup, offset: u64) {
         let j = self.clone();
         tokio::spawn(async move {

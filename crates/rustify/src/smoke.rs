@@ -1671,6 +1671,90 @@ async fn a_new_nacre() {
     }
 }
 
+/// Words with a time for each, a rest in front and one held note.
+fn sung_lyrics(app: &mut Scripted, start: u64, sync: &str) {
+    let song = app.state.now_playing.clone().unwrap();
+    let say = |at: u64, words: &str, steps: &[u64]| {
+        let mut from = 0;
+        let mut syllables = Vec::new();
+        for (word, start_ms) in words.split_inclusive(' ').zip(steps) {
+            syllables.push(lyrics::Syllable { start: from, start_ms: start + at + start_ms, end_ms: None });
+            from += word.len();
+        }
+        lyrics::LyricLine { start_ms: start + at, words: words.into(), syllables, end_ms: None }
+    };
+    let page = lyrics::Lyrics {
+        sync_type: sync.into(),
+        provider_display_name: Some("LRCLIB".into()),
+        lines: vec![
+            say(6_000, "Lanterns along the quiet water", &[0, 500, 800, 950, 1300]),
+            say(8_400, "Every colour learning how to breathe", &[0, 350, 700, 1100, 1300, 1500]),
+            say(12_000, "Hold the evening", &[0, 300, 500]),
+            say(14_600, "We were only passing underneath", &[0, 250, 500, 900, 1300]),
+            say(17_000, "Carry me over, carry me slowly home", &[0, 300, 450, 900, 1200, 1350, 1800]),
+            say(20_000, "Until the harbour lets us go", &[0, 300, 450, 900, 1200, 1350]),
+            say(23_000, "Nobody sleeps by the sea", &[0, 500, 900, 1100, 1250]),
+        ],
+        ..Default::default()
+    };
+    app.desk.pages.insert(Route::Lyrics(song.uri), Arc::new(Page::Lyrics(page)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "films the lyrics into RUSTIFY_DEMO_DIR"]
+async fn lyrics_film() {
+    let dir = PathBuf::from(std::env::var_os("RUSTIFY_DEMO_DIR").expect("RUSTIFY_DEMO_DIR"));
+    for (w, h) in [(1340u32, 844u32), (700, 760)] {
+        let (mut host, mut app, _, playing) = demo_set(w, h, 1.).await;
+        i18n::set(i18n::Language::from_locale(&std::env::var("RUSTIFY_SHOTS_LANG").unwrap_or_default()));
+        let save = |h: &Headless, name: &str| {
+            let name = format!("39-lyrics-{w}-{name}.png");
+            image::RgbaImage::from_raw(w, h.pixels().len() as u32 / 4 / w, h.pixels()).unwrap().save(dir.join(name)).unwrap()
+        };
+        let mut now = 20_000u64;
+        let start = now;
+        app.state = playing(6, now);
+        sung_lyrics(&mut app, start, "SYLLABLE_SYNCED");
+        host.step(&mut app, 0.016, &[E::Focus(true), E::PointerMoved(vec2(40., 20.))]);
+        app.desk.v.expanded = true;
+        app.desk.show_mode(1);
+        let mut to = |host: &mut Headless, app: &mut Scripted, at: u64, first: &[E]| {
+            let mut n = 0;
+            while now < start + at {
+                now += 8;
+                app.state = playing(6, now);
+                host.step(app, 0.008, if n == 0 { first } else { &[] });
+                n += 1;
+            }
+        };
+        for (at, name) in [(3_600, "rest"), (5_800, "rest-end"), (7_000, "first"), (8_380, "a0"), (8_460, "a1"), (8_540, "a2"), (8_640, "a3"), (8_780, "a4"), (9_000, "a5"), (10_700, "held"), (13_100, "long"), (15_400, "fourth")] {
+            to(&mut host, &mut app, at, &[]);
+            save(&host, name);
+        }
+        // Looking around by hand makes everything readable, and it comes back.
+        let p = vec2(w as f32 * 0.55, h as f32 * 0.52);
+        to(&mut host, &mut app, 15_500, &[E::PointerMoved(p)]);
+        to(&mut host, &mut app, 16_300, &[E::Scroll(vec2(0., -90.))]);
+        save(&host, "by-hand");
+        to(&mut host, &mut app, 21_000, &[E::PointerMoved(vec2(40., 20.))]);
+        save(&host, "back");
+        app.desk.v.expanded = false;
+        app.desk.v.pane = Pane::Lyrics;
+        to(&mut host, &mut app, 23_600, &[]);
+        save(&host, "pane");
+        app.desk.v.pane = Pane::None;
+        app.desk.v.expanded = true;
+        sung_lyrics(&mut app, start, "UNSYNCED");
+        to(&mut host, &mut app, 25_600, &[]);
+        save(&host, "untimed");
+        let uri = app.state.now_playing.as_ref().unwrap().uri.clone();
+        app.desk.forget_lyrics();
+        app.desk.errors.insert(Route::Lyrics(uri), "none".into());
+        to(&mut host, &mut app, 27_000, &[]);
+        save(&host, "missing");
+    }
+}
+
 /// While a window is minimized or dragged very small nothing may break.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "draws tiny windows with the demo data"]

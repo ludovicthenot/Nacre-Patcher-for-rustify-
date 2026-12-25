@@ -949,6 +949,12 @@ impl Desk {
         if self.setting_switch(ui, tr("Progressive highlight"), !self.extra.no_sweep) {
             self.extra.no_sweep ^= true
         }
+        if self.setting_switch(ui, tr("Look for lyrics elsewhere"), !self.extra.only_spotify_lyrics) {
+            self.extra.only_spotify_lyrics ^= true;
+            self.forget_lyrics();
+            self.save();
+        }
+        para(ui, tr("When Spotify has none, or does not know the time of each word, Nacre asks LRCLIB and lyrics.ovh. They only get the title, the artist and nothing about you."));
         let b = self.setting(ui, tr("Timing adjustment"));
         if icon(
             ui,

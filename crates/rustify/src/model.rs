@@ -345,6 +345,8 @@ pub struct Extras {
     pub lyric_size: usize,
     pub offset: i32,
     pub no_sweep: bool,
+    /// Lyrics come from Spotify alone.
+    pub only_spotify_lyrics: bool,
     /// Keeps the background still while music plays.
     pub no_drift: bool,
     /// The version of Nacre Patcher that ran last.

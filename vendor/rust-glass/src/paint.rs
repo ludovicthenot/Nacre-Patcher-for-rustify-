@@ -117,6 +117,11 @@ pub struct Ink {
     pub grow: f32,
     /// Letters with the same number grow around their common middle.
     pub word: usize,
+    /// Takes the place of the second color for this letter.
+    pub tint: Option<Color>,
+    /// A light that comes from the left instead of from the top: where it has
+    /// got to and how soft its edge is, in layout points. Replaces `fill`.
+    pub front: Option<(f32, f32)>,
 }
 const ARC: u32 = 4;
 const LINE: u32 = 5;
@@ -643,7 +648,10 @@ impl Painter<'_> {
             let Some((e, o)) = self.text.glyph(g, px, at) else { continue };
             // Shift the already rasterized quad, keeping kerning, joins and
             // atlas keys unchanged as a cluster rises and settles.
-            let Ink { fill, lift, grow, word: number } = ink(g.start);
+            let Ink { fill, lift, grow, word: number, tint, front } = ink(g.start);
+            let second = tint.unwrap_or(colors[1]);
+            // Where the light from the left ends, scaled like the letters.
+            let mut reach = front.map(|(x, soft)| ((about.x + (pos.x + x - about.x) * scale) * ppp, soft * scale * ppp));
             let rise = lift * want;
             let mut min = if moving { at + (o - at + e.offset) * residual } else { o + e.offset };
             min.y -= rise;
@@ -666,18 +674,25 @@ impl Painter<'_> {
                 min = pivot + (min - pivot) * k;
                 max = pivot + (max - pivot) * k;
                 edge = pivot.y + (edge - pivot.y) * k;
+                if let Some((x, _)) = &mut reach {
+                    *x = pivot.x + (*x - pivot.x) * k;
+                }
             }
             let mut s = self.base(Rect::default(), c);
             s.rect = [min.x, min.y, max.x, max.y];
             s.uv = e.uv;
             s.kind = if e.color { SPRITE } else { GLYPH };
-            if fill >= 1.0 {
-                s.color = colors[1].fade(self.opacity).to_array();
+            if let Some((x, soft)) = reach.filter(|_| !e.color) {
+                // A negative feather tells the shader to go from the left.
+                s.radius = [x, -soft.max(1.0)];
+                s.color2 = second.fade(self.opacity).to_array();
+            } else if fill >= 1.0 {
+                s.color = second.fade(self.opacity).to_array();
             } else if fill > 0.0 && !e.color {
                 // Glyphs don't use corner radii. Store the edge and its
                 // feather in pixels so no extra text pass or mask is needed.
                 s.radius = [edge, (0.15 * want).max(1.0)];
-                s.color2 = colors[1].fade(self.opacity).to_array();
+                s.color2 = second.fade(self.opacity).to_array();
             }
             self.push(s, ANY_IMAGE);
         }

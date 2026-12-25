@@ -53,7 +53,7 @@ use rust_glass::{input::Key, prelude::*};
 use rustify_core::{
     actions, canvas,
     catalog::*,
-    discord, local_files, login, lyrics,
+    discord, local_files, login, lyrics, lyrics_more,
     podcast::{self, ShowPage},
     user_data::{self, Preferences},
     ApiClient, AudioCache, AuthSession, Pathfinder, SpClient, SpotifyError,

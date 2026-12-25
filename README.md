@@ -56,7 +56,9 @@ The progress bar is a live equalizer: bass on the left, treble on the right, and
   <img src="docs/nacre/stage.webp" alt="The cover grows out of the player into the full screen, then the lyrics appear word by word" width="100%">
 </p>
 
-The cover grows out of the player and leans toward your pointer. Swipe it to change songs. Lyrics fill word by word as they are sung, and the next song waits at the side.
+The cover grows out of the player and leans toward your pointer. Swipe it to change songs. Light crosses the lyrics word by word as they are sung, first in the colors of nacre, then white. Three pearls count down while nobody sings, and the next song waits at the side.
+
+When Spotify has no lyrics for a song, or only knows the time of each line, Nacre Patcher also asks [LRCLIB](https://lrclib.net) and lyrics.ovh. They get the title and the artist, nothing about you, and you can turn it off under *Settings → Lyrics*. For local songs, a `.lrc` file with the same name is read first.
 
 ## And everywhere else
 
@@ -123,7 +125,7 @@ When a new Rustify is out, the app tells you but does not install it, because th
 
 ## What's next
 
-This is version 1.6.0 and there is a lot more to come:
+This is version 1.7.0 and there is a lot more to come:
 
 - **Themes** you can make, save and share
 - Newer versions of Rustify
@@ -152,6 +154,7 @@ This repository starts from Rustify at commit [`3fffd5b`](https://github.com/Dav
 | Progress bar designs | `crates/rustify/src/meter.rs`, `meter/designs.rs`, `gallery.rs` |
 | Custom cursor | `crates/rustify/src/cursor.rs`, `cutout.rs` |
 | Full screen and lyrics | `crates/rustify/src/stage.rs`, `verse.rs` |
+| Lyrics from other places | `crates/rustify-core/src/lyrics_more.rs` |
 | Opening, tour, flying covers | `crates/rustify/src/intro.rs`, `tour.rs`, `flight.rs` |
 | Launcher | `crates/rustify/src/setup/launcher.rs`, `setup/patch.rs` |
 | Updates | `crates/rustify/src/renew.rs` |

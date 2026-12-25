@@ -13,6 +13,7 @@ pub mod error;
 pub mod local_files;
 pub mod login;
 pub mod lyrics;
+pub mod lyrics_more;
 pub mod pathfinder;
 pub mod playplay;
 pub mod podcast;

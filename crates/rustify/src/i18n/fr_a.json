@@ -646,5 +646,10 @@
   "Update": "Mettre à jour",
   "Check your connection and try again.": "Vérifiez votre connexion et réessayez.",
   "Nacre Patcher is a one-person project, built with a lot of passion for design, motion and music. It started as a wish for a Spotify app that is light and beautiful at the same time, and it keeps growing.": "Nacre Patcher est le projet d’une seule personne, fait avec beaucoup de passion pour le design, le mouvement et la musique. Tout est parti d’une envie : une app Spotify à la fois légère et belle. Et ça continue de grandir.",
-  "A French developer with a passion for design. Made in France.": "Un développeur français passionné de design. Fait en France."
+  "A French developer with a passion for design. Made in France.": "Un développeur français passionné de design. Fait en France.",
+  "Lyrics from {name}": "Paroles : {name}",
+  "Spotify has none for this song.": "Spotify n’a pas les paroles de ce titre.",
+  "None of the sources has them yet.": "Aucune des sources ne les a pour l’instant.",
+  "Look for lyrics elsewhere": "Chercher les paroles ailleurs",
+  "When Spotify has none, or does not know the time of each word, Nacre asks LRCLIB and lyrics.ovh. They only get the title, the artist and nothing about you.": "Si Spotify n’a rien, ou ne connaît pas le moment de chaque mot, Nacre demande à LRCLIB et lyrics.ovh. Ils ne reçoivent que le titre et l’artiste, rien sur vous."
 }

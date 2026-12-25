@@ -248,12 +248,6 @@ fn displayed_progress(position_ms: u64, duration_ms: u64, seek: Option<f32>, fin
     };
     (ms as f32 / duration_ms.max(1) as f32).clamp(0., 1.)
 }
-pub fn active_line(l: &lyrics::Lyrics, ms: u64) -> Option<usize> {
-    if l.sync_type == "UNSYNCED" {
-        return None;
-    }
-    l.lines.partition_point(|x| x.start_ms <= ms).checked_sub(1)
-}
 impl Desk {
     pub fn progress(&mut self, ui: &mut Ui, a: Rect) {
         let duration = self.audio.duration_ms.max(1);
@@ -1198,25 +1192,6 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn lyric_boundaries() {
-        let mut l = lyrics::Lyrics::default();
-        l.lines = vec![
-            lyrics::LyricLine {
-                start_ms: 600,
-                ..Default::default()
-            },
-            lyrics::LyricLine {
-                start_ms: 1400,
-                ..Default::default()
-            },
-        ];
-        assert_eq!(active_line(&l, 501), None);
-        assert_eq!(active_line(&l, 600), Some(0));
-        assert_eq!(active_line(&l, 1400), Some(1));
-        l.sync_type = "UNSYNCED".into();
-        assert_eq!(active_line(&l, 1400), None)
-    }
     #[test]
     fn a_clip_loops_without_a_jump() {
         let len = 160;

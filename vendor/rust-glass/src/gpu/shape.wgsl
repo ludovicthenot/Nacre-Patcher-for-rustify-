@@ -211,9 +211,13 @@ fn fs(in: VOut) -> @location(0) vec4f {
     }
     if (s.kind == GLYPH) {
         cov = textureSampleLevel(glyphs, samp, in.t, 0.0).r;
-        if (s.radius.y > 0.0) {
+        // A light that crosses the letter: from the top, or with a negative
+        // feather from the left.
+        if (s.radius.y != 0.0) {
             let edge = s.radius.x;
-            let amount = smoothstep(edge - s.radius.y, edge + s.radius.y, p.y);
+            let soft = abs(s.radius.y);
+            let along = select(p.x, p.y, s.radius.y > 0.0);
+            let amount = smoothstep(edge - soft, edge + soft, along);
             color = mix(s.color2, s.color, amount);
         }
     } else if (s.kind == SPRITE) {

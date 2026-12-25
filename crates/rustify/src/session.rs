@@ -482,6 +482,16 @@ impl Desk {
         self.serial += 1;
         self.errors.remove(&r);
         self.loading.insert(r.clone(), self.serial);
+        if let Route::Lyrics(uri) = r {
+            let song = self.audio.now_playing.as_ref().filter(|t| t.uri == uri);
+            let song = song.map(|t| lyrics_more::Song {
+                title: t.title.clone(),
+                artist: t.artist_names.clone(),
+                duration_ms: t.duration_ms,
+            });
+            self.jobs.lyrics(uri, self.serial, song, !self.extra.only_spotify_lyrics);
+            return;
+        }
         self.jobs.load(r, self.serial)
     }
     pub fn ensure(&mut self, r: &Route) {
