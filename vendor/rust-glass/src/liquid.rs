@@ -94,7 +94,7 @@ impl Backdrop {
     /// Takes in a new view. `cells` are red, green and blue from 0 to 1 for
     /// `part` (left, top, width and height in cells) of a view of `size`
     /// cells with `step` pixels each. `hole` hides the window itself, in the
-    /// same order; what is around it is mirrored into it.
+    /// same order; the colors around it run into it.
     pub fn see(&mut self, size: (usize, usize), step: usize, part: [usize; 4], cells: &[[f32; 3]], hole: Option<[usize; 4]>) {
         let first = self.size != size || self.step != step as f32;
         if first {
@@ -207,34 +207,65 @@ fn luma(c: [f32; 3]) -> f32 {
     0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
-/// Mirrors what is around `hole` into it, nearer sides more.
+/// Rows or columns next to the hole that make up the color of its edge.
+const EDGE: usize = 6;
+
+/// The colors along an edge, added up, so any stretch of it is averaged at once.
+struct Edge(Vec<[f32; 3]>);
+impl Edge {
+    /// `at` tells the color at a place along the edge and that far away from it.
+    fn new(len: usize, deep: usize, at: impl Fn(usize, usize) -> [f32; 3]) -> Self {
+        let deep = deep.min(EDGE);
+        let mut sums = Vec::with_capacity(len + 1);
+        let mut sum = [0f32; 3];
+        sums.push(sum);
+        for i in 0..len {
+            for j in 0..deep {
+                let c = at(i, j);
+                for k in 0..3 {
+                    sum[k] += c[k] / deep as f32;
+                }
+            }
+            sums.push(sum);
+        }
+        Self(sums)
+    }
+    /// What arrives from place `i` that far inside. The farther, the wider the
+    /// part of the edge it comes from, the way light spreads.
+    fn from(&self, i: usize, far: usize) -> [f32; 3] {
+        let wide = far + 1;
+        let (a, b) = (i.saturating_sub(wide), (i + wide + 1).min(self.0.len() - 1));
+        std::array::from_fn(|k| (self.0[b][k] - self.0[a][k]) / (b - a) as f32)
+    }
+}
+
+/// Lets the colors around `hole` run into it, nearer sides more.
 fn fill(cells: &mut [[f32; 3]], (w, h): (usize, usize), part: [usize; 4], hole: [usize; 4]) {
-    let (left, top) = (hole[0].max(part[0]), hole[1].max(part[1]));
-    let right = (hole[0] + hole[2]).min(part[0] + part[2]).min(w);
-    let bottom = (hole[1] + hole[3]).min(part[1] + part[3]).min(h);
-    let (end_x, end_y) = ((part[0] + part[2]).min(w), (part[1] + part[3]).min(h));
+    let (x0, y0) = (part[0], part[1]);
+    let (end_x, end_y) = ((x0 + part[2]).min(w), (y0 + part[3]).min(h));
+    let (left, top) = (hole[0].max(x0), hole[1].max(y0));
+    let (right, bottom) = ((hole[0] + hole[2]).min(end_x), (hole[1] + hole[3]).min(end_y));
+    if left >= right || top >= bottom {
+        return;
+    }
+    // The sides only along the hole: what is below it comes from below.
+    let tall = bottom - top;
+    let west = (left > x0).then(|| Edge::new(tall, left - x0, |i, j| cells[(top + i) * w + left - 1 - j]));
+    let east = (right < end_x).then(|| Edge::new(tall, end_x - right, |i, j| cells[(top + i) * w + right + j]));
+    let south = (bottom < end_y).then(|| Edge::new(end_x - x0, end_y - bottom, |i, j| cells[(bottom + j) * w + x0 + i]));
     for y in top..bottom {
         for x in left..right {
             let mut sum = [0.; 3];
             let mut all = 0.;
-            let mut add = |c: [f32; 3], far: usize| {
+            let sides = [(&west, y - top, x - left), (&east, y - top, right - 1 - x), (&south, x - x0, bottom - 1 - y)];
+            for (edge, i, far) in sides {
+                let Some(edge) = edge else { continue };
                 let k = 1. / (1. + far as f32).powi(2);
+                let c = edge.from(i, far);
                 all += k;
                 for i in 0..3 {
                     sum[i] += k * c[i];
                 }
-            };
-            if left > part[0] {
-                let d = x - left;
-                add(cells[y * w + left - 1 - d.min(left - 1 - part[0])], d);
-            }
-            if right < end_x {
-                let d = right - 1 - x;
-                add(cells[y * w + right + d.min(end_x - 1 - right)], d);
-            }
-            if bottom < end_y {
-                let d = bottom - 1 - y;
-                add(cells[(bottom + d.min(end_y - 1 - bottom)) * w + x], d);
             }
             if all > 0. {
                 cells[y * w + x] = sum.map(|v| v / all);
@@ -565,6 +596,24 @@ mod tests {
             b.follow(0.1);
         }
         assert!(!b.follow(0.1));
+    }
+
+    #[test]
+    fn what_is_below_a_hole_is_not_drawn_out_into_stripes() {
+        // Stripes below, and only two rows of them to go by.
+        let (w, h, low) = (120, 42, 40);
+        let stripe = |x: usize| if x / 10 % 2 == 0 { [1.; 3] } else { [0.; 3] };
+        let mut cells: Vec<_> = (0..w * h).map(|i| stripe(i % w)).collect();
+        fill(&mut cells, (w, h), [0, 0, w, h], [10, 0, 100, low]);
+        // How much the color changes from one place to the next.
+        let edge = |y: usize| (40..80).map(|x| (cells[y * w + x][0] - cells[y * w + x + 1][0]).abs()).fold(0., f32::max);
+        assert!(edge(low - 1) > 0.3, "they go on at the edge");
+        assert!(edge(low / 2) < 0.04 && edge(2) < 0.04, "{} {}", edge(low / 2), edge(2));
+        // Nothing around it to go by, or no hole at all.
+        let before = cells.clone();
+        fill(&mut cells, (w, h), [0, 0, w, h], [0, 0, w, h]);
+        fill(&mut cells, (w, h), [0, 0, w, h], [w, 0, 1, 1]);
+        assert_eq!(cells, before);
     }
 
     #[test]
