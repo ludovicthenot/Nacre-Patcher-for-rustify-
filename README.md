@@ -88,7 +88,7 @@ More design, same memory. I measured the original 0.1.8 and the patched app on t
 | --- | --- | --- |
 | Memory in Task Manager | 163 MB | 164 MB |
 
-In daily use, signed in, Task Manager usually shows 10 to 60 MB for my own Rustify with Nacre. That depends on your library, your window size and the options you turn on.
+In daily use, signed in and playing, my own Rustify with Nacre sits at roughly 300 to 400 MB. Task Manager can show much less after a while, because Windows moves what is not needed out of memory. The number depends on your library, your window size and the options you turn on.
 
 **It steps aside when you do something else.** Since 1.9.0 the window draws almost nothing while you work in another one. In my test on a 240 Hz screen, music playing behind another window went from about 17 % of one processor core to 0.2 %. *Game mode* rests the window and holds the dock still while a game fills the screen, and on battery the app draws 30 frames a second. Both can be turned off.
 
