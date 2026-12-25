@@ -86,6 +86,10 @@ impl Peaks {
     }
 }
 
+/// How long a window must be out of sight before its memory is given back.
+/// Shorter would make every quick switch between windows pay for it.
+const UNSEEN: Duration = Duration::from_secs(8);
+
 /// Your application. [`run`] calls it to draw each frame.
 pub trait App {
     /// Use native window frames unless the application draws its own.
@@ -99,6 +103,9 @@ pub trait App {
     fn resting(&self) -> bool { false }
     /// Service non-visual work at the interval requested above.
     fn minimized_update(&mut self, _ctx: &mut Context) {}
+    /// Called once when nobody has seen the window for a while: let go of what
+    /// is only there to be shown, such as images.
+    fn unseen(&mut self, _ctx: &mut Context) {}
     /// Retain the host window when native integration needs a live window handle.
     fn host_window(&mut self, window: Arc<Window>) { self.window_created(&window); }
     /// Called once, before the first frame. Load images here.
@@ -290,6 +297,8 @@ struct Host<A: App> {
     wake_at: Option<Instant>,
     /// Another thread asked for attention, which a hidden window gives at once.
     woken: bool,
+    /// Since when nobody sees the window, and whether its memory was given back.
+    unseen: Option<(Instant, bool)>,
     peaks: Peaks,
     trace: Option<Trace>,
     window_dark: Option<bool>,
@@ -320,6 +329,7 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
         error: None,
         wake_at: None,
         woken: false,
+        unseen: None,
         peaks: Peaks::default(),
         trace: Trace::open(),
         window_dark: None,
@@ -892,12 +902,35 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             if woken || now.duration_since(self.last) >= dt {
                 self.last = now;
                 self.app.minimized_update(&mut self.ctx);
+                let (since, rested) = *self.unseen.get_or_insert((now, false));
+                let rest = !rested && now.duration_since(since) >= UNSEEN;
+                if rest {
+                    self.unseen = Some((since, true));
+                    self.app.unseen(&mut self.ctx);
+                }
+                if let Some(renderer) = &mut live.renderer {
+                    let changed = !self.ctx.uploads.is_empty() || !self.ctx.removed_images.is_empty();
+                    for u in self.ctx.uploads.drain(..) {
+                        renderer.upload_image(u);
+                    }
+                    for id in self.ctx.removed_images.drain(..) {
+                        renderer.remove_image(id);
+                    }
+                    if rest {
+                        renderer.rest();
+                    } else if changed || (rested && now.duration_since(since) < 4 * UNSEEN) {
+                        // The driver gives memory back some seconds later, and
+                        // only while it is still asked for something.
+                        renderer.tidy();
+                    }
+                }
             }
             self.was_animating = false;
             self.redraw = true;
             el.set_control_flow(ControlFlow::WaitUntil(self.last + dt));
             return;
         }
+        self.unseen = None;
         if self.wake_at.is_some_and(|at| at <= now) {
             self.wake_at = None;
             self.redraw = true;

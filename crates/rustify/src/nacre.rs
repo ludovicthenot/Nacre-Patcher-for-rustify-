@@ -4,7 +4,7 @@ use super::*;
 use look::smooth;
 
 pub const NAME: &str = "Nacre Patcher";
-pub const VERSION: &str = "1.9.0";
+pub const VERSION: &str = "1.9.1";
 pub const AUTHOR: &str = "Ludovic Thenot";
 /// Where it is published, and where the app looks for new versions.
 pub const HOME: &str = "https://github.com/ludovicthenot/Nacre-Patcher-for-rustify-";

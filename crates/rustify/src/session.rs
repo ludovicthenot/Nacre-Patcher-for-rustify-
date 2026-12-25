@@ -252,6 +252,7 @@ impl Desk {
             presence: None,
             route: Route::home(),
             pages: Pages::new(),
+            traces: Default::default(),
             loading: HashMap::new(),
             errors: HashMap::new(),
             serial: 0,
@@ -494,7 +495,9 @@ impl Desk {
         }
         self.jobs.load(r, self.serial)
     }
+    /// Asks for a page that is about to be shown, unless it is there.
     pub fn ensure(&mut self, r: &Route) {
+        self.traces.step(r);
         if !r.built_in()
             && !self.pages.contains_key(r)
             && !self.loading.contains_key(r)
@@ -1485,17 +1488,9 @@ impl Desk {
                                 }
                             }
                             if self.pages.len() > 48 {
-                                self.pages.retain(|k, _| {
-                                    *k == self.route
-                                        || *k == Route::Profile
-                                        || matches!(k, Route::Home(_) | Route::Library(_))
-                                        || k.uri() == LIKED
-                                        || (matches!(k, Route::Search(_))
-                                            && (self.v.past.contains(k)
-                                                || self.v.forward.contains(k)))
-                                        || Some(k) == self.v.restore.as_ref()
-                                        || Some(k) == self.v.pending_play.as_ref()
-                                });
+                                let mut pages = std::mem::take(&mut self.pages);
+                                pages.retain(|k, _| self.page_stays(k));
+                                self.pages = pages;
                             }
                             if self.v.edit_when_ready.as_deref() == Some(r.uri()) && self.route == r
                             {
@@ -1695,6 +1690,7 @@ impl Desk {
             }
         }
         self.art.trim(ctx);
+        self.fade_traces(ctx, true);
         self.sync_canvas(ctx);
         self.resolve(ctx);
         if self.local.error_serial != self.v.error_serial {

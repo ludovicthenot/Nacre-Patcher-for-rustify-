@@ -48,6 +48,7 @@ mod shell;
 mod smoke;
 #[cfg(windows)]
 mod taskbar;
+mod traces;
 mod tray;
 mod ui_kit;
 mod updater;
@@ -389,6 +390,7 @@ impl App for Rustify {
         self.sync_tray_visibility();
         if let Some(d) = &mut self.desk {
             d.hidden_events(ctx);
+            d.fade_traces(ctx, false);
             self.show |= d.pump_dock(ctx);
             d.v.on_battery = self.calm.on_battery();
         }
@@ -405,6 +407,11 @@ impl App for Rustify {
             d.sync_discord();
             d.sync_tray();
             d.sync_dock(ctx);
+        }
+    }
+    fn unseen(&mut self, ctx: &mut Context) {
+        if let Some(d) = &mut self.desk {
+            d.art.unseen(ctx);
         }
     }
     fn frame_limit(&self) -> Option<Duration> {
@@ -668,6 +675,7 @@ struct Desk {
     presence: Option<discord::DiscordPresence>,
     route: Route,
     pages: Pages,
+    traces: traces::Traces,
     loading: HashMap<Route, u64>,
     errors: HashMap<Route, &'static str>,
     serial: u64,

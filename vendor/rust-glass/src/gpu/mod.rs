@@ -15,6 +15,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
 
@@ -24,6 +25,8 @@ use crate::text::{ATLAS_SIZE, SPRITE_ATLAS_SIZE, TextEngine};
 const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
 const MIPS: u32 = 6;
 const PAD: u32 = 32;
+/// How long the backdrop of a pass is kept that no glass needs any more.
+const LEVEL_KEPT: Duration = Duration::from_secs(5);
 const MAX_PROBES: u64 = 512;
 const INFO_STRIDE: u64 = 256;
 const MAX_PASSES: u64 = 64;
@@ -113,7 +116,9 @@ impl Gpu {
             label: Some("rust-glass"),
             required_features: features,
             required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
-            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            // Larger blocks would mostly stay empty: a window needs a few large
+            // textures, which get a block of their own anyway, and covers.
+            memory_hints: wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: 8 << 20..16 << 20 },
             ..Default::default()
         }))
         .map_err(|e| format!("no graphics device: {e}"))?;
@@ -843,6 +848,8 @@ struct Level {
     mip_groups: Vec<wgpu::BindGroup>,
     glass_group: wgpu::BindGroup,
     stats_group: wgpu::BindGroup,
+    /// When glass last needed it.
+    used: Instant,
 }
 
 struct Growable {
@@ -1376,6 +1383,29 @@ impl Renderer {
         ImageId(id)
     }
 
+    /// Lets go of everything as large as the window. The next frame makes it
+    /// again and draws the window as a whole.
+    pub fn rest(&mut self) {
+        self.targets = None;
+        self.damage.valid = false;
+        self.tidy();
+    }
+
+    /// Gives back the memory of what was let go. Without a frame nothing else
+    /// tells the device to look, and drivers only do so when they get work.
+    pub fn tidy(&self) {
+        let crumb = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tidy"),
+            size: 16,
+            usage: wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        enc.clear_buffer(&crumb, 0, None);
+        self.queue.submit([enc.finish()]);
+        let _ = self.device.poll(wgpu::PollType::Poll);
+    }
+
     pub fn remove_image(&mut self, id: ImageId) {
         if id.0 != 0 {
             self.images.remove(&id.0);
@@ -1605,7 +1635,7 @@ impl Renderer {
                 },
             ],
         });
-        let level = Level { backdrop, mip_views, mip_groups, glass_group, stats_group };
+        let level = Level { backdrop, mip_views, mip_groups, glass_group, stats_group, used: Instant::now() };
         let t = self.targets.as_mut().expect("targets exist");
         while t.levels.len() <= pass {
             t.levels.push(None);
@@ -1808,7 +1838,14 @@ impl Renderer {
         for (pi, pass) in plan.passes.iter().enumerate() {
             if !pass.glass.is_empty() {
                 self.ensure_level(pi);
+                if let Some(Some(l)) = self.targets.as_mut().and_then(|t| t.levels.get_mut(pi)) {
+                    l.used = Instant::now();
+                }
             }
+        }
+        // A menu leaves a backdrop as large as the window behind.
+        for level in self.targets.iter_mut().flat_map(|t| &mut t.levels) {
+            level.take_if(|l| l.used.elapsed() > LEVEL_KEPT);
         }
         if self.full_redraw {
             self.damage.valid = false;

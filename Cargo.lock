@@ -3209,6 +3209,7 @@ dependencies = [
  "rustify-player",
  "serde",
  "serde_json",
+ "sillage",
  "tokio",
  "tokio-tungstenite",
  "uuid",
@@ -3507,6 +3508,10 @@ dependencies = [
  "errno",
  "libc",
 ]
+
+[[package]]
+name = "sillage"
+version = "0.1.0"
 
 [[package]]
 name = "simd-adler32"

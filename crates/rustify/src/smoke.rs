@@ -2237,6 +2237,115 @@ async fn partial_frames_match_full_ones() {
 
 mod showcase;
 
+/// What the app keeps in memory while it is used and afterwards.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "tells what a window of the size of a laptop screen keeps in memory, on a GPU"]
+async fn memory_use() {
+    use windows::Win32::System::{ProcessStatus::*, Threading::GetCurrentProcess};
+    let mb = |b: u64| b as f32 / 1048576.;
+    let process = || {
+        let mut m = PROCESS_MEMORY_COUNTERS_EX::default();
+        let size = std::mem::size_of_val(&m) as u32;
+        unsafe { GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut m).cast(), size) }.unwrap();
+        mb(m.PrivateUsage as u64)
+    };
+    println!("{:>16}: process {:.0} MB", "nothing yet", process());
+    let empty = Headless::new(2560, 1504, 1.5).unwrap();
+    println!("{:>16}: process {:.0} MB, GPU {:.0} MB", "an empty window", process(), mb(empty.memory().1));
+    drop(empty);
+    let (mut host, mut app, playlist, playing) = demo_set(2560, 1504, 1.5).await;
+    app.state = playing(1, 30_000);
+    println!("{}", host.describe());
+    let tell = |host: &Headless, name: &str| {
+        let (used, kept, kinds) = host.memory();
+        let kinds: Vec<_> = kinds.iter().take(8).map(|(n, c, b)| format!("{n} {c}x {:.1}", mb(*b))).collect();
+        println!("{name:>16}: process {:.0} MB, GPU {:.0} of {:.0} MB; {}", process(), mb(used), mb(kept), kinds.join(", "));
+    };
+    let run = |host: &mut Headless, app: &mut Scripted, seconds: f32, first: &[E]| {
+        for n in 0..(seconds * 60.) as usize {
+            host.step(app, 1. / 60., if n == 0 { first } else { &[] });
+        }
+    };
+    run(&mut host, &mut app, 2., &[E::Focus(true), E::PointerMoved(vec2(700., 500.))]);
+    tell(&host, "home");
+    // As many covers as a few pages bring.
+    for i in 0..150u8 {
+        let n = if i % 3 == 0 { 600 } else { 300 };
+        let art = (n, n, vec![i; (n * n * 4) as usize], 0, vec![i; 80 * 80 * 4]);
+        app.desk.art.insert(&mut host.ctx, format!("more:{i}"), Some(art));
+        if i % 4 == 0 {
+            run(&mut host, &mut app, 0.05, &[]);
+        }
+    }
+    run(&mut host, &mut app, 1., &[]);
+    tell(&host, "150 covers");
+    app.desk.go(playlist);
+    run(&mut host, &mut app, 1.5, &[]);
+    tell(&host, "a playlist");
+    run(&mut host, &mut app, 0.1, &[E::PointerDown]);
+    run(&mut host, &mut app, 0.1, &[E::PointerUp]);
+    demo_lyrics(&mut app);
+    app.desk.v.pane = Pane::Lyrics;
+    run(&mut host, &mut app, 1.5, &[]);
+    tell(&host, "with lyrics");
+    app.desk.v.expanded = true;
+    run(&mut host, &mut app, 2., &[]);
+    tell(&host, "full screen");
+    app.desk.v.expanded = false;
+    app.desk.v.pane = Pane::None;
+    run(&mut host, &mut app, 20., &[]);
+    tell(&host, "20 s later");
+    let later = std::time::Instant::now() + traces::COVERS.calm;
+    app.desk.art.fade(&mut host.ctx, later, None);
+    run(&mut host, &mut app, 1., &[]);
+    std::thread::sleep(Duration::from_secs(6));
+    run(&mut host, &mut app, 3., &[]);
+    tell(&host, "covers faded");
+    app.desk.art.unseen(&mut host.ctx);
+    host.rest();
+    tell(&host, "out of sight");
+    // The driver gives the memory back a moment later, when it is asked again.
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(400));
+        host.rest();
+    }
+    tell(&host, "8 s later");
+    run(&mut host, &mut app, 1., &[]);
+    tell(&host, "back");
+    // What putting it aside costs a window that is in use.
+    let paced = |host: &mut Headless, app: &mut Scripted| {
+        let mut times: Vec<f32> = (0..240)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                host.step(app, 1. / 240., &[]);
+                t.elapsed().as_secs_f32() * 1000.
+            })
+            .collect();
+        let first = times[0];
+        times.sort_by(f32::total_cmp);
+        println!("frames: first {first:.1}, middle {:.1}, slowest {:.1} ms; {:.0} MB in RAM", times[120], times[239], sillage::process::used().unwrap() as f32 / 1048576.);
+    };
+    paced(&mut host, &mut app);
+    for _ in 0..3 {
+        sillage::process::put_aside();
+        println!("put aside: {:.0} MB in RAM", sillage::process::used().unwrap() as f32 / 1048576.);
+        paced(&mut host, &mut app);
+    }
+    let before = host.pixels();
+    app.desk.art.unseen(&mut host.ctx);
+    host.rest();
+    let (_, _, kinds) = host.memory();
+    assert!(!kinds.iter().any(|k| ["scene", "backdrop", "half", "wall"].contains(&k.0.as_str())));
+    let t = std::time::Instant::now();
+    host.step(&mut app, 0.001, &[]);
+    println!("the first frame back took {:.1} ms", t.elapsed().as_secs_f32() * 1000.);
+    let after = host.pixels();
+    let differ = before.iter().zip(&after).filter(|(a, b)| a.abs_diff(**b) > 12).count();
+    println!("{:.2} % of it differs", differ as f32 * 100. / before.len() as f32);
+    assert!(differ * 50 < before.len(), "the window must come back as it was");
+}
+
 /// Runs the app like its window does on a screen of 240 Hz: a frame is drawn
 /// when something asked for one. Tells how many that are and what they cost.
 #[tokio::test(flavor = "multi_thread")]

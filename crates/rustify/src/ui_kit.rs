@@ -885,13 +885,18 @@ struct ImageEntry {
     aspect: f32,
     blur: ImageId,
 }
-// Base RGBA surfaces, before GPU mipmaps. Keep visible covers through transitions.
-const ART_BUDGET: usize = 48 * 1024 * 1024;
+/// Pixels of the covers kept for later. The GPU needs up to twice as much, for
+/// the smaller versions of each and for its own alignment.
+const ART_BUDGET: usize = 32 * 1024 * 1024;
+/// What is left of them once nobody has seen the window for a while.
+const ART_UNSEEN: usize = 8 * 1024 * 1024;
 const MAX_PENDING_ART: usize = 24;
 
-#[derive(Default)]
 pub struct Art {
     images: HashMap<String, ImageEntry>,
+    /// When each cover was last shown, up to frame `looked`.
+    wake: sillage::Sillage<String>,
+    looked: u64,
     bytes: usize,
     pending: HashSet<String>,
     failed: HashMap<String, f64>,
@@ -903,6 +908,23 @@ pub struct Art {
     pub lens: (f32, Vec2),
     /// Turns the next cover in space: the angles in radians.
     pub tilt: Option<Vec2>,
+}
+impl Default for Art {
+    fn default() -> Self {
+        Self {
+            images: HashMap::new(),
+            wake: sillage::Sillage::new(traces::COVERS),
+            looked: 0,
+            bytes: 0,
+            pending: HashSet::new(),
+            failed: HashMap::new(),
+            wall: None,
+            previous: None,
+            since: 0.,
+            lens: Default::default(),
+            tilt: None,
+        }
+    }
 }
 impl Art {
     fn reserve(&mut self, url: &str, now: f64, avatar: bool) -> bool {
@@ -942,7 +964,15 @@ impl Art {
         *self = Self::default();
     }
     pub fn trim(&mut self, ctx: &mut Context) {
-        while self.bytes > ART_BUDGET || self.images.len() > 160 {
+        self.trim_to(ctx, ART_BUDGET);
+    }
+    /// Keeps little more than what the last frame showed, so the window comes
+    /// back with its covers in place.
+    pub fn unseen(&mut self, ctx: &mut Context) {
+        self.trim_to(ctx, ART_UNSEEN);
+    }
+    fn trim_to(&mut self, ctx: &mut Context, budget: usize) {
+        while self.bytes > budget || self.images.len() > 160 {
             let Some(key) = self
                 .images
                 .iter()
@@ -956,10 +986,29 @@ impl Art {
             else {
                 break;
             };
-            let e = self.images.remove(&key).unwrap();
+            self.drop_cover(ctx, &key);
+        }
+    }
+    fn drop_cover(&mut self, ctx: &mut Context, key: &str) {
+        self.wake.forget(key);
+        if let Some(e) = self.images.remove(key) {
             self.bytes -= e.bytes;
             ctx.remove_image(e.id);
             ctx.remove_image(e.blur);
+        }
+    }
+    /// Lets go of covers that were not on screen for a while.
+    pub fn fade(&mut self, ctx: &mut Context, now: Instant, used: Option<u64>) {
+        for (key, e) in &self.images {
+            let kept = Some(e.blur) == self.wall || Some(e.blur) == self.previous;
+            // Those of the last frame are still there, however long ago it was.
+            if e.seen + 1 >= self.looked || e.seen + 1 >= ctx.frame || kept {
+                self.wake.step(key, now);
+            }
+        }
+        self.looked = ctx.frame;
+        for key in self.wake.fade(now, used) {
+            self.drop_cover(ctx, &key);
         }
     }
     pub fn insert(
@@ -1403,9 +1452,41 @@ mod tests {
         assert_eq!(art.images.len(), 2);
         assert!(!art.images.contains_key("old"));
         assert_eq!(art.bytes, (4 + 80 * 80 * 4) * 2);
+        let image = (1, 1, vec![0; 4], 0, vec![0; 80 * 80 * 4]);
+        art.insert(&mut ctx, "early".into(), Some(image));
+        ctx.frame += 3;
+        art.images.get_mut("visible").unwrap().seen = ctx.frame - 1;
+        art.images.get_mut("early").unwrap().bytes += ART_UNSEEN;
+        art.bytes += ART_UNSEEN;
+        art.trim(&mut ctx);
+        assert_eq!(art.images.len(), 3, "a window in use keeps it");
+        art.unseen(&mut ctx);
+        assert_eq!(art.images.len(), 2);
+        assert!(!art.images.contains_key("early"));
         art.clear(&mut ctx);
         assert_eq!(art.bytes, 0);
         assert!(art.images.is_empty() && art.wall.is_none());
+    }
+
+    #[test]
+    fn covers_fade_once_they_are_out_of_sight() {
+        let (mut ctx, mut art, now) = (Context::new(), Art::default(), Instant::now());
+        for key in ["wall", "left", "still"] {
+            let image = (1, 1, vec![0; 4], 0, vec![0; 80 * 80 * 4]);
+            art.insert(&mut ctx, key.into(), Some(image));
+        }
+        art.wall = Some(art.images["wall"].blur);
+        ctx.frame += 9;
+        art.images.get_mut("still").unwrap().seen = ctx.frame;
+        art.fade(&mut ctx, now, None);
+        // A window at rest draws no frames, yet shows its covers.
+        art.fade(&mut ctx, now + traces::COVERS.calm - Duration::from_secs(1), None);
+        assert_eq!(art.images.len(), 3);
+        art.fade(&mut ctx, now + traces::COVERS.calm, None);
+        assert_eq!(art.images.len(), 2);
+        assert!(!art.images.contains_key("left"));
+        assert_eq!(art.bytes, (4 + 80 * 80 * 4) * 2);
+        assert_eq!(art.wake.len(), 2);
     }
 
     #[test]

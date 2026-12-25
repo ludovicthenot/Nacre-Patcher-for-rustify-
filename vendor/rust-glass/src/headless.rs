@@ -63,6 +63,32 @@ impl Headless {
         })
     }
 
+    /// Lets go of what a window that nobody sees does not need.
+    pub fn rest(&mut self) {
+        for u in self.ctx.uploads.drain(..) {
+            self.renderer.upload_image(u);
+        }
+        for id in self.ctx.removed_images.drain(..) {
+            self.renderer.remove_image(id);
+        }
+        self.renderer.rest();
+    }
+
+    /// Tells what the GPU keeps in memory: the bytes in use, the bytes that are
+    /// reserved for them, and every kind of resource with its count and bytes.
+    pub fn memory(&self) -> (u64, u64, Vec<(String, usize, u64)>) {
+        let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        let Some(r) = self.gpu.device.generate_allocator_report() else { return (0, 0, Vec::new()) };
+        let mut kinds = std::collections::BTreeMap::<String, (usize, u64)>::new();
+        for a in &r.allocations {
+            let k = kinds.entry(a.name.clone()).or_default();
+            *k = (k.0 + 1, k.1 + a.size);
+        }
+        let mut kinds: Vec<_> = kinds.into_iter().map(|(name, (n, size))| (name, n, size)).collect();
+        kinds.sort_by_key(|k| std::cmp::Reverse(k.2));
+        (r.total_allocated_bytes, r.total_reserved_bytes, kinds)
+    }
+
     /// Returns the name and backend of the GPU in use.
     pub fn describe(&self) -> String {
         self.gpu.describe()
