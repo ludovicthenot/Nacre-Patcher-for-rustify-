@@ -141,7 +141,7 @@ When a new Rustify is out, the app tells you but does not install it, because th
 
 ## What's next
 
-This is version 1.9.1 and there is a lot more to come:
+This is version 1.9.5 and there is a lot more to come:
 
 - **Themes** you can make, save and share
 - Newer versions of Rustify
