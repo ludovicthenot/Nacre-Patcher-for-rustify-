@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>A motion design layer for <a href="https://github.com/Davidonchik/rustify">Rustify</a>, the native Spotify client written in Rust.</strong><br>
-  A dock at the edge of your screen, 18 living progress bars, a new full screen. As light as before.
+  A dock at the edge of your screen, 26 living progress bars, a new full screen. As light as before.
 </p>
 
 <p align="center">
@@ -45,10 +45,10 @@ The dock is off at first. The tour offers it, and the switch is on the Nacre Pat
 ## A progress bar that hears the music
 
 <p align="center">
-  <img src="docs/nacre/designs.webp" alt="All 18 progress bar designs moving with the music" width="100%">
+  <img src="docs/nacre/designs.webp" alt="All 26 progress bar designs moving with the music" width="100%">
 </p>
 
-The progress bar is a live equalizer: bass on the left, treble on the right, and a pulse on every kick. Pick one of **18 designs**, then set its color, height, detail and movement. Even the cursor is yours: a wave, a pearl, or your own PNG or SVG, with a tool that cuts out the background.
+The progress bar is a live equalizer: bass on the left, treble on the right, and a pulse on every kick. Pick one of **26 designs**, then set its color, height, detail and movement. Even the cursor is yours: a wave, a pearl, or your own PNG or SVG, with a tool that cuts out the background.
 
 ## A new full screen
 
@@ -125,7 +125,7 @@ When a new Rustify is out, the app tells you but does not install it, because th
 
 ## What's next
 
-This is version 1.7.0 and there is a lot more to come:
+This is version 1.8.0 and there is a lot more to come:
 
 - **Themes** you can make, save and share
 - Newer versions of Rustify

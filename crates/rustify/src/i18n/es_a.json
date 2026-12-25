@@ -651,5 +651,13 @@
  "Spotify has none for this song.": "Spotify no tiene la letra de esta canción.",
  "None of the sources has them yet.": "Ninguna fuente la tiene todavía.",
  "Look for lyrics elsewhere": "Buscar letras en otros sitios",
- "When Spotify has none, or does not know the time of each word, Nacre asks LRCLIB and lyrics.ovh. They only get the title, the artist and nothing about you.": "Si Spotify no la tiene, o no conoce el tiempo de cada palabra, Nacre pregunta a LRCLIB y lyrics.ovh. Solo reciben el título y el artista, nada sobre ti."
+ "When Spotify has none, or does not know the time of each word, Nacre asks LRCLIB and lyrics.ovh. They only get the title, the artist and nothing about you.": "Si Spotify no la tiene, o no conoce el tiempo de cada palabra, Nacre pregunta a LRCLIB y lyrics.ovh. Solo reciben el título y el artista, nada sobre ti.",
+ "Magnet": "Imán",
+ "Zipper": "Cremallera",
+ "Dominoes": "Dominó",
+ "Spring": "Muelle",
+ "Pendulums": "Péndulos",
+ "Heartbeat": "Latido",
+ "Rain": "Lluvia",
+ "Play the shell again": "Volver a abrir la concha"
 }

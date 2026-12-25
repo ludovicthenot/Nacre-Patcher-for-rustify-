@@ -4,7 +4,7 @@ use super::*;
 use look::smooth;
 
 pub const NAME: &str = "Nacre Patcher";
-pub const VERSION: &str = "1.7.0";
+pub const VERSION: &str = "1.8.0";
 pub const AUTHOR: &str = "Ludovic Thenot";
 /// Where it is published, and where the app looks for new versions.
 pub const HOME: &str = "https://github.com/ludovicthenot/Nacre-Patcher-for-rustify-";
@@ -60,7 +60,7 @@ const ROSE: Color = Color::hex(0xff9ec4);
 const MINT: Color = Color::hex(0x8dffd0);
 const SKY: Color = Color::hex(0x8fb8ff);
 const PEARL: Color = Color::hex(0xfbf7ff);
-/// Seconds the layers of the shell need to come together.
+/// Seconds the card needs to come up.
 const GATHER: f32 = 1.1;
 
 /// "Rustify" in the title bar with the small name of the patch behind it.
@@ -70,14 +70,6 @@ pub fn wordmark(ui: &mut Ui) {
     text(ui, rect(24., 7., w + 4., 26.), "Rustify", 13., Weight::Bold, WHITE);
     let small = rect(24. + w + 7., 8., 120., 26.);
     text(ui, small, NAME, 11., Weight::Medium, look::FAINT);
-}
-
-/// Where a coloured layer of the shell stands, away from its middle. `lean`
-/// follows the pointer, `apart` goes from 1 to 0 while the shell gathers.
-fn layer(n: usize, lean: Vec2, apart: f32) -> Vec2 {
-    let angle = n as f32 * std::f32::consts::TAU / 3. - 2.2;
-    let out = vec2(angle.cos(), angle.sin()) * (2.6 + 26. * apart);
-    out + lean * [5., -3.5, 2.][n % 3]
 }
 
 /// The entry in the side menu. Under the pointer the shell opens into its
@@ -230,10 +222,7 @@ impl Desk {
         let mut p = ui.painter();
         p.gradient(a, look::ROW, ROSE.fade(0.13), SKY.fade(0.10), vec2(1., 0.5));
         p.gradient(a, look::ROW, MINT.fade(0.), MINT.fade(0.07), vec2(-0.5, 1.));
-        for (n, hue) in [ROSE, MINT, SKY].into_iter().enumerate() {
-            p.icon(c + layer(n, Vec2::ZERO, 0.) * 0.55, 40., Icon::Shell, hue.fade(0.75));
-        }
-        p.icon(c, 40., Icon::Shell, PEARL);
+        self.v.emblem.still(&mut p, c, 52.);
         drop(p);
         let w = (a.width() - 80. - 16.).max(1.);
         text(ui, sub(a, 80., 17., w, 28.), AUTHOR, 19., Weight::Bold, WHITE);
@@ -262,20 +251,14 @@ impl Desk {
 
         surface(ui, a, look::PANEL, 0.);
         let turn = vec2(1. + lean.x * 0.5, 0.45 + lean.y * 0.45);
-        let c = vec2(a.left() + 92., a.center().y);
-        let size = 104.;
         let shown = ui.opacity;
         let mut p = ui.painter();
         p.gradient(a, look::PANEL, ROSE.fade(0.17), SKY.fade(0.13), turn);
         p.gradient(a, look::PANEL, MINT.fade(0.), MINT.fade(0.09), vec2(-turn.y, 1.));
-        for (n, hue) in [ROSE, MINT, SKY].into_iter().enumerate() {
-            let at = c + layer(n, lean, 1. - gathered);
-            p.icon(at, size, Icon::Shell, hue.fade(0.75 * smooth(gathered * 1.6)));
-        }
-        p.icon(c, size, Icon::Shell, PEARL.fade(smooth(gathered * 2. - 1.)));
         drop(p);
+        self.emblem(ui, vec2(a.left() + 94., a.center().y) + lean * 2., 138.);
 
-        let x = a.left() + 172.;
+        let x = a.left() + 182.;
         let w = (a.right() - 20. - x).max(1.);
         let line = |y: f32, h: f32| rect(x, a.top() + y, w, h);
         look::rising_title(ui, line(38., 44.), NAME, 33., Weight::Bold, WHITE);
@@ -304,19 +287,4 @@ pub fn effect(ui: &mut Ui, label: &str, about: &str, mut on: bool) -> bool {
         ui.add(switch(&mut on).scale(0.86))
     })
     .changed()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn the_layers_gather_around_the_shell() {
-        for n in 0..3 {
-            let far = layer(n, Vec2::ZERO, 1.).length();
-            let near = layer(n, Vec2::ZERO, 0.).length();
-            assert!(far > 20. && near < 3.);
-        }
-        let middle = (0..3).fold(Vec2::ZERO, |v, n| v + layer(n, Vec2::ZERO, 0.));
-        assert!(middle.length() < 0.01, "no colour pulls the shell to a side");
-    }
 }

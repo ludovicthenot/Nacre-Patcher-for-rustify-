@@ -9,7 +9,7 @@ use crate::geometry::Vec2;
 use crate::input::Event;
 use crate::liquid::{self, Backdrop, LIQUID};
 use crate::paint::{Cmd, ImageId, MaskInst, ShapeInst};
-use crate::raster::{Raster, Texture, distance, edge, mask_alpha};
+use crate::raster::{Raster, Texture, along, distance, edge, mask_alpha};
 use bytemuck::bytes_of;
 
 /// A part of the picture in pixels: left, top, right and bottom.
@@ -470,8 +470,7 @@ fn paint(dst: &mut [u8], w: usize, part: Part, s: &ShapeInst, masks: &[MaskInst]
                     a = edge(d - s.stroke);
                 }
                 5 => {
-                    let f = (((x - l) * dx + (y - t) * dy) / (dx * dx + dy * dy).max(0.0001)).clamp(0., 1.);
-                    a = edge(((x - l - dx * f).powi(2) + (y - t - dy * f).powi(2)).sqrt() - s.stroke);
+                    (a, mix) = along(s, x, y);
                 }
                 0 => {
                     if !(plain && x >= inside.0 && x <= inside.1) {
@@ -532,6 +531,23 @@ mod tests {
         assert!((at(&host, 45) as i32 - 128).abs() <= 1);
         // The colors are multiplied by the coverage.
         assert!((host.pixels()[(15 * 80 + 45) * 4] as i32 - 128).abs() <= 1);
+    }
+
+    /// A path of many pieces is as even as a single line.
+    #[test]
+    fn a_translucent_path_has_no_darker_joints() {
+        struct Path;
+        impl App for Path {
+            fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+                let knot = |i: usize| crate::Knot::new(vec2(5. + 2.5 * i as f32, 10.), 6., Color::WHITE.fade(0.5));
+                let knots: Vec<_> = (0..28).map(knot).collect();
+                ctx.background().path(&knots);
+            }
+        }
+        let mut host = Overlay::new();
+        host.step(&mut Path, (80, 20), 1., 0., &[]);
+        let row: Vec<u8> = (8..70).map(|x| host.pixels()[(9 * 80 + x) * 4 + 3]).collect();
+        assert!(row.iter().all(|a| a.abs_diff(128) <= 1), "{row:?}");
     }
 
     #[test]

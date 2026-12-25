@@ -2,11 +2,15 @@
 use super::*;
 
 impl Look {
-    /// Beads on a string that hop as high as their band is loud.
-    pub(super) fn beads(&self, p: &mut Painter, a: Rect, level: impl Fn(f32) -> f32, top: impl Fn(f32) -> f32, color: impl Fn(f32) -> Color) {
+    /// Beads on a string that hop as high as their band is loud. The one below
+    /// the pearl makes room for it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn beads(&self, p: &mut Painter, a: Rect, px: f32, out: f32, level: impl Fn(f32) -> f32, top: impl Fn(f32) -> f32, color: impl Fn(f32) -> Color) {
         let pitch = [8., 11., 15.][self.style.bars.min(2)];
+        stroke(p, a, 0.9, &top, |x| color(x).fade(0.28));
         for x in places(a, pitch, 4.) {
-            let size = 3.6 + (pitch * 0.74 - 3.6) * level(x);
+            let room = 1. - out * (1. - smooth(((x - px).abs() - 5.) / 7.));
+            let size = (3.6 + (pitch * 0.74 - 3.6) * level(x)) * room;
             let c = color(x);
             let b = Rect::from_center_size(vec2(x, top(x)), vec2(size, size));
             p.gradient(b, Corner::Capsule, c.lerp(Color::WHITE, 0.5), c, vec2(0.4, 1.));
@@ -35,7 +39,7 @@ impl Look {
             let (bend, pace) = [(0.045, 1.), (0.058, -0.8), (0.034, 0.6)][k];
             a.center().y + reach * level(x) * ((x - a.left()) * bend + turn * pace + k as f32 * 2.1).sin()
         };
-        let wide = 3. / self.ppp;
+        let wide = 2. / self.ppp;
         let start = (a.left() * self.ppp).round() / self.ppp;
         for i in 0..(a.width() / wide) as usize {
             let x = start + i as f32 * wide;
@@ -67,13 +71,20 @@ impl Look {
         let c = self.tint.at((long / a.width().max(1.)).clamp(0., 1.));
         for r in &shape.ripples {
             let (front, height) = r.now();
-            for s in 0..4 {
-                let s = s as f32;
-                let x = px - front * (0.35 + 0.24 * s);
-                let y = cy + (s * 2.4 + 0.7).sin() * reach * 0.85 * (front / 90.).min(1.);
-                if x > a.left() && height > 0.02 {
-                    let size = 3.4 * height.sqrt();
-                    p.fill(Rect::from_center_size(vec2(x, y), vec2(size, size)), Corner::Capsule, c.lerp(Color::WHITE, 0.4).fade(height));
+            if height < 0.02 {
+                continue;
+            }
+            for s in 0..7 {
+                // Every spark has a way of its own and leaves a streak.
+                let (far, side) = (0.22 + 0.17 * s as f32, (s as f32 * 2.4 + 0.7).sin());
+                let way = |front: f32| {
+                    let t = front / 90.;
+                    vec2(px - front * far, cy + side * reach * (1.25 * t - 0.55 * t * t) + 2.5 * t * t)
+                };
+                let (head, tail) = (way(front), way(front * 0.72));
+                if tail.x > a.left() {
+                    let hot = c.lerp(Color::WHITE, 0.55).fade(height.sqrt());
+                    p.path(&[Knot::new(tail, 0., hot.fade(0.)), Knot::new(head, 2.6 * height.sqrt(), hot)]);
                 }
             }
         }
@@ -151,20 +162,20 @@ impl Look {
             }
         }
         // The strand in front is the bright one, and they change places.
+        let steps = (a.width() / 2.5).ceil().max(1.) as usize;
+        let strands = [1., -1.].map(|side| {
+            (0..=steps).map(|i| {
+                let x = a.left() + a.width() * i as f32 / steps as f32;
+                let depth: f32 = side * angle(x).cos();
+                let dim = 0.62 * smooth(0.5 - depth * 0.9);
+                let at = vec2(x, cy + side * wide(x) * angle(x).sin());
+                (Knot::new(at, 2. + 0.6 * depth, color(x).lerp(Color::gray(0.13), dim)), depth)
+            })
+            .collect::<Vec<_>>()
+        });
         for back in [true, false] {
-            for side in [1., -1.] {
-                let mut last: Option<Vec2> = None;
-                let steps = (a.width() / 2.5).ceil().max(1.) as usize;
-                for i in 0..=steps {
-                    let x = a.left() + a.width() * i as f32 / steps as f32;
-                    let depth = side * angle(x).cos();
-                    let at = vec2(x, cy + side * wide(x) * angle(x).sin());
-                    if let (true, Some(from)) = ((depth < 0.) == back, last) {
-                        let dim = 0.62 * smooth(0.5 - depth * 0.9);
-                        p.line(from, at, 2. + 0.6 * depth, color(x).lerp(Color::gray(0.13), dim));
-                    }
-                    last = Some(at);
-                }
+            for strand in &strands {
+                woven(p, strand, back);
             }
         }
     }
@@ -175,23 +186,35 @@ impl Look {
         let cy = a.center().y;
         let tube = Rect::from_center_size(a.center(), vec2(a.width() + 6., 2. * half));
         p.fill(tube, Corner::Capsule, pale(0.09));
-        let mask = p.add_mask(tube.shrink(1.6), Corner::Capsule, false, Default::default());
+        let mask = p.add_mask(tube.shrink(0.8), Corner::Capsule, false, Default::default());
         let glow = self.tint.at(((px - a.left()) / a.width().max(1.)).clamp(0., 1.));
         p.with_mask(mask, |p| {
-            let wide = 2. / self.ppp;
+            let tone = |x: f32| self.tint.at(((x - a.left()) / a.width()).clamp(0., 1.));
+            let surface = |x: f32, lag: f32| {
+                let wave = 0.10 * ((x - a.left()) * 0.055 - shape.turn * (1.7 - lag) + 2.4 * lag).sin() * shape.awake;
+                let full = (0.50 + 0.10 * lag + 0.42 * level(x + 9. * lag) + wave).min(1.);
+                cy + half - 2. * half * full
+            };
             let start = (tube.left() * self.ppp).round() / self.ppp;
-            for i in 0..((px - start) / wide).max(0.) as usize {
-                let x = start + i as f32 * wide;
-                let mid = x + wide * 0.5;
-                let swell = 0.10 * ((mid - a.left()) * 0.055 - shape.turn * 1.7).sin() * shape.awake;
-                // It climbs the last bit of the way like water at a wall.
-                let front = 0.35 * smooth(1. - (px - mid) / 14.);
-                let full = (0.50 + 0.42 * level(mid) + swell + front).min(1.);
-                let y = cy + half - 2. * half * full;
-                let c = self.tint.at(((mid - a.left()) / a.width()).clamp(0., 1.));
-                let b = Rect { min: vec2(x, y), max: vec2(x + wide, cy + half) };
-                p.gradient(b, 0., c.lerp(Color::WHITE, 0.32), c.lerp(Color::BLACK, 0.16), vec2(0., 1.));
+            let wide = 2. / self.ppp;
+            // The front is round, like that of a drop in a pipe.
+            let round = |x: f32| {
+                let t = 1. - ((px - x) / half).clamp(0., 1.);
+                half * (1. - t * t).sqrt()
+            };
+            // Behind the bright wave a second one runs at its own pace.
+            for (lag, light) in [(1., 0.34), (0., 1.)] {
+                for i in 0..((px - start) / wide).max(0.) as usize {
+                    let x = start + i as f32 * wide;
+                    let mid = x + wide * 0.5;
+                    let (top, foot) = (surface(mid, lag).max(cy - round(mid)), cy + round(mid));
+                    let c = tone(mid);
+                    let b = Rect { min: vec2(x, top), max: vec2(x + wide, foot.max(top)) };
+                    p.gradient(b, 0., c.lerp(Color::WHITE, 0.32).fade(light), c.lerp(Color::BLACK, 0.16).fade(light), vec2(0., 1.));
+                }
             }
+            let shore = |x: f32| surface(x, 0.).max(cy - round(x));
+            wire(p, start, px, 2., |_| 1.3, shore, |x| tone(x).lerp(Color::WHITE, 0.62));
             // Bubbles rise after a kick.
             for r in &shape.ripples {
                 let (front, height) = r.now();
@@ -270,9 +293,13 @@ impl Look {
             let wind = (turn * 1.4 - (x - a.left()) * 0.034).sin() + 0.5 * (own - 0.5);
             let lean = wind * tall * 0.30;
             let c = color(x);
-            let (low, mid, tip) = (vec2(x, foot), vec2(x + lean * 0.28, foot - tall * 0.55), vec2(x + lean, foot - tall));
-            p.line(low, mid, 2., c.lerp(Color::gray(0.10), 0.34));
-            p.line(mid, tip, 1.5, c);
+            // It bends more and gets thinner towards the tip.
+            let blade: [Knot; 5] = std::array::from_fn(|k| {
+                let t = k as f32 / 4.;
+                let shade = c.lerp(Color::gray(0.10), 0.42 * (1. - t)).lerp(Color::WHITE, 0.16 * t);
+                Knot::new(vec2(x + lean * t * t, foot - tall * t), 2.3 * (1. - 0.72 * t * t), shade)
+            });
+            p.path(&blade);
         }
     }
 
@@ -295,8 +322,10 @@ impl Look {
             if shine > 0.02 {
                 let long = (2.5 + 5. * own) * shine;
                 let white = c.lerp(Color::WHITE, 0.5).fade(0.8 * shine);
-                p.line(at - vec2(long, 0.), at + vec2(long, 0.), 0.9, white);
-                p.line(at - vec2(0., long), at + vec2(0., long), 0.9, white);
+                for d in [vec2(long, 0.), vec2(0., long)] {
+                    let end = |v: Vec2| Knot::new(v, 0., white.fade(0.2));
+                    p.path(&[end(at - d), Knot::new(at, 1.9, white), end(at + d)]);
+                }
             }
         }
     }
@@ -308,18 +337,331 @@ impl Look {
         let wide = a.width() / n as f32;
         let foot = a.center().y + 6.;
         let top = |i: usize| foot - 1. - (reach + 5.) * level(a.left() + (i as f32 + 0.5) * wide);
-        for i in 0..n {
-            let (x, y) = (a.left() + i as f32 * wide, top(i));
-            let c = color(x + wide * 0.5);
-            p.gradient(Rect { min: vec2(x, y), max: vec2(x + wide, foot + 1.) }, 0., c.fade(0.34), c.fade(0.03), vec2(0., 1.));
-        }
-        for i in 0..n {
-            let (x, y) = (a.left() + i as f32 * wide, top(i));
-            let c = color(x + wide * 0.5);
-            if i > 0 {
-                p.line(vec2(x, top(i - 1)), vec2(x, y), 2., color(x));
+        let tops: Vec<f32> = (0..n).map(top).collect();
+        // Rounded corners, as large as the step allows.
+        let bend = |i: usize| ((tops[i] - tops[i - 1]).abs() * 0.5).min(wide * 0.3).min(3.2);
+        let arc = |r: f32, d: f32| r - (r * r - (r - d).powi(2)).max(0.).sqrt();
+        let slice = 2. / self.ppp;
+        let start = (a.left() * self.ppp).round() / self.ppp;
+        for k in 0..(a.width() / slice) as usize {
+            let x = start + k as f32 * slice;
+            let mid = x + slice * 0.5;
+            let i = (((mid - a.left()) / wide).max(0.) as usize).min(n - 1);
+            let from = mid - a.left() - i as f32 * wide;
+            // The higher side of a corner falls off, the lower one climbs.
+            let mut y = tops[i];
+            for (near, other, d) in [(i, i.wrapping_sub(1), from), (i + 1, i + 1, wide - from)] {
+                if near > 0 && other < n && d < bend(near) {
+                    y += arc(bend(near), d) * (tops[other] - tops[i]).signum();
+                }
             }
-            p.line(vec2(x, y), vec2(x + wide, y), 2., c);
+            let c = color(mid);
+            p.gradient(Rect { min: vec2(x, y), max: vec2(x + slice, foot + 3.) }, 0., c.fade(0.38), c.fade(0.), vec2(0., 1.));
+        }
+        let mut line = vec![Knot::new(vec2(a.left(), tops[0]), 2., color(a.left()))];
+        for i in 1..n {
+            let (x, r) = (a.left() + i as f32 * wide, bend(i));
+            let down = (tops[i] - tops[i - 1]).signum();
+            let mut to = |at: Vec2| line.push(Knot::new(at, 2., color(at.x)));
+            for k in 0..=4 {
+                let (sin, cos) = (k as f32 / 4. * std::f32::consts::FRAC_PI_2).sin_cos();
+                to(vec2(x - r + r * sin, tops[i - 1] + down * r * (1. - cos)));
+            }
+            for k in 0..=4 {
+                let (sin, cos) = (k as f32 / 4. * std::f32::consts::FRAC_PI_2).sin_cos();
+                to(vec2(x + r - r * cos, tops[i] - down * r * (1. - sin)));
+            }
+        }
+        line.push(Knot::new(vec2(a.right(), tops[n - 1]), 2., color(a.right())));
+        p.path(&line);
+    }
+}
+
+/// How far above the middle of the track the pendulums hang.
+pub(super) const RAIL: f32 = 9.;
+
+/// The trace of the last beats, `behind` points left of the cursor.
+pub(super) fn trace(beats: &Beats, behind: f32) -> f32 {
+    /// Points the paper moves in a second.
+    const PACE: f32 = 54.;
+    if behind < 0. {
+        return 0.;
+    }
+    let hill = |u: f32, at: f32, wide: f32| (-((u - at) / wide).powi(2)).exp();
+    let mut sum = 0.;
+    for (age, strength) in beats {
+        // Earlier is further left.
+        let u = behind - age * PACE;
+        if *strength > 0.01 && u.abs() < 18. {
+            let shape = hill(u, 0., 1.5) - 0.30 * hill(u, 3., 1.3) - 0.46 * hill(u, -3., 1.4)
+                + 0.17 * hill(u, 8., 2.4) + 0.26 * hill(u, -9., 3.);
+            sum += shape * (0.45 + 0.6 * strength) * strength.min(0.2) * 5.;
+        }
+    }
+    sum.clamp(-0.6, 1.15)
+}
+
+/// The parts of a turning line that are in front, or those at the `back`.
+fn woven(p: &mut Painter, line: &[(Knot, f32)], back: bool) {
+    let mut run = Vec::new();
+    for (i, (knot, depth)) in line.iter().enumerate() {
+        let mine = (*depth < 0.) == back;
+        if mine || !run.is_empty() {
+            // One knot more at both ends, so the parts reach each other.
+            if run.is_empty() && i > 0 {
+                run.push(line[i - 1].0);
+            }
+            run.push(*knot);
+        }
+        if !mine || i + 1 == line.len() {
+            p.path(&run);
+            run.clear();
+        }
+    }
+}
+
+impl Look {
+    /// Compass needles in the field of a magnet, which is the cursor. The sound
+    /// makes them tremble and a kick turns them round in a wave.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn magnet(&self, p: &mut Painter, a: Rect, px: f32, reach: f32, turn: f32, level: impl Fn(f32) -> f32, ripple: impl Fn(f32) -> f32, color: impl Fn(f32) -> Color) {
+        let pitch = [7., 9., 12.][self.style.bars.min(2)];
+        let cy = a.center().y;
+        for row in -1..=1 {
+            // The middle row stands in the gaps of the others.
+            let inset = if row == 0 { pitch * 0.5 } else { 0. };
+            let line = Rect { min: vec2(a.left() + inset, a.top()), max: vec2(a.right() - inset, a.bottom()) };
+            let up = row as f32 * reach * 0.66;
+            for x in places(line, pitch, 2.) {
+                let v = level(x);
+                // The field of a dipole, drawn wider than it is high.
+                let d = vec2((x - px) / 3.2, up + 0.01);
+                let r = d.normalized();
+                let field = r * (3. * r.x) - vec2(1., 0.);
+                let sway = 0.75 * v * ((x - a.left()) * 0.06 - turn * 1.6 + row as f32 * 1.1).sin();
+                let (sin, cos) = (field.y.atan2(field.x) + sway + 1.9 * ripple(x) * (x - px).signum()).sin_cos();
+                let half = vec2(cos, sin) * (1.9 + (pitch * 0.62 - 1.9) * v.min(1.));
+                let at = vec2(x, cy + up * (0.82 + 0.18 * v));
+                let c = color(x).fade(0.62 + 0.38 * smooth(v * 2.));
+                // One end is bright, so it can be seen where it points.
+                p.path(&[
+                    Knot::new(at - half, 0.8, c.fade(0.35)),
+                    Knot::new(at, 1.9, c),
+                    Knot::new(at + half, 1.3, c.lerp(Color::WHITE, 0.45)),
+                ]);
+            }
+        }
+    }
+
+    /// A zipper that the song closes. Ahead of the slider it gapes with the
+    /// sound, behind it the closed teeth sway together.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn zipper(&self, p: &mut Painter, a: Rect, px: f32, reach: f32, shape: &Shape, level: impl Fn(f32) -> f32, color: impl Fn(f32) -> Color) {
+        const PITCH: f32 = 5.4;
+        let cy = a.center().y;
+        let gap = |x: f32| {
+            let d = (x - px - 3.).max(0.);
+            reach * 0.78 * (1. - (-d / 24.).exp()) * (0.52 + 0.48 * level(x))
+        };
+        let sway = |x: f32| {
+            let held = smooth((px - x) / 44.);
+            cy + 0.30 * reach * level(x) * held * ends(a, x) * ((x - a.left()) * 0.085 - shape.turn * 2.).sin()
+        };
+        for side in [-1., 1.] {
+            let tape = |x: f32| sway(x) + side * (gap(x) + 3.);
+            stroke(p, a, 1.5, tape, |x| color(x).lerp(Color::gray(0.13), 0.34));
+            let first = a.left() + if side < 0. { 1. } else { 1. + PITCH * 0.5 };
+            for i in 0..((a.right() - first) / PITCH) as usize {
+                let x = first + i as f32 * PITCH;
+                // A tooth stands upright on its tape.
+                let run = vec2(2., tape(x + 1.) - tape(x - 1.)).normalized();
+                let inwards = vec2(run.y, -run.x) * side;
+                let at = vec2(x, tape(x));
+                let c = color(x);
+                p.path(&[Knot::new(at, 1.7, c), Knot::new(at + inwards * 4.3, 2.5, c.lerp(Color::WHITE, 0.18))]);
+            }
+        }
+        // The slider with its tab, which swings when it is pulled.
+        let swing = (self.pull / 46.) * 1.1 + 0.30 * shape.beat * shape.awake * (shape.turn * 3.).sin();
+        let ring = vec2(px, cy + 4.5);
+        let c = color(px - 2.).lerp(Color::WHITE, 0.55);
+        p.path(&[Knot::new(ring, 2., c), Knot::new(ring + vec2(-swing.sin(), swing.cos()) * 8.5, 3.6, c)]);
+        let body = Rect::from_center_size(vec2(px, cy), vec2(7.5, 10.5));
+        p.shadow(body, Corner::Radius(3.4), 4., Color::black(0.4));
+        p.gradient(body, Corner::Radius(3.4), c.lerp(Color::WHITE, 0.4), c, vec2(0., 1.));
+    }
+
+    /// Dominoes that the song knocks over, one after the other.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn dominoes(&self, p: &mut Painter, a: Rect, px: f32, reach: f32, turn: f32, level: impl Fn(f32) -> f32, color: impl Fn(f32) -> Color) {
+        let pitch = [5.6, 7.4, 10.][self.style.bars.min(2)];
+        let foot = a.center().y + 7.5;
+        for (i, x) in places(a, pitch, 3.).enumerate() {
+            let v = level(x);
+            let down = smooth((px - x) / (pitch * 3.4));
+            let tall = (reach + 5.) * (0.60 + 0.40 * v);
+            // The lying ones jump with the sound, the standing ones tremble.
+            let tremble = 0.10 * v * (turn * 5. + i as f32 * 1.7).sin();
+            let (sin, cos) = (down * (1.16 - 0.34 * v) + (1. - down) * tremble).sin_cos();
+            let c = color(x);
+            let wide = pitch * 0.40;
+            let low = vec2(x, foot - wide * 0.5);
+            let tip = low + vec2(sin, -cos) * (tall - wide);
+            p.path(&[Knot::new(low, wide, c.lerp(Color::gray(0.10).fade(c.a), 0.34)), Knot::new(tip, wide, c.lerp(Color::WHITE, 0.14))]);
+        }
+    }
+
+    /// A coil spring. The part that was played is pushed together, and every
+    /// kick runs through it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn spring(&self, p: &mut Painter, a: Rect, px: f32, reach: f32, turn: f32, level: impl Fn(f32) -> f32, ripple: impl Fn(f32) -> f32, color: impl Fn(f32) -> Color) {
+        /// Points between two windings, played and ahead.
+        const TIGHT: f32 = 6.4;
+        const WIDE: f32 = 11.;
+        const PARTS: usize = 14;
+        let tau = std::f32::consts::TAU;
+        let cy = a.center().y;
+        let long = (px - a.left()).max(0.);
+        let windings = long / TIGHT + (a.right() - px).max(0.) / WIDE;
+        let count = (windings * PARTS as f32) as usize;
+        let mut line = Vec::with_capacity(count + 1);
+        for i in 0..=count {
+            let w = i as f32 / PARTS as f32;
+            let x = if w * TIGHT < long { a.left() + w * TIGHT } else { px + (w - long / TIGHT) * WIDE };
+            // The wave pushes the windings along.
+            let pushed = x + 3.4 * ripple(x) * (x - px).signum();
+            let (sin, cos) = (w * tau + turn * 0.5).sin_cos();
+            let tall = 3. + (reach * 0.92 - 3.).max(0.) * level(x) * ends(a, x);
+            let c = color(x).lerp(Color::gray(0.13), 0.42 * smooth(0.5 - 0.9 * sin));
+            line.push((Knot::new(vec2(pushed + 3.4 * sin, cy - tall * cos), 1.7 + 0.5 * sin, c), sin));
+        }
+        woven(p, &line, true);
+        woven(p, &line, false);
+    }
+
+    /// Pendulums side by side, each a little faster than the one before. They
+    /// drift apart into waves and find back together after a while.
+    pub(super) fn pendulums(&self, p: &mut Painter, a: Rect, shape: &Shape, level: impl Fn(f32) -> f32, color: impl Fn(f32) -> Color) {
+        const LONG: f32 = 17.;
+        let pitch = [8., 11., 15.][self.style.bars.min(2)];
+        let rail = a.center().y - RAIL;
+        stroke(p, a, 1.4, |_| rail, |x| color(x).fade(0.7));
+        for (i, x) in places(a, pitch, 4.).enumerate() {
+            let v = level(x);
+            // Steps of a hundredth keep the picture whole when `turn` wraps.
+            let swing = (0.12 + 0.50 * v) * shape.awake * (shape.turn * (1.30 + 0.03 * i as f32)).sin();
+            let from = vec2(x, rail);
+            let at = from + vec2(swing.sin(), swing.cos()) * LONG;
+            let c = color(x);
+            p.path(&[Knot::new(from, 0.9, c.fade(0.35)), Knot::new(at, 0.9, c.fade(0.7))]);
+            let size = 3.8 + (pitch * 0.5 - 2.) * v;
+            let b = Rect::from_center_size(at, vec2(size, size));
+            p.gradient(b, Corner::Capsule, c.lerp(Color::WHITE, 0.5), c, vec2(0.4, 1.));
+        }
+    }
+
+    /// A keyboard. Every band plays its own key.
+    pub(super) fn piano(&self, p: &mut Painter, a: Rect, reach: f32, level: impl Fn(f32) -> f32, color: impl Fn(f32) -> Color) {
+        let want = [7., 9., 12.][self.style.bars.min(2)];
+        let n = (a.width() / want).round().max(1.) as usize;
+        let wide = a.width() / n as f32;
+        let tall = (reach + 6.).min(20.);
+        let top = a.center().y - tall * 0.5;
+        let pressed = |x: f32| smooth((level(x) - 0.34) / 0.36);
+        for i in 0..n {
+            let x = a.left() + i as f32 * wide;
+            let (c, down) = (color(x + wide * 0.5), pressed(x + wide * 0.5));
+            let b = rect(x + 0.6, top + 1.6 * down, wide - 1.2, tall);
+            p.gradient(b, Corner::Radius(2.4), c.fade(0.45 + 0.35 * down), c.lerp(Color::WHITE, 0.55 * down), vec2(0., 1.));
+        }
+        for i in 1..n {
+            // Two and three black keys, like on the real thing.
+            if matches!(i % 7, 0 | 3) {
+                continue;
+            }
+            let x = a.left() + i as f32 * wide;
+            let (c, down) = (color(x), pressed(x));
+            let b = rect(x - wide * 0.31, top - 0.6 + 1.2 * down, wide * 0.62, tall * 0.60);
+            let ink = Color::gray(0.07).lerp(Color::rgb(c.r, c.g, c.b), 0.75 * down);
+            p.gradient(b, Corner::Radius(1.7), Color::gray(0.05), ink, vec2(0., 1.));
+        }
+    }
+
+    /// The trace of a heart monitor: every kick writes a spike, which stays on
+    /// the paper and moves on.
+    pub(super) fn heartbeat(&self, p: &mut Painter, a: Rect, px: f32, shape: &Shape, y: impl Fn(f32) -> f32, color: impl Fn(f32) -> Color) {
+        let base = a.center().y + 3.;
+        wire(p, px, a.right(), 2.5, |_| 1.7, |x| base + (y(x) - base) * smooth(1. - (x - px) / 20.), |x| color(x).fade(0.6));
+        let glow = self.tint.at(((px - a.left()) / a.width().max(1.)).clamp(0., 1.));
+        wire(p, a.left(), px, 1.25, |_| 5., &y, |x| color(x).fade(0.13));
+        wire(p, a.left(), px, 1.25, |_| 2., &y, &color);
+        let size = 5. + 2.5 * shape.beat * shape.awake;
+        let b = Rect::from_center_size(vec2(px, y(px)), vec2(size, size));
+        p.shadow(b.expand(2.), Corner::Capsule, 7., glow.fade(0.8));
+        p.fill(b, Corner::Capsule, Color::WHITE);
+    }
+
+    /// Rain on water. Loud bands let the heavy drops fall.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn rain(&self, p: &mut Painter, a: Rect, reach: f32, shape: &Shape, level: impl Fn(f32) -> f32, ripple: impl Fn(f32) -> f32, color: impl Fn(f32) -> Color) {
+        /// Part of the time a drop is in the air.
+        const FALL: f32 = 0.58;
+        let pitch = [7., 10., 14.][self.style.bars.min(2)];
+        let foot = a.center().y + 7.;
+        let sky = foot - reach - 8.;
+        let drops: Vec<(f32, f32, f32)> = places(a, pitch, 3.)
+            .enumerate()
+            .map(|(i, x)| {
+                let pace = 1.8 + (chance(i + 31) * 10.).floor() * 0.1;
+                let time = (shape.turn * pace / std::f32::consts::TAU + chance(i)).fract();
+                (x + (chance(i + 5) - 0.5) * pitch * 0.6, smooth(level(x) * 1.7) * shape.awake, time)
+            })
+            .collect();
+        let near = (18. / pitch).ceil() as usize;
+        let water = |x: f32| {
+            let slow = 0.7 * ((x - a.left()) * 0.05 + shape.turn).sin() * shape.awake;
+            let i = ((x - a.left()) / pitch).max(0.) as usize;
+            let rings = drops.iter().skip(i.saturating_sub(near)).take(2 * near + 1).map(|(at, heavy, time)| {
+                let t = (time - FALL) / (1. - FALL);
+                if t <= 0. {
+                    return 0.;
+                }
+                let away = (x - at).abs();
+                heavy * (1. - t) * (3.8 * (-((away - 12. * t) / 3.2).powi(2)).exp() - 2.4 * (1. - t) * (-(away / 3.).powi(2)).exp())
+            });
+            foot + slow - rings.sum::<f32>() - 4.5 * ripple(x)
+        };
+        let wide = 2. / self.ppp;
+        let start = (a.left() * self.ppp).round() / self.ppp;
+        for i in 0..(a.width() / wide) as usize {
+            let x = start + i as f32 * wide;
+            let c = color(x + wide * 0.5);
+            let b = Rect { min: vec2(x, water(x + wide * 0.5)), max: vec2(x + wide, foot + 9.) };
+            p.gradient(b, 0., c.fade(0.40), c.fade(0.), vec2(0., 1.));
+        }
+        wire(p, a.left(), a.right(), 1.25, |_| 1.8, water, &color);
+        for (x, heavy, time) in &drops {
+            if *heavy < 0.03 {
+                continue;
+            }
+            let c = color(*x).lerp(Color::WHITE, 0.30);
+            if *time < FALL {
+                let t = time / FALL;
+                let y = sky + (foot - sky) * t * t;
+                let shown = c.fade(heavy * smooth(t * 3.));
+                p.path(&[
+                    Knot::new(vec2(*x, y - 2. - 8. * t), 0., shown.fade(0.)),
+                    Knot::new(vec2(*x, y - 1.), 1.4 + 1.2 * heavy, shown),
+                ]);
+            } else {
+                // Two small ones jump out where it fell in.
+                let t = (time - FALL) / (1. - FALL);
+                let size = 2. * heavy * (1. - t);
+                for side in [-1., 1.] {
+                    let at = vec2(x + side * (1.5 + 7. * t), foot - 26. * heavy * t * (1. - t));
+                    p.fill(Rect::from_center_size(at, vec2(size, size)), Corner::Capsule, c.fade(heavy * (1. - t)));
+                }
+            }
         }
     }
 }

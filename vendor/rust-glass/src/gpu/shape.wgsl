@@ -227,8 +227,23 @@ fn fs(in: VOut) -> @location(0) vec4f {
         let a = s.rect.xy;
         let ab = s.rect.zw - a;
         let h = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-5), 0.0, 1.0);
-        let d = length(p - a - ab * h) - s.stroke;
-        cov = edge_aa(d);
+        let away = length(p - a - ab * h);
+        if (s.pad > 0.5) {
+            // A piece of a path. uv holds the directions of its two joints,
+            // and what lies beyond them belongs to the next piece. Rounded,
+            // so both pieces see the pixel in the very same place.
+            let q = floor(p * 64.0 + 0.5) / 64.0;
+            let past = dot(q - s.rect.zw, s.uv.zw) >= 0.0 && any(s.uv.zw != vec2f(0.0));
+            if (dot(q - a, s.uv.xy) < 0.0 || past) {
+                return vec4f(0.0);
+            }
+            let r = mix(s.radius.x, s.radius.y, h);
+            // Thinner than a pixel it fades instead of staying one wide.
+            cov = edge_aa(away - r) - edge_aa(away + r);
+            color = mix(s.color, s.color2, h);
+        } else {
+            cov = edge_aa(away - s.stroke);
+        }
     } else if (s.kind == ARC) {
         // radius.x = start angle, radius.y = sweep, round caps
         let q = p - center;

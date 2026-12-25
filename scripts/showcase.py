@@ -1,5 +1,5 @@
-"""Turns the frames of the ignored tests `showcase`, `dock_showcase` and
-`launcher_screens` into the pictures of the README.
+"""Turns the frames of the ignored tests `showcase`, `showcase_bars`, `dock_showcase`
+and `launcher_screens` into the pictures of the README.
 
     python scripts/showcase.py FRAMES docs/nacre
 """
@@ -32,14 +32,16 @@ def frames(folder, pattern="*.png"):
 
 
 def designs(im):
-    """The 18 tiles of the page in three columns instead of two."""
+    """The 26 tiles of the page in three columns instead of two."""
     left, top, step = 284, 262, (517, 154)
     size, gap = (505, 142), 12
-    page = Image.new("RGB", (3 * size[0] + 2 * gap, 6 * size[1] + 5 * gap), (13, 17, 23))
-    for n in range(18):
+    page = Image.new("RGB", (3 * size[0] + 2 * gap, 9 * size[1] + 8 * gap), (13, 17, 23))
+    for n in range(26):
         x, y = left + n % 2 * step[0], top + n // 2 * step[1]
         tile = im.crop((x, y, x + size[0], y + size[1]))
-        page.paste(tile, (n % 3 * (size[0] + gap), n // 3 * (size[1] + gap)))
+        # The last row has only two of them and stands in the middle.
+        aside = (size[0] + gap) // 2 if n >= 24 else 0
+        page.paste(tile, (n % 3 * (size[0] + gap) + aside, n // 3 * (size[1] + gap)))
     return wide(1200)(page)
 
 

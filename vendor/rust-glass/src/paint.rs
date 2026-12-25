@@ -126,6 +126,23 @@ pub struct Ink {
 const ARC: u32 = 4;
 const LINE: u32 = 5;
 
+/// A point of a [`Painter::path`], with the width and color the path has there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Knot {
+    /// Where it is, in points.
+    pub at: Vec2,
+    /// Width of the path here, in points. It may be zero.
+    pub width: f32,
+    /// Color of the path here.
+    pub color: Color,
+}
+impl Knot {
+    /// Creates a [`Knot`].
+    pub const fn new(at: Vec2, width: f32, color: Color) -> Self {
+        Self { at, width, color }
+    }
+}
+
 /// Handle to an uploaded image. Index 0 is a white pixel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct ImageId(pub u32);
@@ -437,6 +454,38 @@ impl Painter<'_> {
         s.stroke = (width * 0.5 * self.paint.ppp).max(0.35);
         s.kind = LINE;
         self.push(s, ANY_IMAGE);
+    }
+
+    /// Draws one line through all `knots`, with round ends and joints. Width
+    /// and color run from one to the next. No pixel is covered twice, so the
+    /// line may be translucent or lie under a soft mask.
+    pub fn path(&mut self, knots: &[Knot]) {
+        let ppp = self.paint.ppp;
+        let far = |a: Vec2, b: Vec2| (b - a).length() * ppp > 0.02;
+        let mut start = Vec2::ZERO;
+        let mut i = 0;
+        while i + 1 < knots.len() {
+            // Points in the same place have no direction.
+            let Some(n) = (i + 1..knots.len()).find(|&n| far(knots[i].at, knots[n].at)) else { break };
+            let (a, b) = (knots[i], knots[n]);
+            let after = (n + 1..knots.len()).find(|&k| far(b.at, knots[k].at)).map(|k| knots[k].at);
+            // Two pieces share a joint along the line between them.
+            let end = after.map_or(Vec2::ZERO, |c| {
+                let sum = (b.at - a.at).normalized() + (c - b.at).normalized();
+                if sum.length() > 0.05 { sum.normalized() } else { Vec2::ZERO }
+            });
+            let mut s = self.base(Rect { min: a.at, max: b.at }, a.color);
+            s.color2 = b.color.fade(self.opacity).to_array();
+            s.uv = [start.x, start.y, end.x, end.y];
+            s.radius = [a.width.max(0.) * 0.5 * ppp, b.width.max(0.) * 0.5 * ppp];
+            s.stroke = s.radius[0].max(s.radius[1]);
+            s.pad = 1.0;
+            s.kind = LINE;
+            if s.stroke > 0.0 {
+                self.push(s, ANY_IMAGE);
+            }
+            (start, i) = (end, n);
+        }
     }
 
     /// Draws an arc with round ends around `center`. Angles are in radians,

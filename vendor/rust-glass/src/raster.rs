@@ -136,6 +136,24 @@ fn bgra(c: [f32; 4]) -> [u8; 4] {
 pub(crate) fn edge(d: f32) -> f32 {
     (0.5 - d).clamp(0., 1.)
 }
+/// How much of a pixel a line covers, and how far along it the pixel is. The
+/// same as in shape.wgsl.
+pub(crate) fn along(s: &ShapeInst, x: f32, y: f32) -> (f32, f32) {
+    let [l, t, r, b] = s.rect;
+    let (dx, dy) = (r - l, b - t);
+    let f = (((x - l) * dx + (y - t) * dy) / (dx * dx + dy * dy).max(0.0001)).clamp(0., 1.);
+    let away = ((x - l - dx * f).powi(2) + (y - t - dy * f).powi(2)).sqrt();
+    if s.pad < 0.5 {
+        return (edge(away - s.stroke), 0.);
+    }
+    let [ax, ay, bx, by] = s.uv;
+    let past = (x - r) * bx + (y - b) * by >= 0. && (bx, by) != (0., 0.);
+    if (x - l) * ax + (y - t) * ay < 0. || past {
+        return (0., 0.);
+    }
+    let wide = s.radius[0] + (s.radius[1] - s.radius[0]) * f;
+    (edge(away - wide) - edge(away + wide), f)
+}
 pub(crate) fn distance(r: [f32; 4], radius: [f32; 2], x: f32, y: f32) -> f32 {
     let dx = (r[0] - x).max(x - r[2]);
     let dy = (r[1] - y).max(y - r[3]);
@@ -254,11 +272,9 @@ fn paint(
                     a *= edge(d - s.stroke);
                 }
                 5 => {
-                    let f = (((x - l) * dx + (y - t) * dy) / (dx * dx + dy * dy).max(0.0001))
-                        .clamp(0., 1.);
-                    a *= edge(
-                        ((x - l - dx * f).powi(2) + (y - t - dy * f).powi(2)).sqrt() - s.stroke,
-                    );
+                    let (cover, at) = along(s, x, y);
+                    a *= cover;
+                    mix = at;
                 }
                 _ => {
                     let d = distance(s.rect, s.radius, x, y);

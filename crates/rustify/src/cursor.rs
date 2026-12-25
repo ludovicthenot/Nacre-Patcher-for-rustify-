@@ -146,7 +146,7 @@ fn trimmed(full: image::RgbaImage) -> Option<image::RgbaImage> {
 
 /// Gives clear pixels the colour of their neighbours. Drawn small, the edge
 /// would mix with black otherwise.
-fn bleed(rgba: &mut [u8], w: usize, h: usize) {
+pub fn bleed(rgba: &mut [u8], w: usize, h: usize) {
     let mut known: Vec<bool> = rgba.chunks_exact(4).map(|p| p[3] > 0).collect();
     if known.iter().all(|k| *k) {
         return;

@@ -1,7 +1,7 @@
 //! The equalizer in the progress bar: the sound that plays right now, from
 //! bass on the left to treble on the right, in the style picked on the page of
 //! Nacre Patcher.
-use rust_glass::paint::Feather;
+use rust_glass::paint::{Feather, Knot};
 use rustify_player::EQ_BANDS;
 use super::*;
 use look::smooth;
@@ -59,9 +59,17 @@ pub const CASSETTE: usize = 14;
 pub const GRASS: usize = 15;
 pub const STARS: usize = 16;
 pub const STEPS: usize = 17;
+pub const MAGNET: usize = 18;
+pub const ZIPPER: usize = 19;
+pub const DOMINOES: usize = 20;
+pub const SPRING: usize = 21;
+pub const PENDULUMS: usize = 22;
+pub const PIANO: usize = 23;
+pub const HEARTBEAT: usize = 24;
+pub const RAIN: usize = 25;
 
 /// All designs in their order.
-pub fn names() -> [&'static str; 18] {
+pub fn names() -> [&'static str; 26] {
     [
         tr("Mirror"),
         tr("Columns"),
@@ -81,6 +89,14 @@ pub fn names() -> [&'static str; 18] {
         tr("Grass"),
         tr("Stars"),
         tr("Steps"),
+        tr("Magnet"),
+        tr("Zipper"),
+        tr("Dominoes"),
+        tr("Spring"),
+        tr("Pendulums"),
+        tr("Piano"),
+        tr("Heartbeat"),
+        tr("Rain"),
     ]
 }
 
@@ -107,6 +123,9 @@ impl Ripple {
         (8. + 140. * (1. - left * left), self.strength * left.powf(1.2))
     }
 }
+
+/// Seconds since each of the last beats and its strength, the newest first.
+type Beats = [(f32, f32); 24];
 
 /// Where the bar passes from one slider of the equalizer to the next, in Hz.
 /// Each slider moves its own sixth of the bar.
@@ -146,6 +165,7 @@ pub struct Meter {
     /// Grows with time, faster in loud music. Threads and strings swing on it.
     turn: f32,
     ripples: [Ripple; 4],
+    beats: Beats,
     /// 1 while there is sound of this device to show.
     pub live: f32,
 }
@@ -160,6 +180,7 @@ impl Default for Meter {
             kick: 0.,
             turn: 0.,
             ripples: Default::default(),
+            beats: Default::default(),
             live: 0.,
         }
     }
@@ -196,6 +217,9 @@ impl Meter {
         for r in &mut self.ripples {
             r.age += dt * hurry;
         }
+        for (age, _) in &mut self.beats {
+            *age += dt;
+        }
         self.turn = (self.turn + dt * (1.2 + 2.6 * bass)) % (200. * std::f32::consts::PI);
         // Down to a tenth shortly before the next beat.
         self.kick *= (-dt * hurry * 2.4 / self.ripples[0].life).exp();
@@ -204,6 +228,8 @@ impl Meter {
     /// the next beat in seconds.
     pub fn strike(&mut self, strength: f32, period: f32) {
         self.kick = self.kick.max(strength);
+        self.beats.rotate_right(1);
+        self.beats[0] = (0., strength);
         self.ripple(strength, (period * 0.85).clamp(0.3, 0.6));
     }
     /// Sends a ripple from the cursor, in place of the oldest one.
@@ -218,6 +244,11 @@ impl Meter {
     pub fn kick(&self) -> f32 {
         self.kick * self.live
     }
+    /// Loudness of one of `of` equal parts of the bar, from the bass up.
+    pub fn part(&self, n: usize, of: usize) -> f32 {
+        let part = &self.levels[n * BANDS / of..(n + 1) * BANDS / of];
+        part.iter().sum::<f32>() / part.len().max(1) as f32 * self.live
+    }
     /// The picture for the bar in the player.
     pub fn shape(&self) -> Shape {
         Shape {
@@ -225,6 +256,7 @@ impl Meter {
             awake: self.live,
             turn: self.turn,
             ripples: self.ripples.map(|r| Ripple { strength: r.strength * self.live, ..r }),
+            beats: self.beats.map(|(age, strength)| (age, strength * self.live)),
             levels: self.levels.map(|v| v * self.live),
             caps: self.caps.map(|v| v * self.live),
         }
@@ -244,7 +276,11 @@ impl Meter {
         if self.live < 0.5 {
             ripples = [Ripple { age: 0.12, strength: 0.7, life: 0.5 }, Ripple::default(), Ripple::default(), Ripple::default()];
         }
-        Shape { beat: 0.5 + (self.kick - 0.5) * self.live, awake: 1., turn: self.turn, ripples, levels: part(&self.levels, 0.), caps: part(&self.caps, 0.10) }
+        let mut beats = self.beats;
+        if self.live < 0.5 {
+            beats = std::array::from_fn(|i| (0.22 + 0.5 * i as f32, 0.8));
+        }
+        Shape { beat: 0.5 + (self.kick - 0.5) * self.live, awake: 1., turn: self.turn, ripples, beats, levels: part(&self.levels, 0.), caps: part(&self.caps, 0.10) }
             .with_beat()
     }
 }
@@ -260,6 +296,7 @@ pub struct Shape {
     awake: f32,
     turn: f32,
     ripples: [Ripple; 4],
+    beats: Beats,
 }
 impl Shape {
     fn with_beat(mut self) -> Self {
@@ -361,7 +398,7 @@ impl Look {
         // The crest arrives after a drop that is pulled away.
         let height = shape.awake * (0.30 + 0.45 * shape.beat) + 0.22 * hand;
         let crest = |x: f32| (-((x - px + self.pull) / 13.).powi(2)).exp();
-        let rides = !matches!(self.style.shape, MIRROR | DOTS | BLOCKS | RINGS);
+        let rides = !matches!(self.style.shape, MIRROR | DOTS | RINGS);
         let level = |v: &[f32; BANDS], x: f32| {
             // The mirror parts around the drop. On everything else it rides.
             let open = if rides { 1. } else { 1. - 0.85 * out * (1. - smooth(((x - px).abs() - 8.) / 9.)) };
@@ -379,7 +416,11 @@ impl Look {
             CURVE => cy + 5. - (reach + 5.) * level(&shape.levels, x),
             LINE => cy - reach * (height * crest(x) + 0.5 * ripple(x)) * ends(a, x),
             AURORA => cy + 5. - 4.5 * shape.beat * out,
-            GRASS | STEPS => cy + 5. * (1. - shape.awake) - 4.5 * shape.beat * out,
+            HEARTBEAT => cy + 3. - reach * designs::trace(&shape.beats, px - x) - 3. * crest(x) * hand,
+            PENDULUMS => cy - designs::RAIL,
+            RAIN => cy + 5. - 4.5 * shape.beat * out,
+            STEPS => cy + 5. - (reach + 5.) * level(&shape.levels, x),
+            GRASS => cy + 5. * (1. - shape.awake) - 4.5 * shape.beat * out,
             _ => cy - 4.5 * shape.beat * out,
         };
         let color = |x: f32| {
@@ -388,7 +429,8 @@ impl Look {
             // The ripple carries light, and the crest is nearly white.
             let rest = match self.style.shape {
                 MIRROR | COLUMNS | BEADS | DOTS | BLOCKS => pale(0.30),
-                RINGS | STARS | AURORA => pale(0.42),
+                RINGS | STARS | AURORA | MAGNET | DOMINOES | RAIN => pale(0.42),
+                PIANO => pale(0.24),
                 _ => groove(0.48),
             };
             let ahead = rest.lerp(c, 0.9 * ripple(x));
@@ -421,7 +463,7 @@ impl Look {
                     self.bars(p, a, reach, bar, |x| level(&shape.caps, x));
                 }
                 CURVE => self.curve(p, a, top, color),
-                BEADS => self.beads(p, a, |x| level(&shape.levels, x), top, color),
+                BEADS => self.beads(p, a, px, if kind == PICTURE { 0. } else { out }, |x| level(&shape.levels, x), top, color),
                 DOTS => self.dots(p, a, reach, |x| level(&shape.levels, x), color),
                 RIBBON => self.ribbon(p, a, reach, shape.turn, |x| level(&shape.levels, x), color),
                 COMET => self.comet(p, a, px, reach, shape, |x| level(&shape.levels, x), color),
@@ -435,6 +477,14 @@ impl Look {
                 GRASS => self.grass(p, a, reach, shape.turn, |x| level(&shape.levels, x), color),
                 STARS => self.stars(p, a, reach, shape, |x| level(&shape.levels, x), color),
                 STEPS => self.steps(p, a, reach, |x| level(&shape.levels, x), color),
+                MAGNET => self.magnet(p, a, px, reach, shape.turn, |x| level(&shape.levels, x), ripple, color),
+                ZIPPER => self.zipper(p, a, px, reach, shape, |x| level(&shape.levels, x), color),
+                DOMINOES => self.dominoes(p, a, px, reach, shape.turn, |x| level(&shape.levels, x), color),
+                SPRING => self.spring(p, a, px, reach, shape.turn, |x| level(&shape.levels, x), ripple, color),
+                PENDULUMS => self.pendulums(p, a, shape, |x| level(&shape.levels, x), color),
+                PIANO => self.piano(p, a, reach, |x| level(&shape.levels, x), color),
+                HEARTBEAT => self.heartbeat(p, a, px, shape, top, color),
+                RAIN => self.rain(p, a, reach, shape, |x| level(&shape.levels, x), ripple, color),
                 // A string that the kick plucks.
                 _ if shape.awake > 0.01 || hand > 0.01 => stroke(p, a, 3.4, top, color),
                 _ => self.line(p, a, px),
@@ -477,11 +527,11 @@ impl Look {
         let tail = c - vec2(self.pull * 0.8, 0.);
         if speed > 0.04 {
             const PARTS: usize = 14;
-            let at = |k: usize| c.lerp(tail, k as f32 / PARTS as f32);
-            for k in (0..PARTS).rev() {
-                let t = (k + 1) as f32 / PARTS as f32;
-                p.line(at(k), at(k + 1), size.y * 0.8 * (1. - t).powf(1.4) + 0.6, PEARL);
-            }
+            let neck: [Knot; PARTS + 1] = std::array::from_fn(|k| {
+                let t = k as f32 / PARTS as f32;
+                Knot::new(c.lerp(tail, t), size.y * 0.86 * (1. - t).powf(1.7), PEARL.fade(1. - t * t))
+            });
+            p.path(&neck);
         }
         pearl(p, c, size, 0.9 * grown * out, out);
     }
@@ -522,16 +572,16 @@ impl Look {
     }
 
     fn curve(&self, p: &mut Painter, a: Rect, top: impl Fn(f32) -> f32, color: impl Fn(f32) -> Color) {
-        let foot = a.center().y + 6.;
+        let foot = a.center().y + 9.;
         // Whole pixels, so the slices meet without a seam.
-        let wide = 3. / self.ppp;
+        let wide = 2. / self.ppp;
         let start = (a.left() * self.ppp).round() / self.ppp;
         for i in 0..(a.width() / wide) as usize {
             let x = start + i as f32 * wide;
             let mid = x + wide * 0.5;
             let c = color(mid);
             let b = Rect { min: vec2(x, top(mid)), max: vec2(x + wide, foot) };
-            p.gradient(b, 0., c.fade(0.5), c.fade(0.05), vec2(0., 1.));
+            p.gradient(b, 0., c.fade(0.46), c.fade(0.), vec2(0., 1.));
         }
         stroke(p, a, 2.2, top, color);
     }
@@ -546,31 +596,41 @@ pub fn pearl(p: &mut Painter, c: Vec2, size: Vec2, off: f32, alpha: f32) {
     p.gradient(Rect::from_center_size(c, size), Corner::Capsule, Color::WHITE.fade(alpha.min(1.)), PEARL.fade(alpha.min(1.)), vec2(0.4, 1.));
 }
 
-/// A line of round pieces. The colours have to be solid, since they overlap.
+/// A line along the track, `width` wide.
 fn stroke(p: &mut Painter, a: Rect, width: f32, y: impl Fn(f32) -> f32, color: impl Fn(f32) -> Color) {
-    let steps = (a.width() / 2.5).ceil().max(1.) as usize;
-    let at = |i: usize| {
-        let x = a.left() + a.width() * i as f32 / steps as f32;
-        vec2(x, y(x))
-    };
-    // Where nothing bends one long piece is enough, and has a cleaner edge.
-    let alike = |a: Color, b: Color| {
-        (a.r - b.r).abs() + (a.g - b.g).abs() + (a.b - b.b).abs() < 0.02
-    };
-    let mut last = at(0);
-    let mut from = 0;
-    for i in 1..=steps {
-        let end = at(i);
-        let after = at((i + 1).min(steps));
-        let tint = color((last.x + end.x) * 0.5);
-        let straight = (after.y - last.y).abs() < 0.02 && (end.y - last.y).abs() < 0.02;
-        if i < steps && straight && i - from < 60 && alike(tint, color(after.x)) {
-            continue;
-        }
-        p.line(last, end, width, tint);
-        last = end;
-        from = i;
+    wire(p, a.left(), a.right(), 2.5, |_| width, y, color)
+}
+
+/// One line between two places of the track, with a knot every `step` points.
+fn wire(p: &mut Painter, from: f32, to: f32, step: f32, width: impl Fn(f32) -> f32, y: impl Fn(f32) -> f32, color: impl Fn(f32) -> Color) {
+    if to <= from {
+        return;
     }
+    let steps = ((to - from) / step).ceil().max(1.) as usize;
+    let knot = |i: usize| {
+        let x = from + (to - from) * i as f32 / steps as f32;
+        Knot::new(vec2(x, y(x)), width(x), color(x))
+    };
+    // Where nothing bends one long piece is enough.
+    let alike = |a: &Knot, b: &Knot| {
+        let (c, d) = (a.color, b.color);
+        (a.at.y - b.at.y).abs() < 0.02
+            && (a.width - b.width).abs() < 0.02
+            && (c.r - d.r).abs() + (c.g - d.g).abs() + (c.b - d.b).abs() + (c.a - d.a).abs() < 0.02
+    };
+    let mut knots = Vec::with_capacity(steps + 1);
+    knots.push(knot(0));
+    let (mut now, mut kept) = (knot(1.min(steps)), 0);
+    for i in 1..=steps {
+        let next = knot((i + 1).min(steps));
+        let last = &knots[knots.len() - 1];
+        if i == steps || i - kept >= 60 || !alike(last, &now) || !alike(last, &next) {
+            knots.push(now);
+            kept = i;
+        }
+        now = next;
+    }
+    p.path(&knots);
 }
 
 impl Desk {
@@ -611,7 +671,7 @@ impl Desk {
         let lists: [(&str, &str, &mut usize, [&str; 3], bool); 4] = [
             ("bar-color", tr("Color"), &mut bar.color, [tr("Green"), tr("Artwork"), tr("Pearl")], true),
             ("bar-height", tr("Height"), &mut bar.height, [tr("Low"), tr("Medium"), tr("High")], true),
-            ("bar-width", tr("Bars"), &mut bar.bars, [tr("Fine"), tr("Normal"), tr("Wide")], matches!(chosen, MIRROR | COLUMNS | BEADS | DOTS | BLOCKS | RINGS | GRASS | STARS | STEPS)),
+            ("bar-width", tr("Bars"), &mut bar.bars, [tr("Fine"), tr("Normal"), tr("Wide")], matches!(chosen, MIRROR | COLUMNS | BEADS | DOTS | BLOCKS | RINGS | GRASS | STARS | STEPS | MAGNET | DOMINOES | PENDULUMS | PIANO | RAIN)),
             ("bar-speed", tr("Movement"), &mut bar.speed, [tr("Calm"), tr("Normal"), tr("Lively")], chosen != LINE),
         ];
         for (key, label, value, names, useful) in lists {

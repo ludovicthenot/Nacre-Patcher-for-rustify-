@@ -75,14 +75,6 @@ async fn showcase() {
         film.run(&mut host, &mut app, 1. / 24.);
     }
 
-    // Every design of the progress bar.
-    let (mut host, app, ..) = demo_set(W, 1860, 1.).await;
-    let mut app = Quiet(app);
-    host.step(&mut app, 0.016, &[E::Focus(true), E::PointerMoved(vec2(5., 5.))]);
-    app.0.desk.go(Route::Bars);
-    skip(&mut host, &mut app, 3.);
-    Film::new("bars", (W, 1860)).run(&mut host, &mut app, 4.);
-
     // Stills, sharp enough for a large screen.
     let (mut host, app, ..) = demo_set(W * 3 / 2, 1500, 1.5).await;
     let mut app = Quiet(app);
@@ -95,5 +87,42 @@ async fn showcase() {
         host.step(&mut app, 0.016, &[E::PointerMoved(vec2(700., 600.)), E::Scroll(vec2(0., -520.))]);
         skip(&mut host, &mut app, 1.5);
         film.shot(&host);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "draws every design of the progress bar into RUSTIFY_DEMO_DIR"]
+async fn showcase_bars() {
+    const TALL: u32 = 2480;
+    let (mut host, app, ..) = demo_set(W, TALL, 1.).await;
+    let mut app = Quiet(app);
+    host.step(&mut app, 0.016, &[E::Focus(true), E::PointerMoved(vec2(5., 5.))]);
+    app.0.desk.go(Route::Bars);
+    skip(&mut host, &mut app, 3.);
+    Film::new("bars", (W, TALL)).run(&mut host, &mut app, 4.);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "draws the shell opening on its page, 60 frames a second, into RUSTIFY_DEMO_DIR"]
+async fn showcase_shell() {
+    let (mut host, app, ..) = demo_set(W * 2, H * 2, 2.).await;
+    let mut app = Quiet(app);
+    host.step(&mut app, 0.016, &[E::Focus(true), E::PointerMoved(vec2(1200., 420.))]);
+    skip(&mut host, &mut app, 1.5);
+    app.0.desk.navigate_side(Route::Nacre, 8);
+    let film = Film::new("shell", (W * 2, H * 2));
+    for n in 0..330u32 {
+        // It opens, then the pointer goes along the ribs and back out.
+        let t = n as f32 / 60.;
+        if t > 2.6 {
+            let c = app.0.desk.v.emblem.middle;
+            let k = ((t - 2.6) / 2.2).min(1.);
+            let at = c + vec2(-88. + 176. * k, -28. - 26. * (k * std::f32::consts::PI).sin());
+            host.step(&mut app, 0., &[E::PointerMoved(at)]);
+        }
+        skip(&mut host, &mut app, 2. / 120.);
+        let all = image::RgbaImage::from_raw(W * 2, H * 2, host.pixels()).unwrap();
+        let card = image::imageops::crop_imm(&all, 556, 240, 1200, 380).to_image();
+        card.save(film.dir.join(format!("{n:03}.png"))).unwrap();
     }
 }

@@ -8,6 +8,7 @@ mod cursor;
 mod cutout;
 mod dj;
 mod dock;
+mod emblem;
 mod equalizer;
 mod flight;
 mod gallery;

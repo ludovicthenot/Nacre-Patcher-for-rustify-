@@ -578,6 +578,8 @@ pub struct View {
     pub landed: bool,
     pub landed_at: f64,
     pub beat: look::Beat,
+    /// The shell on the page of Nacre Patcher.
+    pub emblem: emblem::Emblem,
     /// Crossfade the player was last told to use.
     pub crossfade_sent: Option<u8>,
     pub bar_since: f64,

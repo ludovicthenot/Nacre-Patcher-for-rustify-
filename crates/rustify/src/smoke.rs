@@ -1464,6 +1464,46 @@ impl App for Titled {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "films the shell on the page of Nacre Patcher into RUSTIFY_DEMO_DIR"]
+async fn emblem_film() {
+    const W: u32 = 2680;
+    const H: u32 = 1688;
+    const CELL: u32 = 380;
+    let dir = PathBuf::from(std::env::var_os("RUSTIFY_DEMO_DIR").expect("RUSTIFY_DEMO_DIR"));
+    let (mut host, mut app, ..) = demo_set(W, H, 2.).await;
+    host.step(&mut app, 0.016, &[E::Focus(true), E::PointerMoved(vec2(900., 600.))]);
+    let run = |host: &mut Headless, app: &mut Scripted, seconds: f32| {
+        for _ in 0..(seconds * 120.).round() as usize {
+            host.step(app, 1. / 120., &[]);
+        }
+    };
+    run(&mut host, &mut app, 2.);
+    app.desk.navigate_side(Route::Nacre, 8);
+    let mut sheet = image::RgbaImage::new(CELL * 8, CELL * 3);
+    let mut middle = vec2(0., 0.);
+    for n in 0..24u32 {
+        // The opening, then the music, then the pointer on its way across.
+        run(&mut host, &mut app, if n < 16 { 0.10 } else { 0.05 });
+        if n >= 16 {
+            let x = middle.x - 60. + 17. * (n - 16) as f32;
+            host.step(&mut app, 1. / 120., &[E::PointerMoved(vec2(x, middle.y - 30.))]);
+            run(&mut host, &mut app, 0.2);
+        }
+        middle = app.desk.v.emblem.middle;
+        let all = image::RgbaImage::from_raw(W, H, host.pixels()).unwrap();
+        if n == 15 {
+            all.save(dir.join("40-emblem-page.png")).unwrap();
+        }
+        let (left, top) = ((middle.x * 2.) as u32 - CELL / 2, (middle.y * 2.) as u32 - CELL / 2);
+        let part = image::imageops::crop_imm(&all, left, top, CELL, CELL).to_image();
+        image::imageops::replace(&mut sheet, &part, (n % 8 * CELL) as i64, (n / 8 * CELL) as i64);
+    }
+    sheet.save(dir.join("40-emblem.png")).unwrap();
+    let full = cursor::drawing(emblem::DRAWING, 1000).unwrap();
+    full.save(dir.join("40-emblem-full.png")).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "draws the page of Nacre Patcher into RUSTIFY_DEMO_DIR"]
 async fn nacre_page() {
     let dir = PathBuf::from(std::env::var_os("RUSTIFY_DEMO_DIR").expect("RUSTIFY_DEMO_DIR"));
