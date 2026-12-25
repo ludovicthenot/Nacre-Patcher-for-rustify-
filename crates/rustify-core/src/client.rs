@@ -1,6 +1,6 @@
 use crate::auth::AuthSession;
 use crate::error::SpotifyError;
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
+use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, USER_AGENT};
 use reqwest::Method;
 use serde_json::Value;
 use rustify_proto::USER_AGENT as SPOTIFY_UA;
@@ -152,6 +152,10 @@ impl ApiClient {
                 }
                 if !has_ua {
                     req = req.header(USER_AGENT, SPOTIFY_UA);
+                }
+                if body.is_empty() {
+                    // It is left out otherwise, and Spotify answers 411.
+                    req = req.header(CONTENT_LENGTH, 0);
                 }
                 req.body((*body).clone())
             })

@@ -988,6 +988,15 @@ fn encode_segment(s: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Without an account the answer must be "who are you", not "how long".
+    #[tokio::test]
+    #[ignore = "asks Spotify"]
+    async fn an_empty_post_says_its_length() {
+        let url = profile_image_url("nobody", "abc");
+        let answer = ApiClient::new("x").post_bytes_with_headers(&url, Vec::new(), &[]).await;
+        assert!(matches!(answer, Err(SpotifyError::Status { status: 401, .. })), "{answer:?}");
+    }
+
     #[test]
     fn the_upload_token_stays_as_it_came() {
         let url = profile_image_url("zoé b", "AQ:x+y/z==");
