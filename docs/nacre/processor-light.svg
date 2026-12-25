@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 96" width="760" height="96" role="img" aria-label="Music behind another window: 17 percent of one core before, 0.2 percent now" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
+<line x1="236" y1="4" x2="236" y2="92" stroke="#d1d9e0"/>
+<text x="220" y="25.0" text-anchor="end" font-size="15" font-weight="600" fill="#1f2328">Nacre 1.8.0</text>
+<text x="220" y="41.0" text-anchor="end" font-size="12.5" fill="#59636e">before</text>
+<path d="M236 17.0H672.0q4 0 4 4V31.0q0 4 -4 4H236z" fill="#b7bcc4"/>
+<text x="686.0" y="31.5" font-size="16" font-weight="600" fill="#1f2328">17 %</text>
+<text x="220" y="69.0" text-anchor="end" font-size="15" font-weight="600" fill="#1f2328">Since 1.9.0</text>
+<text x="220" y="85.0" text-anchor="end" font-size="12.5" fill="#59636e">now</text>
+<path d="M236 61.0H238.6q2.588235294117647 0 2.588235294117647 2.588235294117647V76.41176470588235q0 2.588235294117647 -2.588235294117647 2.588235294117647H236z" fill="#6a4ce2"/>
+<text x="251.2" y="75.5" font-size="16" font-weight="600" fill="#1f2328">0.2 %</text>
+</svg>

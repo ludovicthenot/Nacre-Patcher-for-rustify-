@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 184" width="760" height="184" role="img" aria-label="Memory with 150 covers: 460 MB before Sillage, 356 MB now, 268 MB once the covers have faded, 179 MB when the window is hidden" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
+<line x1="236" y1="4" x2="236" y2="180" stroke="#3d444d"/>
+<text x="220" y="25.0" text-anchor="end" font-size="15" font-weight="600" fill="#f0f6fc">Before Sillage</text>
+<text x="220" y="41.0" text-anchor="end" font-size="12.5" fill="#9198a1">150 covers loaded</text>
+<path d="M236 17.0H672.0q4 0 4 4V31.0q0 4 -4 4H236z" fill="#565e69"/>
+<text x="686.0" y="31.5" font-size="16" font-weight="600" fill="#f0f6fc">460 MB</text>
+<text x="220" y="69.0" text-anchor="end" font-size="15" font-weight="600" fill="#f0f6fc">With Sillage</text>
+<text x="220" y="85.0" text-anchor="end" font-size="12.5" fill="#9198a1">150 covers loaded</text>
+<path d="M236 61.0H572.5q4 0 4 4V75.0q0 4 -4 4H236z" fill="#9887ef"/>
+<text x="586.5" y="75.5" font-size="16" font-weight="600" fill="#f0f6fc">356 MB</text>
+<text x="220" y="113.0" text-anchor="end" font-size="15" font-weight="600" fill="#f0f6fc">Covers faded</text>
+<text x="220" y="129.0" text-anchor="end" font-size="12.5" fill="#9198a1">90 seconds without use</text>
+<path d="M236 105.0H488.3q4 0 4 4V119.0q0 4 -4 4H236z" fill="#9887ef"/>
+<text x="502.3" y="119.5" font-size="16" font-weight="600" fill="#f0f6fc">268 MB</text>
+<text x="220" y="157.0" text-anchor="end" font-size="15" font-weight="600" fill="#f0f6fc">Window hidden</text>
+<text x="220" y="173.0" text-anchor="end" font-size="12.5" fill="#9198a1">8 seconds later</text>
+<path d="M236 149.0H403.2q4 0 4 4V163.0q0 4 -4 4H236z" fill="#9887ef"/>
+<text x="417.2" y="163.5" font-size="16" font-weight="600" fill="#f0f6fc">179 MB</text>
+</svg>
