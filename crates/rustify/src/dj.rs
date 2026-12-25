@@ -613,7 +613,7 @@ impl Desk {
             }
             let toggle = ui.in_rect("auto", sub(row, 121., 4.5, 51., 27.), |ui| {
                 ui.add(
-                    Toggle::new(&mut self.extra.skip_dj_speech)
+                    switch(&mut self.extra.skip_dj_speech)
                         .tint(MINT)
                         .scale(0.85),
                 )
@@ -916,7 +916,7 @@ fn draw_prompt(ui: &mut Ui, area: Rect, s: &str, origin: Vec2, t: f32, alpha: f3
     }
     let style = TextStyle::new(15.).weight(Weight::Medium);
     let layout = ui.layout_text(s, &style);
-    let width = (layout.size.x.ceil() + 30.).clamp(44., area.width() - 42.);
+    let width = (layout.size.x.ceil() + 30.).clamp(44., (area.width() - 42.).max(44.));
     let rise = 1. - (1. - smoothstep(0., 0.84, t)).powi(2);
     let open = smoothstep(0.24, 0.81, t);
     let bounce = smoothstep(0.56, 0.76, t) * (1. - smoothstep(0.76, 1., t));

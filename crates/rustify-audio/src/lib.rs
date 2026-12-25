@@ -5,7 +5,9 @@ pub mod flac;
 pub mod local;
 pub mod ogg;
 pub mod playback;
+mod pulse;
 mod spectrum;
+pub use pulse::{Beat, Pulse};
 pub use spectrum::Spectrum;
 
 pub use eq::{EqShared, EQ_BANDS, EQ_FREQUENCIES, EQ_MAX_DB};

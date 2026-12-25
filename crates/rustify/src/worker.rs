@@ -15,6 +15,8 @@ pub enum Event {
     History(Option<Vec<RecentItem>>),
     Changed(Result<Option<String>, &'static str>),
     Picked(Option<String>),
+    /// A new picture for the cursor, or none when the file was not readable.
+    Cursor(Option<cursor::Import>),
     Scanned(bool),
     Cache(Option<u64>),
     ArtistYear(String, Option<u32>),
@@ -129,13 +131,32 @@ impl Jobs {
                 Page::User(profile)
             }
             Route::Recents(n) => Page::Recent(load_recents(&pf, *n, 50).await?),
-            Route::Profile | Route::Settings => Page::Profile(actions::load_profile(api).await?),
+            Route::Profile | Route::Settings | Route::Nacre | Route::Bars => Page::Profile(actions::load_profile(api).await?),
             Route::Files => Page::Files(
                 tokio::task::spawn_blocking(local_files::all_tracks)
                     .await
                     .unwrap_or_default(),
             ),
             Route::Lyrics(u) => Page::Lyrics(lyrics::load_lyrics(api, u).await?),
+        })
+    }
+    /// Loads the cover of the song that plays for the dock.
+    pub fn dock_cover(&self, url: String, link: Arc<dock::Link>) -> tokio::task::JoinHandle<()> {
+        let api = self.api.clone();
+        tokio::spawn(async move {
+            for wait in [0, 2, 6] {
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+                let load = api.get_public_bytes(&url, &[("User-Agent", "Spotify/1.3.14.3042")]);
+                let Ok(Ok(data)) = tokio::time::timeout(Duration::from_secs(14), load).await else { continue };
+                let small = link.clone();
+                let cover = tokio::task::spawn_blocking(move || {
+                    let picture = image::load_from_memory(&data).ok()?;
+                    Some(dock::Cover::new(picture, small.side()))
+                });
+                link.show_cover(cover.await.ok().flatten());
+                return;
+            }
+            link.show_cover(None);
         })
     }
     pub fn image(&self, url: String, avatar: bool) {
@@ -208,6 +229,18 @@ impl Jobs {
     pub fn pick_folder(&self) {
         let j = self.clone();
         tokio::task::spawn_blocking(move || j.send(Event::Picked(native::pick_folder())));
+    }
+    pub fn pick_cursor(&self) {
+        let j = self.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Some(path) = native::pick_picture() {
+                j.send(Event::Cursor(cursor::import(std::path::Path::new(&path))))
+            }
+        });
+    }
+    pub fn take_cursor(&self, path: PathBuf) {
+        let j = self.clone();
+        tokio::task::spawn_blocking(move || j.send(Event::Cursor(cursor::import(&path))));
     }
     pub fn cache(&self, clear: bool) {
         let j = self.clone();

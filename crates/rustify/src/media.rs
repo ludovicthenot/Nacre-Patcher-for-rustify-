@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicI8, Ordering};
 #[cfg(windows)]
 use windows::{
     core::{factory, Result, HSTRING},
-    Foundation::{TimeSpan, TypedEventHandler},
+    Foundation::{TimeSpan, TypedEventHandler, Uri},
     Media::{
         MediaPlaybackStatus as Status, MediaPlaybackType,
         PlaybackPositionChangeRequestedEventArgs as Seek, SystemMediaTransportControls as Controls,
@@ -20,6 +20,7 @@ use windows::{
         SystemMediaTransportControlsButtonPressedEventArgs as Press,
         SystemMediaTransportControlsTimelineProperties as Timeline,
     },
+    Storage::Streams::RandomAccessStreamReference,
     Win32::{Foundation::HWND, System::WinRT::ISystemMediaTransportControlsInterop},
 };
 
@@ -870,6 +871,8 @@ pub struct Media {
     keys: i64,
     seek: Option<i64>,
     last: Option<(String, Status)>,
+    /// Address of the cover Windows was given.
+    cover: Option<String>,
     at: u64,
     pub direction: Arc<AtomicI8>,
 }
@@ -941,6 +944,7 @@ impl Media {
             keys,
             seek,
             last: None,
+            cover: None,
             at: 0,
             direction,
         })
@@ -958,7 +962,10 @@ impl Media {
         } else {
             Status::Paused
         };
-        let changed = self.last.as_ref().is_none_or(|(u, _)| u != &song.uri);
+        // The cover of a song can arrive after its name.
+        let cover = song.art.pick(300).filter(|u| u.starts_with("https://"));
+        let changed =
+            self.last.as_ref().is_none_or(|(u, _)| u != &song.uri) || self.cover != cover;
         if changed {
             let d = self.controls.DisplayUpdater()?;
             d.ClearAll()?;
@@ -969,6 +976,15 @@ impl Media {
             if let Some(album) = &song.album {
                 m.SetAlbumTitle(&HSTRING::from(&album.name))?
             }
+            // Windows loads the picture itself. Without one the name still shows.
+            if let Some(url) = &cover {
+                let picture = Uri::CreateUri(&HSTRING::from(url))
+                    .and_then(|u| RandomAccessStreamReference::CreateFromUri(&u));
+                if let Ok(picture) = picture {
+                    let _ = d.SetThumbnail(&picture);
+                }
+            }
+            self.cover = cover;
             d.Update()?;
             self.controls.SetIsEnabled(true)?;
         }
@@ -1001,6 +1017,41 @@ fn command(button: Button, running: bool) -> Option<PlayerCommand> {
         Button::Stop => PlayerCommand::Stop,
         _ => return None,
     })
+}
+/// Keeps a media session with a cover open for 25 seconds, to be read from
+/// outside. RUSTIFY_COVER is the address of the picture.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "opens a media session in Windows"]
+async fn a_session_with_a_cover() {
+    use windows::{core::w, Win32::UI::WindowsAndMessaging::*};
+    let dir = std::env::temp_dir().join("rustify-media-test");
+    for key in ["LOCALAPPDATA", "APPDATA"] {
+        std::env::set_var(key, &dir);
+    }
+    std::env::set_var("SPOTIFY_ACCESS_TOKEN", "demo");
+    let url = std::env::var("RUSTIFY_COVER").expect("RUSTIFY_COVER");
+    let desk = Desk::new(AuthSession::from_default().await.expect("offline session"));
+    let window = unsafe {
+        CreateWindowExW(Default::default(), w!("STATIC"), w!("test"), WS_OVERLAPPEDWINDOW, 0, 0, 200, 100, None, None, None, None).unwrap()
+    };
+    let mut media = Media::attach(window, &desk.player).unwrap();
+    let mut song = Track { uri: "spotify:track:test".into(), title: "Cover test".into(), ..Default::default() };
+    let mut state = PlayerState { playing: true, duration_ms: 60_000, now_playing: Some(song.clone()), ..Default::default() };
+    media.sync(&state).unwrap();
+    // The cover comes later than the name.
+    song.art.sources.push(ImageSource { url, width: Some(300), height: Some(300) });
+    state.now_playing = Some(song);
+    media.sync(&state).unwrap();
+    println!("SESSION OPEN");
+    let end = std::time::Instant::now() + Duration::from_secs(25);
+    while std::time::Instant::now() < end {
+        let mut m = MSG::default();
+        while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() } {
+            unsafe { DispatchMessageW(&m) };
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 #[cfg(windows)]
 #[test]

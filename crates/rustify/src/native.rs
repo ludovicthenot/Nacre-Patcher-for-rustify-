@@ -31,11 +31,25 @@ pub fn tune_allocator() {}
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
 pub fn pick_folder() -> Option<String> {
-    use std::process::Command;
-    for (bin, args) in [
+    ask([
         ("zenity", vec!["--file-selection", "--directory"]),
         ("kdialog", vec!["--getexistingdirectory", "."]),
-    ] {
+    ])
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+pub fn pick_picture() -> Option<String> {
+    const KINDS: &str = "*.png *.jpg *.jpeg *.webp *.svg";
+    ask([
+        ("zenity", vec!["--file-selection", "--file-filter", KINDS]),
+        ("kdialog", vec!["--getopenfilename", ".", KINDS]),
+    ])
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn ask(dialogs: [(&str, Vec<&str>); 2]) -> Option<String> {
+    use std::process::Command;
+    for (bin, args) in dialogs {
         let Ok(out) = Command::new(bin).args(args).output() else {
             continue;
         };
@@ -52,11 +66,18 @@ pub fn pick_folder() -> Option<String> {
 
 #[cfg(target_os = "macos")]
 pub fn pick_folder() -> Option<String> {
+    ask("folder", crate::i18n::tr("Choose a music folder"))
+}
+
+#[cfg(target_os = "macos")]
+pub fn pick_picture() -> Option<String> {
+    ask("file", crate::i18n::tr("Choose image"))
+}
+
+#[cfg(target_os = "macos")]
+fn ask(what: &str, prompt: &str) -> Option<String> {
     use std::process::Command;
-    let script = format!(
-        r#"POSIX path of (choose folder with prompt "{}")"#,
-        crate::i18n::tr("Choose a music folder")
-    );
+    let script = format!(r#"POSIX path of (choose {what} with prompt "{prompt}")"#);
     let out = Command::new("osascript")
         .args(["-e", script.as_str()])
         .output()
@@ -95,15 +116,35 @@ impl Drop for Media {
 
 #[cfg(windows)]
 pub fn pick_folder() -> Option<String> {
+    ask(true)
+}
+
+#[cfg(windows)]
+pub fn pick_picture() -> Option<String> {
+    ask(false)
+}
+
+#[cfg(windows)]
+fn ask(folder: bool) -> Option<String> {
     // A fresh STA avoids inheriting a media worker's MTA.
-    std::thread::spawn(|| unsafe {
+    std::thread::spawn(move || unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok()?;
         let _apt = Apartment;
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        dialog
-            .SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)
-            .ok()?;
+        let options = FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST;
+        if folder {
+            dialog.SetOptions(options | FOS_PICKFOLDERS).ok()?;
+        } else {
+            use windows::{core::w, Win32::UI::Shell::Common::COMDLG_FILTERSPEC};
+            dialog.SetOptions(options | FOS_FILEMUSTEXIST).ok()?;
+            dialog
+                .SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: w!("PNG, JPG, WebP, SVG"),
+                    pszSpec: w!("*.png;*.jpg;*.jpeg;*.webp;*.svg"),
+                }])
+                .ok()?;
+        }
         dialog.Show(None).ok()?;
         let path = dialog
             .GetResult()

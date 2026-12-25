@@ -9,8 +9,24 @@ use std::time::{Duration, Instant};
 
 const FADE_SECS: f32 = 0.12;
 
+/// Equal-power curve: two overlapping fades keep a steady loudness, where a
+/// linear pair would dip by 6 dB halfway.
+fn fade_gain(fade: f32) -> f32 {
+    if fade >= 1.0 {
+        1.0
+    } else {
+        (fade.max(0.0) * std::f32::consts::FRAC_PI_2).sin()
+    }
+}
+
 pub struct Player {
     inner: PlayerInner,
+}
+
+/// How far a volume from 0 to 1 opens the sound. The ear hears equal ratios as
+/// equal steps, so a straight line would have all of them at its start.
+fn opened(volume: f32) -> f32 {
+    volume.clamp(0., 1.).powi(3)
 }
 
 enum PlayerInner {
@@ -50,6 +66,8 @@ struct StreamShared {
     finished: AtomicBool,
     volume: AtomicU32,
     gain: AtomicU32,
+    /// Seconds a full fade takes. Long only while two tracks overlap.
+    fade_secs: AtomicU32,
     eq: Arc<EqShared>,
 }
 
@@ -59,6 +77,7 @@ struct StreamInner {
     shared: Arc<StreamShared>,
     out_rate: u32,
     duration_ms: u64,
+    level: f32,
 }
 
 impl Drop for StreamInner {
@@ -220,7 +239,7 @@ impl Player {
         let position = Arc::new(AtomicU64::new(0));
         let playing = Arc::new(AtomicBool::new(true));
         let finished = Arc::new(AtomicBool::new(false));
-        let volume = Arc::new(AtomicU32::new(initial_volume.clamp(0., 1.5).to_bits()));
+        let volume = Arc::new(AtomicU32::new(opened(initial_volume).to_bits()));
         let gain = Arc::new(AtomicU32::new(0.0f32.to_bits()));
         let pos = position.clone();
         let plying = playing.clone();
@@ -248,6 +267,7 @@ impl Player {
                     }
                     let target = if playing_now { 1.0 } else { 0.0 };
                     let volume = f32::from_bits(vol.load(Ordering::Relaxed));
+                    fx.volume = volume;
                     let mut frame = pos.load(Ordering::Relaxed);
                     for i in 0..frames {
                         if !playing_now && fade <= 0.0001 {
@@ -334,21 +354,27 @@ impl Player {
         id: Option<&str>,
         eq: Arc<EqShared>,
     ) -> Result<Self, String> {
-        Self::play_decoder(StreamDecoder::audio(data)?, duration_ms, id, eq, 1.)
+        Self::play_decoder(StreamDecoder::audio(data)?, duration_ms, id, eq, 1., false, None)
     }
 
+    /// Plays a decoder. `fade_in` replaces the short click-free start with a
+    /// long one, for a track that overlaps the end of the previous one. `even`
+    /// brings it to the loudness that all songs have.
     pub fn play_decoder(
         reader: StreamDecoder,
         duration_ms: u64,
         id: Option<&str>,
         eq: Arc<EqShared>,
         initial_volume: f32,
+        even: bool,
+        fade_in: Option<Duration>,
     ) -> Result<Self, String> {
         let duration_ms = if duration_ms == 0 {
             reader.duration_ms
         } else {
             duration_ms
         };
+        let level = reader.level;
         let device = output(id)?;
         let supported = device
             .default_output_config()
@@ -367,13 +393,15 @@ impl Player {
             position_out: AtomicU64::new(0),
             playing: AtomicBool::new(true),
             finished: AtomicBool::new(false),
-            volume: AtomicU32::new(initial_volume.clamp(0., 1.5).to_bits()),
+            volume: AtomicU32::new((opened(initial_volume) * if even { level } else { 1. }).to_bits()),
             gain: AtomicU32::new(0.0f32.to_bits()),
+            fade_secs: AtomicU32::new(
+                fade_in.map_or(FADE_SECS, |d| d.as_secs_f32().max(FADE_SECS)).to_bits(),
+            ),
             eq,
         });
         let sh = shared.clone();
         let out_ch = out_channels.max(1) as usize;
-        let fade_step = 1.0 / (FADE_SECS * out_rate.max(1) as f32).max(1.0);
         let eq_rt = shared.eq.clone();
         let mut fx = EqRuntime::new(eq_rt, out_rate as f32, out_ch);
         let stream = device
@@ -382,6 +410,8 @@ impl Player {
                 move |output: &mut [f32], _| {
                     fx.begin_buffer();
                     let frames = output.len() / out_ch;
+                    let fade_secs = f32::from_bits(sh.fade_secs.load(Ordering::Relaxed));
+                    let fade_step = 1.0 / (fade_secs * out_rate.max(1) as f32).max(1.0);
                     let playing_now = sh.playing.load(Ordering::Relaxed);
                     let mut fade = f32::from_bits(sh.gain.load(Ordering::Relaxed));
                     if !playing_now && fade <= 0.0001 {
@@ -393,6 +423,7 @@ impl Player {
                     }
                     let target = if playing_now { 1.0 } else { 0.0 };
                     let volume = f32::from_bits(sh.volume.load(Ordering::Relaxed));
+                    fx.volume = volume;
                     let wanted = if playing_now {
                         frames
                     } else {
@@ -426,7 +457,7 @@ impl Player {
                         } else {
                             (fade - fade_step).max(target)
                         };
-                        fx.frame(frame, volume * fade);
+                        fx.frame(frame, volume * fade_gain(fade));
                     }
                     if !playing_now && count < wanted * out_ch {
                         fade = 0.;
@@ -447,18 +478,24 @@ impl Player {
                 shared,
                 out_rate,
                 duration_ms,
+                level,
             }),
         })
     }
 
-    pub fn set_volume(&self, value: f32) {
-        let bits = value.clamp(0.0, 1.5).to_bits();
+    /// `even` brings a song to the loudness that all others have.
+    pub fn set_volume(&self, value: f32, even: bool) {
+        let v = opened(value);
         match &self.inner {
-            PlayerInner::Full(f) => f.volume.store(bits, Ordering::Relaxed),
-            PlayerInner::Stream(s) => s.shared.volume.store(bits, Ordering::Relaxed),
+            PlayerInner::Full(f) => f.volume.store(v.to_bits(), Ordering::Relaxed),
+            PlayerInner::Stream(s) => {
+                let v = if even { v * s.level } else { v };
+                s.shared.volume.store(v.to_bits(), Ordering::Relaxed)
+            }
         }
     }
 
+    /// The factor that the sound is multiplied with.
     pub fn volume(&self) -> f32 {
         let bits = match &self.inner {
             PlayerInner::Full(f) => f.volume.load(Ordering::Relaxed),
@@ -508,7 +545,33 @@ impl Player {
         }
     }
 
+    fn set_fade(&self, secs: f32) {
+        if let PlayerInner::Stream(s) = &self.inner {
+            s.shared.fade_secs.store(secs.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    /// Lets this output die away over `time` on its own while another one
+    /// takes over. Keep it alive until [`Self::is_silent`].
+    pub fn release(&self, time: Duration) {
+        self.set_fade(time.as_secs_f32().max(FADE_SECS));
+        match &self.inner {
+            PlayerInner::Full(f) => f.playing.store(false, Ordering::Relaxed),
+            PlayerInner::Stream(s) => s.shared.playing.store(false, Ordering::Relaxed),
+        }
+    }
+
+    /// True once a released or paused output has faded to nothing.
+    pub fn is_silent(&self) -> bool {
+        let (playing, gain): (&AtomicBool, &AtomicU32) = match &self.inner {
+            PlayerInner::Full(f) => (&f.playing, &f.gain),
+            PlayerInner::Stream(s) => (&s.shared.playing, &s.shared.gain),
+        };
+        !playing.load(Ordering::Relaxed) && f32::from_bits(gain.load(Ordering::Relaxed)) <= 0.001
+    }
+
     pub fn toggle_pause(&self) -> bool {
+        self.set_fade(FADE_SECS);
         match &self.inner {
             PlayerInner::Full(f) => {
                 let now = !f.playing.load(Ordering::Relaxed);
@@ -524,6 +587,7 @@ impl Player {
     }
 
     pub fn pause(&self) {
+        self.set_fade(FADE_SECS);
         match &self.inner {
             PlayerInner::Full(f) => f.playing.store(false, Ordering::Relaxed),
             PlayerInner::Stream(s) => s.shared.playing.store(false, Ordering::Relaxed),
@@ -531,6 +595,7 @@ impl Player {
     }
 
     pub fn resume(&self) {
+        self.set_fade(FADE_SECS);
         match &self.inner {
             PlayerInner::Full(f) => f.playing.store(true, Ordering::Relaxed),
             PlayerInner::Stream(s) => s.shared.playing.store(true, Ordering::Relaxed),
@@ -540,6 +605,7 @@ impl Player {
     /// Fades the current output to silence without cutting the waveform, then
     /// waits up to `wait` for the audio callback to reach zero gain.
     pub fn fade_out(&self, wait: Duration) {
+        self.set_fade(FADE_SECS);
         match &self.inner {
             PlayerInner::Full(f) => f.playing.store(false, Ordering::Relaxed),
             PlayerInner::Stream(s) => s.shared.playing.store(false, Ordering::Relaxed),
@@ -589,6 +655,22 @@ impl Player {
                 s.shared.wake.notify_one();
                 Ok(())
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_fades_keep_their_power() {
+        assert_eq!(fade_gain(0.0), 0.0);
+        assert_eq!(fade_gain(1.0), 1.0);
+        for i in 0..=20 {
+            let t = i as f32 / 20.0;
+            let power = fade_gain(t).powi(2) + fade_gain(1.0 - t).powi(2);
+            assert!((power - 1.0).abs() < 1e-4, "{t}: {power}");
         }
     }
 }

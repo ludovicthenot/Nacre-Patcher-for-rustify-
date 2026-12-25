@@ -318,7 +318,8 @@ pub struct Context {
     light: Spring,
     tilt: Vec2,
     scroll_energy: f32,
-    toasts: Vec<crate::widgets::toast::ToastState>,
+    pub(crate) toasts: Vec<crate::widgets::toast::ToastState>,
+    hold_toasts: bool,
     open_popups: HashMap<Id, bool>,
     access: Access,
     drawn: Vec<usize>,
@@ -401,6 +402,7 @@ impl Context {
             tilt: Vec2::ZERO,
             scroll_energy: 0.0,
             toasts: Vec::new(),
+            hold_toasts: false,
             open_popups: HashMap::new(),
             access: Access::default(),
             drawn: Vec::new(),
@@ -578,6 +580,17 @@ impl Context {
     /// something animates. An idle window draws nothing.
     pub fn request_repaint(&mut self) {
         self.repaint = true;
+    }
+    /// Cuts the letters of `text` ahead of time, so the first frame that shows
+    /// them is not slower than others. `scale` is for text that grows.
+    pub fn warm_text(&mut self, text: &str, size: f32, weight: crate::text::Weight, scale: f32) {
+        let l = self.text.layout(text, &crate::text::TextStyle::new(size).weight(weight));
+        let px = size * self.pixels_per_point * scale;
+        for g in &l.glyphs {
+            for part in 0..4 {
+                self.text.glyph(g, px, crate::geometry::vec2(part as f32 * 0.25, 0.));
+            }
+        }
     }
     /// Returns `true` if another frame was asked for.
     pub fn wants_repaint(&self) -> bool {
@@ -1320,6 +1333,13 @@ impl Context {
     /// Shows a short message at the top of the window for a few seconds.
     pub fn toast(&mut self, icon: Option<crate::icon::Icon>, text: impl Into<String>) {
         self.toasts.push(crate::widgets::toast::ToastState::new(icon, text.into()));
+    }
+    /// Keeps messages that are not on screen yet waiting for this frame.
+    pub fn hold_toasts(&mut self) {
+        self.hold_toasts = true;
+    }
+    pub(crate) fn toasts_held(&mut self) -> bool {
+        std::mem::take(&mut self.hold_toasts)
     }
     pub(crate) fn take_toasts(&mut self) -> Vec<crate::widgets::toast::ToastState> {
         std::mem::take(&mut self.toasts)

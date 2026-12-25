@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 pub use imp::close_running;
 pub use imp::Guard;
+#[cfg(windows)]
+pub use imp::process_path;
 
 pub enum Start {
     First(Guard),
@@ -54,7 +56,7 @@ mod imp {
                 PROCESS_TERMINATE,
             },
             UI::WindowsAndMessaging::{
-                BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextW,
+                AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextW,
                 GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW,
                 SetForegroundWindow, ShowWindow, SwitchToThisWindow, SW_RESTORE, SW_SHOW, WM_CLOSE,
             },
@@ -76,6 +78,10 @@ mod imp {
     }
 
     pub fn try_acquire() -> Option<Guard> {
+        // A development build beside the installed app.
+        if cfg!(debug_assertions) && std::env::var_os("RUSTIFY_APART").is_some() {
+            return Some(Guard(None));
+        }
         let name = HSTRING::from(MUTEX);
         unsafe {
             match CreateMutexW(None, false, &name) {
@@ -141,9 +147,20 @@ mod imp {
 
     fn bring_to_front(hwnd: HWND) -> bool {
         unsafe {
+            if !IsWindowVisible(hwnd).as_bool() {
+                // The open copy has to show its window itself. Shown from here
+                // it would go on taking it for hidden, and its close button
+                // would do nothing.
+                let _ = AllowSetForegroundWindow(window_pid(hwnd));
+                crate::tray::request_show(hwnd.0 as isize);
+                let until = Instant::now() + Duration::from_millis(800);
+                while Instant::now() < until && !IsWindowVisible(hwnd).as_bool() {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
             if IsIconic(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
-            } else {
+            } else if !IsWindowVisible(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_SHOW);
             }
             let foreground = GetForegroundWindow();
@@ -168,7 +185,7 @@ mod imp {
         }
     }
 
-    fn process_path(pid: u32) -> Option<PathBuf> {
+    pub fn process_path(pid: u32) -> Option<PathBuf> {
         let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
         let mut buffer = [0u16; 32768];
         let mut len = buffer.len() as u32;

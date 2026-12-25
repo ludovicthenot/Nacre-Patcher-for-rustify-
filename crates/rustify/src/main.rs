@@ -4,23 +4,36 @@ mod chrome;
 mod connect;
 mod credits;
 mod css;
+mod cursor;
+mod cutout;
 mod dj;
+mod dock;
 mod equalizer;
+mod flight;
+mod gallery;
 mod i18n;
 mod instance;
+mod intro;
 mod media;
 mod model;
 mod stage;
+mod tour;
+mod touch;
 mod verse;
 use rust_glass::winit::window::{Fullscreen, Window};
 #[cfg(any(not(windows), test))]
 mod canvas_codec;
 mod changes;
 mod library;
+mod look;
 mod menus;
+mod meter;
+mod nacre;
 mod native;
 mod pages;
 mod playback;
+mod scene;
+mod search;
 mod session;
 #[cfg(windows)]
 mod setup;
@@ -73,7 +86,10 @@ struct Rustify {
     desk: Option<Desk>,
     glow: Option<ImageId>,
     login_since: Option<f64>,
+    intro: Option<intro::Intro>,
     css: css::CssWatcher,
+    /// The dock asked for the window.
+    show: bool,
 }
 fn signed_out() -> PathBuf {
     user_data::data_dir().join("signed-out")
@@ -86,7 +102,7 @@ impl Rustify {
         }
     }
     fn pump_tray(&mut self) {
-        let mut show = false;
+        let mut show = std::mem::take(&mut self.show);
         let mut hide = false;
         let mut quit = false;
         while let Some(command) = tray::next() {
@@ -148,6 +164,7 @@ impl Rustify {
     fn shutdown(&mut self) {
         if let Some(d) = self.desk.as_mut() {
             d.save();
+            d.dock = None;
             d.connect.close();
             d.player.stop();
             if let Some(r) = &d.presence {
@@ -325,15 +342,21 @@ impl Rustify {
 }
 impl App for Rustify {
     fn decorations(&self) -> bool {
-        // Windows uses the custom traffic-light title strip; other desktops
+        // Windows uses the custom title strip; other desktops
         // get their native window decorations for moving/closing the window.
         !cfg!(windows)
     }
     fn minimized_interval(&self) -> Option<Duration> {
-        Some(Duration::from_millis(400))
+        // After a click in the dock the answer should show there soon.
+        let quick = self.desk.as_ref().is_some_and(|d| d.dock.as_ref().is_some_and(|d| d.busy()));
+        Some(Duration::from_millis(if quick { 60 } else { 400 }))
     }
-    fn minimized_update(&mut self) {
+    fn minimized_update(&mut self, ctx: &mut Context) {
         self.sync_tray_visibility();
+        if let Some(d) = &mut self.desk {
+            d.hidden_events(ctx);
+            self.show |= d.pump_dock(ctx);
+        }
         self.pump_tray();
         if let Some(d) = &mut self.desk {
             let a = d.player.snapshot();
@@ -346,6 +369,7 @@ impl App for Rustify {
             d.sleep_poll(None);
             d.sync_discord();
             d.sync_tray();
+            d.sync_dock(ctx);
         }
     }
     fn frame_limit(&self) -> Option<Duration> {
@@ -367,10 +391,13 @@ impl App for Rustify {
 
     fn setup(&mut self, ctx: &mut Context) {
         ctx.theme.dark = true;
+        // Light grey by default, which flashes wherever nothing is drawn yet.
+        ctx.clear_color = look::BASE_BOTTOM;
         ctx.theme.accent = ACCENT;
         ctx.theme.focus_ring = false;
         ctx.theme.body_size = 15.;
         ctx.theme.glass_tint = 0.22;
+        ctx.theme.lens.liquidity = 0.72;
         ctx.theme.thick.blur = 32.;
         ctx.theme.regular.blur = 24.;
         ctx.quality = Quality::Reduced;
@@ -384,6 +411,9 @@ impl App for Rustify {
     fn update(&mut self, ctx: &mut Context, _info: &FrameInfo) {
         ctx.request_repaint_after(Duration::from_millis(400));
         self.sync_tray_visibility();
+        if let Some(d) = &mut self.desk {
+            self.show |= d.pump_dock(ctx);
+        }
         self.pump_tray();
         while let Ok(event) = self.rx.try_recv() {
             match event {
@@ -424,8 +454,22 @@ impl App for Rustify {
                 }
             }
         } else {
-            background(ctx, self.glow.unwrap(), 0x8056fa);
-            self.login_screen(ctx)
+            background(ctx, self.glow.unwrap(), look::GLOW);
+            if !matches!(self.auth, Auth::Checking) {
+                self.intro = None;
+            }
+            if self.intro.is_none() {
+                self.login_screen(ctx)
+            }
+        }
+        if self.desk.as_mut().is_some_and(|d| std::mem::take(&mut d.v.replay_intro)) {
+            self.intro = Some(intro::Intro::replay());
+        }
+        if let Some(intro) = &mut self.intro {
+            if !intro.draw(ctx, self.desk.is_some()) {
+                self.intro = None;
+                ctx.request_repaint();
+            }
         }
         if let Some(w) = &self.window {
             chrome::controls(ctx, w)
@@ -436,6 +480,8 @@ impl App for Rustify {
             if p.is_dir() {
                 d.add_folder(p.to_string_lossy().into_owned());
                 d.go(Route::Files)
+            } else if d.route == Route::Nacre && cursor::is_picture(p) {
+                d.jobs.take_cursor(p.to_path_buf());
             }
         }
     }
@@ -488,8 +534,10 @@ fn run_app() -> Result<(), String> {
         task: None,
         desk: None,
         glow: None,
+        intro: session::opening_wanted().then(Default::default),
         login_since: None,
         css: css::CssWatcher::new(css::default_css_path()),
+        show: false,
     };
     let result = run(
         Options {
@@ -550,6 +598,7 @@ struct Desk {
     dj_access: Option<bool>,
     connect: connect::Receiver,
     media: Option<media::Media>,
+    dock: Option<dock::Dock>,
     jobs: Jobs,
     rx: mpsc::Receiver<Event>,
     player: Player,

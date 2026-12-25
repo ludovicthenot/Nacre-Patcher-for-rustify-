@@ -59,8 +59,83 @@ fn fill_at(line: &lyrics::LyricLine, now: u64, length: u64) -> impl Fn(usize) ->
     }
 }
 
+/// The words of a line as byte ranges. Scripts without spaces go letter by
+/// letter.
+fn words(text: &str) -> Vec<std::ops::Range<usize>> {
+    let dense = |c: char| matches!(c as u32, 0x3040..=0x30ff | 0x3400..=0x9fff);
+    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut open = false;
+    for (i, c) in text.char_indices() {
+        let end = i + c.len_utf8();
+        if c.is_whitespace() {
+            open = false;
+        } else if open && !dense(c) {
+            out.last_mut().unwrap().end = end;
+        } else {
+            out.push(i..end);
+            open = !dense(c);
+        }
+    }
+    out
+}
+/// Gives every word of a line its own time. Spotify times most songs by the
+/// line only, so there the words share it by their length, no slower than
+/// somebody sings.
+fn timed_words(line: &lyrics::LyricLine, length: u64) -> lyrics::LyricLine {
+    if !line.syllables.is_empty() {
+        return line.clone();
+    }
+    let ranges = words(&line.words);
+    let weight = |r: &std::ops::Range<usize>| line.words[r.clone()].chars().count() as f32 + 1.8;
+    let total: f32 = ranges.iter().map(weight).sum();
+    let span = (length as f32 * 0.92).min(500. + total * 175.);
+    let mut at = 0.;
+    let syllables = ranges
+        .iter()
+        .map(|r| {
+            let start_ms = line.start_ms + (span * at / total) as u64;
+            at += weight(r);
+            lyrics::Syllable {
+                start: r.start,
+                start_ms,
+                end_ms: Some(line.start_ms + (span * at / total) as u64),
+            }
+        })
+        .collect();
+    lyrics::LyricLine {
+        syllables,
+        ..line.clone()
+    }
+}
+/// How large each word is right now. It swells as it is sung and settles again
+/// while the next one takes over.
+fn swells(line: &lyrics::LyricLine, now: u64, end: u64) -> Vec<(std::ops::Range<usize>, f32)> {
+    let cues = &line.syllables;
+    words(&line.words)
+        .into_iter()
+        .map(|r| {
+            let own = |c: &&lyrics::Syllable| r.contains(&c.start);
+            let Some(first) = cues.iter().find(own) else {
+                return (r, 0.);
+            };
+            let last = cues.iter().filter(own).last().unwrap_or(first);
+            let next = cues.iter().find(|c| c.start >= r.end).map_or(end, |c| c.start_ms);
+            let until = last.end_ms.unwrap_or(next).min(next);
+            if now < first.start_ms {
+                return (r, 0.);
+            }
+            let up = look::ease_out((now - first.start_ms) as f32 / 260.);
+            let down = 1. - look::ease_out(now.saturating_sub(until) as f32 / 620.);
+            // A word grows by its share of the space around it, never into
+            // its neighbours, so a long one grows less.
+            let room = (4. / line.words[r.clone()].chars().count().max(1) as f32).min(1.);
+            (r, 0.10 * room * up * down)
+        })
+        .collect()
+}
+
 impl Desk {
-    pub fn verse(&mut self, ui: &mut Ui, a: Rect, song: &Track, pos: u64, big: bool, old: bool) {
+    pub fn verse(&mut self, ui: &mut Ui, a: Rect, song: &Track, pos: u64, big: bool, middle: bool, old: bool) {
         let key = Route::Lyrics(song.uri.clone());
         if !old && song.uri.starts_with("spotify:track:") {
             self.ensure(&key)
@@ -96,8 +171,10 @@ impl Desk {
         let now = pos.saturating_add_signed(self.extra.offset as i64);
         let active = active_line(l, now);
         let width = a.width().min(1380.);
-        let size = if big {
+        let size = if middle {
             (width * 0.045).clamp(29., 64.)
+        } else if big {
+            (width * 0.058).clamp(27., 60.)
         } else {
             20.
         } * [0.85, 1., 1.16][self.extra.lyric_size.min(2)];
@@ -105,7 +182,7 @@ impl Desk {
         let style = TextStyle::new(size)
             .weight(Weight::Bold)
             .wrap(wrap)
-            .align(if big {
+            .align(if middle {
                 TextAlign::Center
             } else if l.is_rtl {
                 TextAlign::Right
@@ -199,7 +276,7 @@ impl Desk {
                         };
                         let layout = ui.layout_text(text, &style);
                         let origin = vec2(
-                            if big {
+                            if middle {
                                 b.center().x
                             } else if l.is_rtl {
                                 b.right() - 8.
@@ -208,7 +285,7 @@ impl Desk {
                             },
                             r.center().y,
                         );
-                        let x = if big {
+                        let x = if middle {
                             origin.x - layout.size.x * 0.5
                         } else if l.is_rtl {
                             origin.x - layout.size.x
@@ -235,21 +312,46 @@ impl Desk {
                         };
                         if sweep {
                             let length = interval(l, i, song.duration_ms);
-                            ui.painter().text_scaled_fill(
+                            let dots = line.words.trim().is_empty();
+                            let mut line = line.clone();
+                            if dots {
+                                line.words = text.to_owned();
+                            }
+                            let line = timed_words(&line, length);
+                            let sizes = if self.extra.no_swell {
+                                Vec::new()
+                            } else {
+                                swells(&line, now, line.start_ms + length)
+                            };
+                            let fill = fill_at(&line, now, length);
+                            ui.painter().text_kinetic(
                                 at,
                                 &layout,
                                 [shade, Color::WHITE],
                                 scale,
                                 origin,
-                                fill_at(line, now, length),
+                                |byte| {
+                                    let (fill, lift) = fill(byte);
+                                    let word = sizes.partition_point(|(r, _)| r.end <= byte);
+                                    let grow = sizes
+                                        .get(word)
+                                        .filter(|(r, _)| r.contains(&byte))
+                                        .map_or(0., |(_, k)| *k);
+                                    rust_glass::paint::Ink {
+                                        fill,
+                                        lift: lift * 0.6,
+                                        grow,
+                                        word,
+                                    }
+                                },
                             );
                             if !old
                                 && self.audio.is_playing()
                                 && now.saturating_sub(line.start_ms) < length
                             {
-                                ui.ctx.request_repaint_after(Duration::from_millis(
-                                    if self.extra.eco { 33 } else { 16 },
-                                ))
+                                // Follows the display. The frame rate limit and
+                                // the energy saver still apply.
+                                ui.ctx.request_repaint()
                             }
                         } else {
                             let color = shade.lerp(WHITE, lit.max(h * 0.50));
@@ -286,6 +388,27 @@ fn interval_uses_server_end_and_bounds() {
     assert_eq!(interval(&l, 0, 5000), 500);
     assert_eq!(interval(&l, 1, 5000), 1400);
     assert_eq!(interval(&l, 2, 5000), 2700);
+}
+
+#[test]
+fn words_take_turns_and_only_one_is_large() {
+    let line = lyrics::LyricLine {
+        start_ms: 1000,
+        words: "slow tide again".into(),
+        ..Default::default()
+    };
+    let timed = timed_words(&line, 3000);
+    assert_eq!(timed.syllables.len(), 3);
+    assert!(timed.syllables.windows(2).all(|w| w[0].end_ms == Some(w[1].start_ms)));
+    let last = timed.syllables[2].end_ms.unwrap();
+    assert!(last <= 1000 + 3000);
+    let at = timed.syllables[1].start_ms + 250;
+    let s = swells(&timed, at, 4000);
+    assert!(s[1].1 > s[0].1 && s[2].1 == 0. && s[1].1 > 0.09);
+    assert!(swells(&timed, last + 700, 4000).iter().all(|w| w.1 < 0.001));
+    // A long pause after a short line must not stretch it.
+    assert!(timed_words(&line, 60_000).syllables[2].end_ms.unwrap() < 6000);
+    assert_eq!(words("こんにちは you"), [0..3, 3..6, 6..9, 9..12, 12..15, 16..19]);
 }
 
 #[test]

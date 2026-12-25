@@ -26,5 +26,13 @@ fn main() {
     res.set("CompanyName", "Rustify");
     res.set("LegalCopyright", "Copyright (c) 2026 Rustify");
     res.set("Comments", "Rustify - independent Spotify client");
+    // The launcher of Nacre Patcher tells patched and original files apart.
+    let nacre = std::fs::read_to_string("src/nacre.rs").expect("src/nacre.rs");
+    println!("cargo:rerun-if-changed=src/nacre.rs");
+    let version = nacre
+        .split_once("VERSION: &str = \"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .expect("nacre::VERSION");
+    res.set("NacrePatcher", version.0);
     res.compile().expect("compile Windows resources");
 }

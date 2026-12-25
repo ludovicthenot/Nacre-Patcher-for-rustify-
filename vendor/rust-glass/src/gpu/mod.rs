@@ -36,6 +36,18 @@ const HALF_BLUR: f32 = 6.0;
 const HALF_MIN: f32 = 64.0;
 /// Shape kind of the inside of glass drawn at half resolution.
 const HALF_SHAPE: u32 = 6;
+/// Shape kinds of a flooding picture and of the kept picture behind everything.
+const FLOOD_SHAPE: u32 = 9;
+const WALL_SHAPE: u32 = 11;
+/// The picture behind everything is very soft, so it is kept this many times
+/// smaller and only drawn when it changes.
+const WALL_SCALE: u32 = 4;
+/// Key of the empty image shown in place of one that was removed.
+const NO_IMAGE: u32 = u32::MAX;
+/// Separate parts of the window that are drawn again in one frame.
+const MAX_REGIONS: usize = 16;
+/// Pixels two parts may waste when they are drawn as one.
+const REGION_WASTE: f32 = 40_000.0;
 
 /// Device and queue, shared by all windows.
 pub struct Gpu {
@@ -286,6 +298,81 @@ fn add_capture(list: &mut Vec<Capture>, c: Capture) {
     list.push(c);
 }
 
+/// Adds `r` to the parts of the window to draw again. Parts never overlap, or
+/// what is translucent would be drawn twice, and close ones become one.
+fn add_region(list: &mut Vec<Px>, r: Px) {
+    let mut r = r;
+    let near = |a: &Px, b: &Px| a.intersects(b) || a.union(b).area() - a.area() - b.area() <= REGION_WASTE;
+    while let Some(i) = list.iter().position(|o| near(o, &r)) {
+        r = r.union(&list.swap_remove(i));
+    }
+    list.push(r);
+    if list.len() > MAX_REGIONS {
+        let mut best = (0, 1, f32::MAX);
+        for i in 0..list.len() {
+            for j in i + 1..list.len() {
+                let waste = list[i].union(&list[j]).area() - list[i].area() - list[j].area();
+                if waste < best.2 {
+                    best = (i, j, waste);
+                }
+            }
+        }
+        let b = list.swap_remove(best.1);
+        let a = list.swap_remove(best.0);
+        add_region(list, a.union(&b));
+    }
+}
+
+/// A large outline as its four sides, each a copy with its own clip, so the
+/// empty inside costs nothing. Returns how many copies `out` holds.
+fn outline_sides(s: &ShapeInst, out: &mut [ShapeInst; 4]) -> usize {
+    out[0] = *s;
+    if s.kind != 0 || s.stroke <= 0.0 || s.soft > 0.0 {
+        return 1;
+    }
+    let half = (s.rect[2] - s.rect[0]).min(s.rect[3] - s.rect[1]) * 0.5;
+    let inset = s.stroke + 3.0 + 0.3 * s.radius[0].max(s.radius[1]).min(half.max(0.0));
+    // Whole pixels, so every pixel belongs to one side only.
+    let (x0, y0) = ((s.rect[0] + inset).ceil(), (s.rect[1] + inset).ceil());
+    let (x1, y1) = ((s.rect[2] - inset).floor(), (s.rect[3] - inset).floor());
+    if x1 - x0 < HALF_MIN || y1 - y0 < HALF_MIN {
+        return 1;
+    }
+    let far = 1e6;
+    for (o, side) in out.iter_mut().zip([
+        [-far, -far, far, y0],
+        [-far, y1, far, far],
+        [-far, y0, x0, y1],
+        [x1, y0, far, y1],
+    ]) {
+        *o = *s;
+        let c = Px::new(s.clip).intersect(&Px::new(side));
+        o.clip = [c.x0, c.y0, c.x1, c.y1];
+    }
+    4
+}
+
+/// How many of the first shapes make up the picture behind everything: soft
+/// floods and plain gradients that each cover the whole window.
+fn wall_shapes(plan: &Plan, size: (f32, f32)) -> usize {
+    let covers = |r: &[f32; 4]| r[0] <= 0.5 && r[1] <= 0.5 && r[2] >= size.0 - 0.5 && r[3] >= size.1 - 0.5;
+    let mut n = 0;
+    let mut flood = false;
+    let Some(pass) = plan.passes.first() else { return 0 };
+    for item in &pass.items {
+        let &Item::Shapes { start, end, .. } = item else { break };
+        for s in &plan.shapes[start as usize..end as usize] {
+            let plain = s.kind == 0 && s.radius == [0.0; 2] && s.stroke == 0.0 && s.soft == 0.0;
+            if s.mask != 0 || !covers(&s.rect) || !covers(&s.clip) || !(plain || s.kind == FLOOD_SHAPE) {
+                return if flood { n } else { 0 };
+            }
+            flood |= s.kind == FLOOD_SHAPE;
+            n += 1;
+        }
+    }
+    if flood { n } else { 0 }
+}
+
 /// The first level of the blur chain a glass element reads: 1 for glass
 /// blurred by enough that the shader never reads the sharp backdrop, and 0
 /// for clear glass. `probe` is the rectangle its backdrop is measured in, if
@@ -417,11 +504,14 @@ struct Damage {
     dirty: Vec<bool>,
     looks: Vec<u64>,
     moved: Vec<Px>,
+    /// The parts of the window to draw again.
+    regions: Vec<Px>,
 }
 
 /// The result of [`Damage::find`].
 struct Found {
-    /// The area to draw again, aligned to whole capture blocks.
+    /// The area around all [`Damage::regions`], which are aligned to whole
+    /// capture blocks.
     area: Px,
 }
 
@@ -538,15 +628,25 @@ impl Damage {
         if !self.valid {
             self.valid = true;
             self.dirty = dirty;
+            self.regions.clear();
+            self.regions.push(screen);
             return Some(Found { area: screen });
         }
-        let mut area = Px::NONE;
+        let mut regions = std::mem::take(&mut self.regions);
+        regions.clear();
         for y in 0..h {
-            for x in 0..w {
-                if self.tiles[y * w + x] != self.prev[y * w + x] {
-                    let (fx, fy) = (x as f32 * DAMAGE_TILE, y as f32 * DAMAGE_TILE);
-                    area = area.union(&Px { x0: fx, y0: fy, x1: fx + DAMAGE_TILE, y1: fy + DAMAGE_TILE });
+            let mut x = 0;
+            while x < w {
+                let from = x;
+                while x < w && self.tiles[y * w + x] != self.prev[y * w + x] {
+                    x += 1;
                 }
+                if x > from {
+                    let (x0, x1) = (from as f32 * DAMAGE_TILE, x as f32 * DAMAGE_TILE);
+                    let y0 = y as f32 * DAMAGE_TILE;
+                    add_region(&mut regions, Px { x0, y0, x1, y1: y0 + DAMAGE_TILE });
+                }
+                x += 1;
             }
         }
         // Glass that reads again needs everything it reads drawn this frame.
@@ -554,16 +654,18 @@ impl Damage {
         for pass in &plan.passes {
             for u in &pass.glass {
                 if dirty[i] {
-                    area = area.union(&u.reads).union(&u.drawn);
+                    let r = u.reads.union(&u.drawn).align(PAD as f32).intersect(&screen);
+                    if !r.empty() {
+                        add_region(&mut regions, r);
+                    }
                 }
                 i += 1;
             }
         }
         self.dirty = dirty;
-        if area.empty() {
-            return None;
-        }
-        Some(Found { area: area.align(PAD as f32).intersect(&screen) })
+        let area = regions.iter().fold(Px::NONE, |a, r| a.union(r));
+        self.regions = regions;
+        (!area.empty()).then_some(Found { area })
     }
 }
 
@@ -724,6 +826,11 @@ struct Targets {
     half_view: wgpu::TextureView,
     /// `half_view` bound as an image of the shape pipeline.
     half_group: wgpu::BindGroup,
+    /// The picture behind everything, see [`WALL_SCALE`].
+    wall_view: wgpu::TextureView,
+    wall_group: wgpu::BindGroup,
+    /// Hash of what `wall_view` shows.
+    wall: Option<u64>,
     /// The backdrop of each pass with glass, by pass.
     levels: Vec<Option<Level>>,
 }
@@ -776,6 +883,9 @@ pub struct Renderer {
     shape_pipe: wgpu::RenderPipeline,
     glass_pipe: wgpu::RenderPipeline,
     half_pipe: wgpu::RenderPipeline,
+    /// Draws the picture behind everything small, and scales it up.
+    wall_pipe: wgpu::RenderPipeline,
+    wall_up_pipe: wgpu::RenderPipeline,
     blur_pipe: wgpu::RenderPipeline,
     present_pipe: wgpu::RenderPipeline,
     stats_pipe: wgpu::ComputePipeline,
@@ -822,6 +932,7 @@ pub struct Renderer {
     /// Lists of the last frame, kept so a frame allocates nothing.
     plan: Plan,
     scratch: Scratch,
+    extents: Vec<Px>,
     stats_out: Vec<(u64, f32, f32)>,
     pub frame_stats: FrameStats,
 }
@@ -962,9 +1073,22 @@ impl Renderer {
             })
         };
         use wgpu::PrimitiveTopology::{TriangleList, TriangleStrip};
+        let shape_pl = pipe_layout(&[Some(&shape_layout), Some(&atlas_layout), Some(&image_layout)]);
+        let wall_pipe = pipe(
+            "wall",
+            &shape_pl,
+            &shape_mod,
+            ("vs", "fs"),
+            TriangleStrip,
+            HALF_FORMAT,
+            Some(premultiplied),
+            &[],
+        );
+        let wall_up_pipe =
+            pipe("wall up", &shape_pl, &shape_mod, ("vs", "fs_wall"), TriangleStrip, SCENE_FORMAT, None, &[]);
         let shape_pipe = pipe(
             "shape",
-            &pipe_layout(&[Some(&shape_layout), Some(&atlas_layout), Some(&image_layout)]),
+            &shape_pl,
             &shape_mod,
             ("vs", "fs"),
             TriangleStrip,
@@ -1082,6 +1206,8 @@ impl Renderer {
             shape_pipe,
             glass_pipe,
             half_pipe,
+            wall_pipe,
+            wall_up_pipe,
             blur_pipe,
             present_pipe,
             stats_pipe,
@@ -1120,11 +1246,17 @@ impl Renderer {
             half_shapes: Vec::new(),
             plan: Plan::default(),
             scratch: Scratch::default(),
+            extents: Vec::new(),
             stats_out: Vec::new(),
             quality: Quality::Auto,
             auto: AutoQuality::default(),
             frame_stats: FrameStats::default(),
         };
+        // An image that is gone must not show as a white block.
+        let none = r.add_image(1, 1, &[0; 4]);
+        let group = r.images.remove(&none.0).expect("just added");
+        r.images.insert(NO_IMAGE, group);
+        r.next_image = 0;
         r.add_image(1, 1, &[255; 4]);
         r
     }
@@ -1365,6 +1497,29 @@ impl Renderer {
                 resource: wgpu::BindingResource::TextureView(&half_view),
             }],
         });
+        let wall = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("wall"),
+            size: wgpu::Extent3d {
+                width: tex.0 / WALL_SCALE,
+                height: tex.1 / WALL_SCALE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HALF_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let wall_view = wall.create_view(&Default::default());
+        let wall_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("wall"),
+            layout: &self.image_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&wall_view),
+            }],
+        });
         // New textures hold nothing yet.
         self.damage.valid = false;
         self.targets = Some(Targets {
@@ -1375,6 +1530,9 @@ impl Renderer {
             present_group,
             half_view,
             half_group,
+            wall_view,
+            wall_group,
+            wall: None,
             levels: Vec::new(),
         });
     }
@@ -1498,22 +1656,26 @@ impl Renderer {
         for cmd in &data.cmds {
             match *cmd {
                 Cmd::Shapes { start, end, image } => {
-                    for s in &data.shapes[start as usize..end as usize] {
-                        let r = shape_extent(s).intersect(&Px::new(s.clip)).intersect(&screen);
-                        if r.empty() {
-                            continue;
-                        }
-                        let (drawn, shade) = grid.query(&r);
-                        let level = drawn.saturating_sub(1).max(shade);
-                        grid.mark(&r, level + 1);
-                        grow(level as usize, passes, spare, pass_shapes);
-                        let list = &mut pass_shapes[level as usize];
-                        let at = list.len() as u32;
-                        list.push(*s);
-                        let pass = &mut passes[level as usize];
-                        match pass.items.last_mut() {
-                            Some(Item::Shapes { end, image: im, .. }) if *im == image => *end = at + 1,
-                            _ => pass.items.push(Item::Shapes { start: at, end: at + 1, image }),
+                    let mut sides = [ShapeInst::zeroed(); 4];
+                    for whole in &data.shapes[start as usize..end as usize] {
+                        let count = outline_sides(whole, &mut sides);
+                        for s in &sides[..count] {
+                            let r = shape_extent(s).intersect(&Px::new(s.clip)).intersect(&screen);
+                            if r.empty() {
+                                continue;
+                            }
+                            let (drawn, shade) = grid.query(&r);
+                            let level = drawn.saturating_sub(1).max(shade);
+                            grid.mark(&r, level + 1);
+                            grow(level as usize, passes, spare, pass_shapes);
+                            let list = &mut pass_shapes[level as usize];
+                            let at = list.len() as u32;
+                            list.push(*s);
+                            let pass = &mut passes[level as usize];
+                            match pass.items.last_mut() {
+                                Some(Item::Shapes { end, image: im, .. }) if *im == image => *end = at + 1,
+                                _ => pass.items.push(Item::Shapes { start: at, end: at + 1, image }),
+                            }
                         }
                     }
                 }
@@ -1656,13 +1818,48 @@ impl Renderer {
             None => Px { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 },
         };
         let dirty = std::mem::take(&mut self.damage.dirty);
+        let regions = std::mem::take(&mut self.damage.regions);
         let mut sc = std::mem::take(&mut self.scratch);
         let nothing = area.empty();
-        let whole =
-            !nothing && area.x0 <= 0.0 && area.y0 <= 0.0 && area.x1 >= screen.x1 && area.y1 >= screen.y1;
+        // Parts in opposite corners span the window without covering it, and a
+        // whole frame is cleared first.
+        let whole = matches!(regions[..], [r] if r.area() >= screen.area());
+        // Where each shape draws, to skip the ones outside a changed part.
+        let mut extents = std::mem::take(&mut self.extents);
+        extents.clear();
+        if !whole && !nothing {
+            extents.extend(plan.shapes.iter().map(|s| shape_extent(s).intersect(&Px::new(s.clip))));
+        }
+        // The picture behind everything is drawn small and only when it
+        // changes. One opaque shape scales it up.
+        let behind = if nothing { 0 } else { wall_shapes(&plan, (w as f32, h as f32)) };
+        let mut wall_hash = hash_bytes(behind as u64, bytemuck::cast_slice(&data.clear));
+        let wall = (behind > 0).then(|| {
+            for item in &plan.passes[0].items {
+                if let Item::Shapes { start, end, image } = *item
+                    && (start as usize) < behind
+                {
+                    wall_hash = hash_bytes(wall_hash ^ image.0 as u64, bytemuck::bytes_of(&[start, end.min(behind as u32)]));
+                }
+            }
+            for s in &mut plan.shapes[..behind] {
+                wall_hash = hash_bytes(wall_hash, bytemuck::bytes_of(s));
+                s.pad = 1.0;
+            }
+            let (x1, y1) = (screen.x1, screen.y1);
+            plan.shapes.push(ShapeInst {
+                rect: [0.0, 0.0, x1, y1],
+                uv: [0.0, 0.0, 1.0, 1.0],
+                clip: [0.0, 0.0, x1, y1],
+                kind: WALL_SHAPE,
+                ..ShapeInst::zeroed()
+            });
+            plan.shapes.len() as u32 - 1
+        });
+        let new_wall = wall.is_some() && self.targets.as_ref().is_some_and(|t| t.wall != Some(wall_hash));
         // A part of the window is cleared by a rectangle in the clear color,
         // drawn first in the first pass.
-        let clear = (!whole && !nothing).then(|| {
+        let clear = (!whole && !nothing && wall.is_none()).then(|| {
             let c = data.clear;
             let r = area.grow(4.0);
             plan.shapes.push(ShapeInst {
@@ -1823,17 +2020,56 @@ impl Renderer {
             gpu_ms: self.frame_stats.gpu_ms,
             gpu_ms_last: self.frame_stats.gpu_ms_last,
             captured_px: 0,
-            redrawn_px: if nothing { 0 } else { area.area() as u64 },
+            redrawn_px: if nothing { 0 } else { regions.iter().map(|r| r.area() as u64).sum() },
             quality: Quality::from_step(self.quality_step()),
         };
-        // Everything is drawn inside the changed area only.
-        let scissor = {
-            let x0 = (area.x0.max(0.0) as u32).min(t.tex.0);
-            let y0 = (area.y0.max(0.0) as u32).min(t.tex.1);
-            let x1 = (area.x1.max(0.0).ceil() as u32).min(t.tex.0);
-            let y1 = (area.y1.max(0.0).ceil() as u32).min(t.tex.1);
+        // Everything is drawn inside the changed parts only.
+        let scissor = |r: &Px| {
+            let x0 = (r.x0.max(0.0) as u32).min(t.tex.0);
+            let y0 = (r.y0.max(0.0) as u32).min(t.tex.1);
+            let x1 = (r.x1.max(0.0).ceil() as u32).min(t.tex.0);
+            let y1 = (r.y1.max(0.0).ceil() as u32).min(t.tex.1);
             (x0, y0, x1.saturating_sub(x0).max(1), y1.saturating_sub(y0).max(1))
         };
+        let begin = |write: bool| {
+            time_this.filter(|_| write).map(|tm| wgpu::RenderPassTimestampWrites {
+                query_set: &tm.set,
+                beginning_of_pass_write_index: Some(0),
+                end_of_pass_write_index: None,
+            })
+        };
+        let backdrop = wgpu::Color {
+            r: data.clear[0] as f64,
+            g: data.clear[1] as f64,
+            b: data.clear[2] as f64,
+            a: 1.0,
+        };
+        if new_wall {
+            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("wall"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.wall_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(backdrop), store: wgpu::StoreOp::Store },
+                })],
+                timestamp_writes: begin(true),
+                ..Default::default()
+            });
+            rp.set_pipeline(&self.wall_pipe);
+            rp.set_bind_group(0, &self.shape_group, &[]);
+            rp.set_bind_group(1, &self.atlas_group, &[]);
+            for item in &passes[0].items {
+                let Item::Shapes { start, end, image } = *item else { break };
+                if start as usize >= behind {
+                    break;
+                }
+                if let Some((_, g)) = self.images.get(&image.0).or_else(|| self.images.get(&NO_IMAGE)) {
+                    rp.set_bind_group(2, g, &[]);
+                    rp.draw(0..4, start..end.min(behind as u32));
+                }
+            }
+        }
 
         for (pi, p) in passes.iter().enumerate() {
             let level = t.levels.get(pi).and_then(Option::as_ref);
@@ -1917,11 +2153,7 @@ impl Renderer {
             let halves = level.is_some() && p.glass.iter().any(|u| half_shapes[u.index as usize] != u32::MAX);
             if halves {
                 let (hw, hh) = (t.tex.0 / 2, t.tex.1 / 2);
-                let x0 = ((area.x0 - 6.0).max(0.0) as u32 / 2).min(hw);
-                let y0 = ((area.y0 - 6.0).max(0.0) as u32 / 2).min(hh);
-                let x1 = ((area.x1 + 6.0).max(0.0) as u32).div_ceil(2).min(hw);
-                let y1 = ((area.y1 + 6.0).max(0.0) as u32).div_ceil(2).min(hh);
-                if x1 > x0 && y1 > y0 {
+                {
                     let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                         label: Some("half"),
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1932,22 +2164,30 @@ impl Renderer {
                         })],
                         ..Default::default()
                     });
-                    rp.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
                     rp.set_pipeline(&self.half_pipe);
                     rp.set_bind_group(0, &self.glass_group, &[]);
                     if let Some(lv) = level {
                         rp.set_bind_group(1, &lv.glass_group, &[]);
                     }
-                    for u in &p.glass {
-                        if half_shapes[u.index as usize] != u32::MAX {
-                            rp.draw(0..4, u.index..u.index + 1);
+                    for r in &regions {
+                        let x0 = ((r.x0 - 6.0).max(0.0) as u32 / 2).min(hw);
+                        let y0 = ((r.y0 - 6.0).max(0.0) as u32 / 2).min(hh);
+                        let x1 = ((r.x1 + 6.0).max(0.0) as u32).div_ceil(2).min(hw);
+                        let y1 = ((r.y1 + 6.0).max(0.0) as u32).div_ceil(2).min(hh);
+                        if x1 <= x0 || y1 <= y0 {
+                            continue;
+                        }
+                        rp.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+                        for u in &p.glass {
+                            if half_shapes[u.index as usize] != u32::MAX && u.drawn.intersects(&r.grow(6.0)) {
+                                rp.draw(0..4, u.index..u.index + 1);
+                            }
                         }
                     }
                 }
             }
             let load = if pi == 0 && whole {
-                let c = data.clear;
-                wgpu::LoadOp::Clear(wgpu::Color { r: c[0] as f64, g: c[1] as f64, b: c[2] as f64, a: 1.0 })
+                wgpu::LoadOp::Clear(backdrop)
             } else {
                 wgpu::LoadOp::Load
             };
@@ -1959,68 +2199,90 @@ impl Renderer {
                     resolve_target: None,
                     ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
                 })],
-                timestamp_writes: match (time_this, pi) {
-                    (Some(tm), 0) => Some(wgpu::RenderPassTimestampWrites {
-                        query_set: &tm.set,
-                        beginning_of_pass_write_index: Some(0),
-                        end_of_pass_write_index: None,
-                    }),
-                    _ => None,
-                },
+                timestamp_writes: begin(pi == 0 && !new_wall),
                 ..Default::default()
             });
-            rp.set_scissor_rect(scissor.0, scissor.1, scissor.2, scissor.3);
             let mut mode = 0;
-            if let (0, Some(c)) = (pi, clear)
-                && let Some((_, g)) = self.images.get(&0)
-            {
-                mode = 1;
-                rp.set_pipeline(&self.shape_pipe);
-                rp.set_bind_group(0, &self.shape_group, &[]);
-                rp.set_bind_group(1, &self.atlas_group, &[]);
-                rp.set_bind_group(2, g, &[]);
-                rp.draw(0..4, c..c + 1);
-            }
-            for item in &p.items {
-                match *item {
-                    Item::Shapes { start, end, image } => {
-                        if mode != 1 {
-                            mode = 1;
-                            rp.set_pipeline(&self.shape_pipe);
-                            rp.set_bind_group(0, &self.shape_group, &[]);
-                            rp.set_bind_group(1, &self.atlas_group, &[]);
-                        }
-                        let img = self.images.get(&image.0).or_else(|| self.images.get(&0));
-                        if let Some((_, g)) = img {
-                            rp.set_bind_group(2, g, &[]);
-                            rp.draw(0..4, start..end);
-                        }
-                    }
-                    Item::Glass(index) => {
-                        let g = &data.glasses[index as usize];
-                        let vis = Px::new(g.bounds).intersect(&Px::new(g.clip)).intersect(&area);
-                        let Some(lv) = level else { continue };
-                        if vis.empty() {
-                            continue;
-                        }
-                        let half = half_shapes[index as usize];
-                        if half != u32::MAX {
-                            if mode != 1 {
-                                rp.set_pipeline(&self.shape_pipe);
-                                rp.set_bind_group(0, &self.shape_group, &[]);
-                                rp.set_bind_group(1, &self.atlas_group, &[]);
+            let shapes = |rp: &mut wgpu::RenderPass<'_>, mode: &mut u32| {
+                if *mode != 1 {
+                    *mode = 1;
+                    rp.set_pipeline(&self.shape_pipe);
+                    rp.set_bind_group(0, &self.shape_group, &[]);
+                    rp.set_bind_group(1, &self.atlas_group, &[]);
+                }
+            };
+            for region in &regions {
+                let (x, y, wide, high) = scissor(region);
+                rp.set_scissor_rect(x, y, wide, high);
+                if let (0, Some(shape)) = (pi, wall) {
+                    mode = 3;
+                    rp.set_pipeline(&self.wall_up_pipe);
+                    rp.set_bind_group(0, &self.shape_group, &[]);
+                    rp.set_bind_group(1, &self.atlas_group, &[]);
+                    rp.set_bind_group(2, &t.wall_group, &[]);
+                    rp.draw(0..4, shape..shape + 1);
+                } else if let (0, Some(c)) = (pi, clear)
+                    && let Some((_, g)) = self.images.get(&0)
+                {
+                    shapes(&mut rp, &mut mode);
+                    rp.set_bind_group(2, g, &[]);
+                    rp.draw(0..4, c..c + 1);
+                }
+                for item in &p.items {
+                    match *item {
+                        Item::Shapes { start, end, image } => {
+                            let start = if pi == 0 { start.max(behind as u32) } else { start };
+                            let Some((_, g)) = self.images.get(&image.0).or_else(|| self.images.get(&NO_IMAGE)) else {
+                                continue;
+                            };
+                            if start >= end {
+                                continue;
                             }
-                            rp.set_bind_group(2, &t.half_group, &[]);
-                            rp.draw(0..4, half..half + 1);
-                            mode = 1;
+                            if whole {
+                                shapes(&mut rp, &mut mode);
+                                rp.set_bind_group(2, g, &[]);
+                                rp.draw(0..4, start..end);
+                                continue;
+                            }
+                            // Runs of shapes that touch this part. A few that
+                            // do not are cheaper to draw than to skip.
+                            let mut run: Option<(u32, u32)> = None;
+                            for i in start..=end {
+                                let hit = i < end && extents[i as usize].intersects(region);
+                                if hit {
+                                    run = Some(run.map_or((i, i + 1), |r| (r.0, i + 1)));
+                                }
+                                if let Some((a, b)) = run
+                                    && (i == end || i >= b + 16)
+                                {
+                                    shapes(&mut rp, &mut mode);
+                                    rp.set_bind_group(2, g, &[]);
+                                    rp.draw(0..4, a..b);
+                                    run = None;
+                                }
+                            }
                         }
-                        if mode != 2 {
-                            mode = 2;
-                            rp.set_pipeline(&self.glass_pipe);
-                            rp.set_bind_group(0, &self.glass_group, &[]);
-                            rp.set_bind_group(1, &lv.glass_group, &[]);
+                        Item::Glass(index) => {
+                            let g = &data.glasses[index as usize];
+                            let vis = Px::new(g.bounds).intersect(&Px::new(g.clip)).intersect(region);
+                            let Some(lv) = level else { continue };
+                            if vis.empty() {
+                                continue;
+                            }
+                            let half = half_shapes[index as usize];
+                            if half != u32::MAX {
+                                shapes(&mut rp, &mut mode);
+                                rp.set_bind_group(2, &t.half_group, &[]);
+                                rp.draw(0..4, half..half + 1);
+                            }
+                            if mode != 2 {
+                                mode = 2;
+                                rp.set_pipeline(&self.glass_pipe);
+                                rp.set_bind_group(0, &self.glass_group, &[]);
+                                rp.set_bind_group(1, &lv.glass_group, &[]);
+                            }
+                            rp.draw(0..10, index..index + 1);
                         }
-                        rp.draw(0..10, index..index + 1);
                     }
                 }
             }
@@ -2078,7 +2340,7 @@ impl Renderer {
             arm(&r.buffer, &r.state);
         }
         if timed && let Some(tm) = &mut self.timing {
-            tm.large = area.area() >= screen.area() * 0.25;
+            tm.large = regions.iter().map(Px::area).sum::<f32>() >= screen.area() * 0.25;
             arm(&tm.read, &tm.state);
         }
         self.frame_stats = fs;
@@ -2087,6 +2349,11 @@ impl Renderer {
         self.plan = plan;
         self.scratch = sc;
         self.damage.dirty = dirty;
+        self.damage.regions = regions;
+        self.extents = extents;
+        if new_wall && let Some(t) = &mut self.targets {
+            t.wall = Some(wall_hash);
+        }
     }
 }
 
@@ -2347,6 +2614,50 @@ mod tests {
         add_capture(&mut caps, Capture { rect: Px::new([90.0, 0.0, 200.0, 100.0]), first: 0 });
         assert_eq!(caps.len(), 1);
         assert_eq!(caps[0].first, 0);
+    }
+
+    #[test]
+    fn parts_that_change_never_overlap() {
+        let mut list = Vec::new();
+        for i in 0..40 {
+            let (x, y) = ((i * 37 % 60) as f32 * 32.0, (i * 23 % 40) as f32 * 32.0);
+            add_region(&mut list, Px { x0: x, y0: y, x1: x + 96.0, y1: y + 64.0 });
+            assert!(list.len() <= MAX_REGIONS);
+            for (n, a) in list.iter().enumerate() {
+                assert!(list[n + 1..].iter().all(|b| !a.intersects(b)), "{list:?}");
+            }
+        }
+        // Two far corners stay apart.
+        let corner = |x: f32, y: f32| Px { x0: x, y0: y, x1: x + 32.0, y1: y + 32.0 };
+        let mut list = vec![corner(0.0, 0.0)];
+        add_region(&mut list, corner(2000.0, 1500.0));
+        assert_eq!(list.len(), 2);
+    }
+
+    #[test]
+    fn the_sides_of_an_outline_cover_it_once() {
+        let mut d = DrawData::default();
+        shape_at(&mut d, 100.0, 300.0);
+        let mut s = d.shapes[0];
+        s.rect = [100.3, 50.7, 400.2, 300.1];
+        s.radius = [40.0; 2];
+        s.stroke = 2.0;
+        s.clip = [0.0, 0.0, 1000.0, 1000.0];
+        let mut sides = [s; 4];
+        assert_eq!(outline_sides(&s, &mut sides), 4);
+        let inside = |c: &[f32; 4], x: f32, y: f32| x >= c[0] && x <= c[2] && y >= c[1] && y <= c[3];
+        for y in 45..305 {
+            for x in 95..405 {
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                let n = sides.iter().filter(|o| inside(&o.clip, px, py)).count();
+                assert!(n <= 1);
+                // The rounded corner comes in by less than a third of its radius.
+                let deep = (px - 100.3).min(400.2 - px).min(py - 50.7).min(300.1 - py);
+                assert!(n == 1 || deep > 2.0 + 0.293 * 40.0, "{px} {py}");
+            }
+        }
+        s.stroke = 0.0;
+        assert_eq!(outline_sides(&s, &mut sides), 1);
     }
 
     #[test]

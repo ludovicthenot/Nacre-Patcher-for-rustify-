@@ -60,6 +60,26 @@ pub fn vorbis_start(data: &[u8]) -> Result<usize, String> {
     Err("no Vorbis header found in Ogg file".into())
 }
 
+/// Bytes of a Spotify Ogg file up to the end of its loudness values.
+pub(crate) const LOUDNESS_END: usize = 160;
+/// How much music without a loudness value is turned down, in dB. It is what
+/// most songs have.
+const USUAL: f32 = -9.;
+
+/// What brings a song to the loudness that all others have, as a factor. A
+/// Spotify Ogg file starts with a page of its own, which has the change in dB
+/// and the highest peak of the song.
+pub(crate) fn level(head: &[u8]) -> f32 {
+    let value = |at: usize| Some(f32::from_le_bytes(head.get(at..at + 4)?.try_into().ok()?));
+    let own = head.starts_with(b"OggS") && head.get(28..35).is_some_and(|m| m != b"\x01vorbis");
+    let known = value(144).zip(value(148)).filter(|&(db, peak)| own && (-40.0..=20.).contains(&db) && peak > 0.01 && peak < 8.);
+    match known {
+        // A quiet song is raised only as far as its peaks have room.
+        Some((db, peak)) => 10f32.powf(db / 20.).min((1. / peak).max(1.)),
+        None => 10f32.powf(USUAL / 20.),
+    }
+}
+
 /// Returns the byte range of the Vorbis logical stream inside a Spotify Ogg
 /// container: skips the leading metadata page and trims trailing padding or
 /// partial bytes after the last complete Ogg page. The `ogg` crate treats any
@@ -183,6 +203,21 @@ mod tests {
         out.extend_from_slice(&lacing);
         out.extend_from_slice(payload);
         out
+    }
+
+    #[test]
+    fn songs_say_how_loud_they_are() {
+        let head = |db: f32, peak: f32| {
+            let mut data = page(6, &[0; 139]);
+            data[144..148].copy_from_slice(&db.to_le_bytes());
+            data[148..152].copy_from_slice(&peak.to_le_bytes());
+            data
+        };
+        let usual = level(b"fLaC");
+        assert!((usual - 0.355).abs() < 0.001);
+        assert!((level(&head(-12., 1.2)) - 0.251).abs() < 0.001);
+        assert!((level(&head(6., 0.8)) - 1.25).abs() < 0.001 && level(&head(6., 1.3)) == 1.);
+        assert_eq!([level(&head(f32::NAN, 1.)), level(&head(90., 1.)), level(&head(0., 0.)), level(&page(2, b"\x01vorbis"))], [usual; 4]);
     }
 
     #[test]

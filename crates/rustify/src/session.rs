@@ -1,4 +1,10 @@
 use super::*;
+/// The opening runs before there is a session, so it looks for itself.
+pub fn opening_wanted() -> bool {
+    let saved = std::fs::read(extras_path()).ok();
+    let saved = saved.and_then(|x| serde_json::from_slice::<Extras>(&x).ok());
+    !saved.is_some_and(|extra| extra.no_intro)
+}
 fn extras_path() -> PathBuf {
     user_data::data_dir().join("interface.json")
 }
@@ -168,6 +174,7 @@ impl Desk {
             .and_then(|x| serde_json::from_slice(&x).ok())
             .unwrap_or_else(|| Extras {
                 lyric_size: 1,
+                crossfade: normal_crossfade(),
                 ..Default::default()
             });
         let language_first = extra.language.is_none();
@@ -199,7 +206,8 @@ impl Desk {
         );
         let player = Player::spawn_with(s.clone(), cache);
         let audio = player.snapshot();
-        player.set_volume(prefs.volume);
+        player.set_volume(rustify_core::user_data::volume_from_stored(prefs.volume));
+        player.set_even(!extra.uneven);
         player.send(PlayerCommand::SkipDjSpeech(extra.skip_dj_speech));
         player.equalizer().configure(extra.eq_config());
         player.send(PlayerCommand::SetOutput(extra.output.clone()));
@@ -233,6 +241,7 @@ impl Desk {
                 !extra.no_connect && !cfg!(test),
             ),
             media: None,
+            dock: None,
             jobs,
             rx,
             player,
@@ -255,6 +264,7 @@ impl Desk {
             v: View::default(),
         };
         d.v.connect = d.connect.snapshot();
+        d.v.welcome = nacre::welcome();
         if language_first || discord_migrated || new_id || search_history_migrated {
             d.save();
         }
@@ -291,7 +301,10 @@ impl Desk {
         d.v.transition_at = -1.;
         d.v.entered = -1.;
         d.jobs.history();
-        d.updater.check(false);
+        // A development build must never be replaced by a published release.
+        if !cfg!(debug_assertions) {
+            d.updater.check(false);
+        }
         d
     }
     pub fn history_items(&self) -> Vec<RecentItem> {
@@ -401,7 +414,7 @@ impl Desk {
         let a = self.player.snapshot();
         let p = &mut self.prefs;
         if self.v.snapshot_ready {
-            p.volume = a.volume;
+            p.volume = rustify_core::user_data::volume_to_stored(a.volume);
             if a.context_uri != rustify_core::dj::URI {
                 p.shuffle = a.shuffle;
                 p.auto_advance = a.auto_advance;
@@ -451,6 +464,9 @@ impl Desk {
         }
     }
     pub fn reload(&mut self, r: Route) {
+        if matches!(r, Route::Nacre | Route::Bars) {
+            return;
+        }
         if r == Route::Settings {
             self.jobs.cache(false);
             if self.extra.output.is_some() && self.v.outputs.is_none() {
@@ -465,7 +481,7 @@ impl Desk {
         self.jobs.load(r, self.serial)
     }
     pub fn ensure(&mut self, r: &Route) {
-        if *r != Route::Settings
+        if !r.built_in()
             && !self.pages.contains_key(r)
             && !self.loading.contains_key(r)
             && !self.errors.contains_key(r)
@@ -1293,7 +1309,7 @@ impl Desk {
                         tracks: ts,
                         index: idx,
                         position_ms,
-                        volume: self.prefs.volume,
+                        volume: rustify_core::user_data::volume_from_stored(self.prefs.volume),
                     });
                     return;
                 }
@@ -1338,6 +1354,16 @@ impl Desk {
         self.audio = display;
         self.dj_tick(ctx);
         self.sleep_poll(Some(ctx));
+        // Stopping at the end of a song needs that end to be its own.
+        let crossfade = if matches!(self.v.sleep, Some(SleepTimer::EndOfTrack { .. })) {
+            0
+        } else {
+            self.extra.crossfade.min(12)
+        };
+        if self.v.crossfade_sent != Some(crossfade) {
+            self.v.crossfade_sent = Some(crossfade);
+            self.player.set_crossfade(crossfade);
+        }
         ctx.quality = if self.extra.eco {
             Quality::Low
         } else {
@@ -1345,7 +1371,7 @@ impl Desk {
         };
         ctx.theme.reduce_motion = self.extra.reduce;
         for _ in 0..10 {
-            let Ok(evt) = self.rx.try_recv() else { break };
+            let Some(evt) = self.v.kept.pop_front().or_else(|| self.rx.try_recv().ok()) else { break };
             match evt {
                 Event::Outputs(list) => self.v.outputs = Some(list),
                 Event::Account(plan, market) => {
@@ -1545,6 +1571,14 @@ impl Desk {
                 Event::Changed(result) => self.finish_change(ctx, result),
                 Event::Picked(Some(path)) => self.add_folder(path),
                 Event::Picked(None) => (),
+                Event::Cursor(Some(import)) => {
+                    self.extra.bar.cursor = meter::PICTURE;
+                    self.take_import(ctx, import)
+                }
+                Event::Cursor(None) => ctx.toast(
+                    Some(Icon::Warning),
+                    tr("This image can't be read. Try a PNG, JPG, WebP or SVG."),
+                ),
                 Event::Scanned(ok) => {
                     self.v.scanning = false;
                     if std::mem::take(&mut self.v.rescan) {
@@ -1631,6 +1665,8 @@ impl Desk {
         self.resolve(ctx);
         if self.local.error_serial != self.v.error_serial {
             self.v.error_serial = self.local.error_serial;
+            let (what, status) = trouble(self.local.error.as_deref().unwrap_or_default());
+            connect::diagnostic(what, status);
             ctx.toast(
                 Some(Icon::Warning),
                 friendly(self.local.error.as_deref().unwrap_or_default()),
@@ -1642,6 +1678,7 @@ impl Desk {
         }
         self.sync_discord();
         self.sync_tray();
+        self.sync_dock(ctx);
         if ctx.time > 0.5 {
             self.v.snapshot_ready = true
         }

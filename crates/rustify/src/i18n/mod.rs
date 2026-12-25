@@ -13,15 +13,17 @@ pub enum Language {
     Polish,
     German,
     Spanish,
+    French,
 }
 
 impl Language {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::English,
         Self::Russian,
         Self::Polish,
         Self::German,
         Self::Spanish,
+        Self::French,
     ];
 
     /// Name shown in the language picker, always in that language.
@@ -32,6 +34,7 @@ impl Language {
             Self::Polish => "Polski",
             Self::German => "Deutsch",
             Self::Spanish => "Español",
+            Self::French => "Français",
         }
     }
 
@@ -42,6 +45,7 @@ impl Language {
             Self::Polish => 2,
             Self::German => 3,
             Self::Spanish => 4,
+            Self::French => 5,
         }
     }
 
@@ -49,6 +53,7 @@ impl Language {
         Self::ALL.get(i).copied().unwrap_or_default()
     }
 
+    #[cfg_attr(windows, allow(dead_code))]
     pub fn from_locale(locale: &str) -> Self {
         let code = locale
             .trim()
@@ -61,6 +66,7 @@ impl Language {
             "pl" => Self::Polish,
             "de" => Self::German,
             "es" | "ca" | "gl" => Self::Spanish,
+            "fr" | "oc" | "br" => Self::French,
             _ => Self::English,
         }
     }
@@ -82,6 +88,7 @@ impl Language {
                 0x15 => Self::Polish,
                 0x07 => Self::German,
                 0x0a => Self::Spanish,
+                0x0c => Self::French,
                 _ => Self::English,
             };
         }
@@ -118,12 +125,14 @@ fn catalog(lang: Language) -> Option<&'static Catalog> {
     static PL: OnceLock<Catalog> = OnceLock::new();
     static DE: OnceLock<Catalog> = OnceLock::new();
     static ES: OnceLock<Catalog> = OnceLock::new();
+    static FR: OnceLock<Catalog> = OnceLock::new();
     let (cell, a, b) = match lang {
         Language::English => return None,
         Language::Russian => (&RU, include_str!("ru_a.json"), include_str!("ru_b.json")),
         Language::Polish => (&PL, include_str!("pl_a.json"), include_str!("pl_b.json")),
         Language::German => (&DE, include_str!("de_a.json"), include_str!("de_b.json")),
         Language::Spanish => (&ES, include_str!("es_a.json"), include_str!("es_b.json")),
+        Language::French => (&FR, include_str!("fr_a.json"), include_str!("fr_b.json")),
     };
     Some(cell.get_or_init(|| {
         let mut map: Catalog = serde_json::from_str(a).expect("language catalog a");
@@ -196,7 +205,7 @@ pub fn format_count(n: u64) -> String {
         // Spanish and Polish leave four-digit numbers ungrouped.
         Language::Spanish | Language::Polish if n < 10_000 => n.to_string(),
         Language::German | Language::Spanish => text.replace(',', "."),
-        Language::Russian | Language::Polish => text.replace(',', "\u{a0}"),
+        Language::Russian | Language::Polish | Language::French => text.replace(',', "\u{a0}"),
     }
 }
 
@@ -234,6 +243,7 @@ mod tests {
         assert_eq!(Language::from_locale("pl-PL"), Language::Polish);
         assert_eq!(Language::from_locale("de_DE"), Language::German);
         assert_eq!(Language::from_locale("es_ES"), Language::Spanish);
+        assert_eq!(Language::from_locale("fr_FR"), Language::French);
         assert_eq!(Language::from_locale("en_US"), Language::English);
         assert_eq!(Language::from_locale("ja_JP"), Language::English);
     }
@@ -327,6 +337,7 @@ mod tests {
         assert_eq!(lookup(Language::Polish, "Language"), Some("Język"));
         assert_eq!(lookup(Language::German, "Settings"), Some("Einstellungen"));
         assert_eq!(lookup(Language::Spanish, "Settings"), Some("Ajustes"));
+        assert_eq!(lookup(Language::French, "Settings"), Some("Paramètres"));
         let map = catalog(Language::Russian).expect("catalog");
         assert_eq!(
             map["Welcome to Rustify"],

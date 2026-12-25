@@ -88,7 +88,7 @@ unsafe extern "system" fn test_frame(
                     return LRESULT(code as isize);
                 }
             }
-            if y < 36. && x < w - 105. {
+            if y < 36. && x < w - BUTTONS {
                 return LRESULT(HTCAPTION as isize);
             }
         }
@@ -106,41 +106,142 @@ pub fn controls(ctx: &mut Context, w: &Window) {
     let layer = ctx.layer(id, Order::Bar);
     let top = sub(a, 6., 6., a.width() - 12., 29.);
     let mut ui = Ui::new(ctx, layer, id, top);
-    text(
-        &mut ui,
-        rect(24., 7., 100., 26.),
-        "Rustify",
-        13.,
-        Weight::Bold,
-        WHITE,
-    );
-    for (n, (col, label, i)) in [
-        (0xffc457, "Minimize window", Icon::Minus),
-        (0x58dc8e, "Maximize window", Icon::Expand),
-        (0xff6968, "Close window", Icon::Close),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let b = rect(a.right() - 100. + n as f32 * 29., 7., 26., 26.);
-        let (r, t) = hit(&mut ui, label, b, label);
-        let d = press(&mut ui, &r);
-        let mut p = ui.painter();
-        p.fill(b.shrink(6.5 - 2. * t + d), Corner::Capsule, Color::hex(col));
-        if t > 0.02 {
-            p.icon(b.center(), 12., i, INK.fade(t))
+    nacre::wordmark(&mut ui);
+    let buttons = rect(a.right() - BUTTONS, 0., BUTTONS, 32.);
+    match window_buttons(&mut ui, buttons, w.is_maximized()) {
+        Some(0) => w.set_minimized(true),
+        Some(1) => w.set_maximized(!w.is_maximized()),
+        Some(_) => ui
+            .ctx
+            .host_commands
+            .push(rust_glass::context::HostCommand::Close),
+        None => {}
+    }
+}
+
+/// Width of the three window buttons in the top right corner.
+#[cfg(any(windows, test))]
+pub const BUTTONS: f32 = 138.;
+
+/// Minimize, maximize and close in the places Windows has them. One highlight
+/// flows between the three and turns red on its way to the last one. Returns
+/// the button that was clicked.
+#[cfg(any(windows, test))]
+pub fn window_buttons(ui: &mut Ui, a: Rect, maximized: bool) -> Option<usize> {
+    use rust_glass::{animation::Spring, paint::Feather};
+    let step = a.width() / 3.;
+    let mut clicked = None;
+    let mut over = None;
+    let mut state = [(0., 0.); 3];
+    let names = [
+        "Minimize window",
+        if maximized { "Restore window" } else { "Maximize window" },
+        "Close window",
+    ];
+    for (n, label) in names.into_iter().enumerate() {
+        let b = rect(a.left() + n as f32 * step, a.top(), step, a.height());
+        let (r, _) = hit(ui, ("window-button", n), b, label);
+        let lively = Tuning::new(0.40, 0.68);
+        let h = ui.ctx.animate_bool(r.id.with("glyph"), r.hovered, lively);
+        state[n] = (h, press(ui, &r));
+        if r.hovered {
+            over = Some(n)
         }
         if r.clicked() {
-            match n {
-                0 => w.set_minimized(true),
-                1 => w.set_maximized(!w.is_maximized()),
-                _ => ui
-                    .ctx
-                    .host_commands
-                    .push(rust_glass::context::HostCommand::Close),
-            }
+            clicked = Some(n)
         }
     }
+    let [lead, trail, last] = ["lead", "trail", "last"].map(|k| ui.make_id(("window-buttons", k)));
+    let glow = ui
+        .ctx
+        .animate_bool(last.with("glow"), over.is_some(), Tuning::SNAP)
+        .clamp(0., 1.);
+    let to = over.unwrap_or_else(|| ui.ctx.try_get(last).unwrap_or(0));
+    ui.ctx.set(last, to);
+    if glow < 0.05 {
+        // Appear where the pointer comes in instead of flying there.
+        for id in [lead, trail] {
+            let mut at = Spring::default();
+            at.value = to as f32;
+            ui.ctx.set(id, at);
+        }
+    }
+    let x = ui.ctx.animate(lead, to as f32, look::LEAD);
+    let y = ui.ctx.animate(trail, to as f32, look::TRAIL);
+    let awake = ui.ctx.input.focused || over.is_some();
+    let awake = ui.ctx.animate_bool(last.with("awake"), awake, Tuning::SNAP);
+    let maxed = ui
+        .ctx
+        .animate_bool(last.with("maxed"), maximized, Tuning::new(0.38, 0.8));
+    let color = Color::white(0.42 + 0.48 * awake);
+
+    let mut p = ui.painter();
+    if glow > 0.01 {
+        let slim = ((x - y).abs() * 5.).min(5.);
+        let mark = rect(
+            a.left() + x.min(y) * step + 3.,
+            a.top() + 4. + slim * 0.5,
+            (x - y).abs() * step + step - 6.,
+            a.height() - 6. - slim,
+        );
+        let red = (x.min(y) - 1.).clamp(0., 1.);
+        let c = Color::white(0.13).lerp(CLOSE, red);
+        p.fill(mark, 9., c.fade(glow));
+    }
+    let middle = |n: usize| vec2(a.left() + (n as f32 + 0.5) * step, a.center().y + 1.);
+
+    // The line drops towards the taskbar.
+    let (h, d) = state[0];
+    let c = middle(0) + vec2(0., 3. * h + 1.5 * d);
+    let half = 5. - 2. * d;
+    p.line(c - vec2(half, 0.), c + vec2(half, 0.), 1.2, color.lerp(WHITE, h));
+
+    // The frame grows. Maximized, a second one slides out from behind it.
+    let (h, d) = state[1];
+    let c = middle(1);
+    let ink = color.lerp(WHITE, h);
+    let half = 4.7 - 0.9 * maxed + h * (1.1 - 0.5 * maxed) - 1.4 * d;
+    let gap = maxed * (1.3 + 0.7 * h);
+    let square = |at: Vec2| Rect::from_center_size(at, vec2(half * 2., half * 2.));
+    let front = square(c + vec2(-gap, gap));
+    if maxed > 0.02 {
+        let mask = p.add_mask(front.expand(0.6), 2.4, true, Feather::default());
+        p.with_mask(mask, |p| {
+            p.stroke(square(c + vec2(gap, -gap)), 2.4, 1.2, ink.fade(maxed.min(1.)))
+        });
+    }
+    p.stroke(front, 2.4, 1.2, ink);
+
+    let (h, d) = state[2];
+    cross(&mut p, middle(2), 4.9 - 1.2 * d, h, color.lerp(WHITE, h));
+    clicked
+}
+
+/// Red of a close button under the pointer.
+pub const CLOSE: Color = Color::hex(0xe5383b);
+
+/// A close cross that makes a quarter turn while `h` goes from 0 to 1.
+fn cross(p: &mut rust_glass::Painter, c: Vec2, half: f32, h: f32, color: Color) {
+    let turn = std::f32::consts::FRAC_PI_2;
+    for arm in 0..2 {
+        let angle = turn * (0.5 + arm as f32 + h);
+        let v = vec2(angle.cos(), angle.sin()) * half * std::f32::consts::SQRT_2;
+        p.line(c - v, c + v, 1.2, color);
+    }
+}
+
+/// Closes a sheet inside the window, in the style of the window buttons.
+pub fn close_button(ui: &mut Ui, key: &str, b: Rect, label: &str) -> bool {
+    let (r, h) = hit(ui, key, b, label);
+    let d = press(ui, &r);
+    let turn = ui
+        .ctx
+        .animate_bool(r.id.with("glyph"), r.hovered, Tuning::new(0.40, 0.68));
+    let mut p = ui.painter();
+    let fill = Color::white(0.10).lerp(CLOSE, h);
+    p.fill(b.shrink(2. - h + 1.5 * d), Corner::Capsule, fill);
+    cross(&mut p, b.center(), 4.9 - 1.2 * d, turn, Color::white(0.85).lerp(WHITE, h));
+    r.clicked()
 }
 
 #[cfg(not(windows))]

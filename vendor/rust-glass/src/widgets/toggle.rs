@@ -98,13 +98,34 @@ impl Widget for Toggle<'_> {
         let thumb = thumb_rect(ui.ctx, vec2(ox + d.pos.value, track.center().y), &f);
         let glass = thumb_glass(ui.ctx, thumb, &f, knob, k);
         let tc = ui.surface.text_color();
+        // Switching on sends a single ring outwards.
+        let flipped = id.with("flipped");
+        if r.changed {
+            let at = if *self.on { ui.ctx.time } else { f64::NEG_INFINITY };
+            ui.ctx.set(flipped, at);
+        }
+        let now = ui.ctx.time;
+        let ring = ui.ctx.try_get::<f64>(flipped).map_or(1.0, |at| ((now - at) / 0.55).min(1.0) as f32);
+        let ring = if ui.ctx.theme.reduce_motion { 1.0 } else { ring };
+        if ring < 1.0 {
+            ui.ctx.request_repaint();
+        }
         let on_c = self.tint;
         let mut p = ui.painter();
         if let Some(l) = &text {
             p.text(vec2(rect.min.x, rect.center().y - l.size.y * 0.5), l, tc);
         }
         p.fill(track, Corner::Capsule, off);
-        p.fill(track, Corner::Capsule, on_c.fade(t));
+        if t > 0.0 {
+            // The thumb pours the color out behind it.
+            let edge = (ox + d.pos.value + rest.x * 0.5 + pad).min(track.max.x);
+            let poured = Rect { min: track.min, max: vec2(edge, track.max.y) };
+            p.fill(poured, Corner::Capsule, on_c.fade((t * 5.0).min(1.0)));
+        }
+        if ring < 1.0 {
+            let out = 1.0 - (1.0 - ring).powi(3);
+            p.stroke(track.expand(9.0 * k * out), Corner::Capsule, 2.0 * (1.0 - out) + 0.3, on_c.fade(0.7 * (1.0 - ring)));
+        }
         p.glass(&glass);
         ui.focus_ring(id, track, Corner::Capsule);
         r

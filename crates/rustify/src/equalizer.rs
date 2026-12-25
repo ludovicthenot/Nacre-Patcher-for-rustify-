@@ -348,7 +348,7 @@ impl Desk {
         let mut mode = self.extra.eq_pro as usize;
         if ui
             .in_rect("eq-mode", sub(head, w - 226., 1., 154., 36.), |ui| {
-                ui.add(Segmented::new(&mut mode, &[tr("Basic"), tr("Pro")]).width(154.))
+                ui.add(choice(&mut mode, &[tr("Basic"), tr("Pro")]).width(154.))
             })
             .changed()
         {
@@ -358,7 +358,7 @@ impl Desk {
             }
         }
         ui.in_rect("eq-switch", sub(head, w - 54., 2., 54., 34.), |ui| {
-            ui.add(Toggle::new(&mut self.extra.eq_enabled).scale(0.86))
+            ui.add(switch(&mut self.extra.eq_enabled).scale(0.86))
         });
         let on = ui.ctx.animate_bool(
             ui.make_id("eq-brightness"),
@@ -547,7 +547,7 @@ impl Desk {
         let amp = self.player.equalizer().preamp_db();
         if ui
             .in_rect("auto-preamp", sub(foot, 0., 2., 49., 32.), |ui| {
-                ui.add(Toggle::new(&mut auto).scale(0.75))
+                ui.add(switch(&mut auto).scale(0.75))
             })
             .changed()
         {
@@ -832,7 +832,7 @@ impl Desk {
         p.gradient(
             a,
             17.,
-            Color::hex(0x12122c).fade(0.54),
+            Color::hex(0x101010).fade(0.54),
             Color::black(0.22),
             vec2(0., 1.),
         );
@@ -1164,11 +1164,10 @@ fn response_plot(ui: &mut Ui, g: Rect, values: &[f32], dim: f32) {
     }
 }
 fn tint(t: f32) -> Color {
-    let lilac = Color::hex(0xb69bff);
     if t < 0.5 {
-        Color::hex(0x75dafa).lerp(lilac, t * 2.)
+        Color::hex(0x18a34a).lerp(ACCENT, t * 2.)
     } else {
-        lilac.lerp(Color::hex(0xfaa3d7), 2. * t - 1.)
+        ACCENT.lerp(look::LEAF, 2. * t - 1.)
     }
 }
 fn frequency(indices: &[usize], x: f32) -> f32 {

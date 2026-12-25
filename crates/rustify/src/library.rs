@@ -30,7 +30,7 @@ impl Desk {
             self.popup(ui.ctx, Menu::Create)
         }
         ui.add(
-            Segmented::new(
+            choice(
                 &mut self.v.filter,
                 &[
                     tr("All"),
@@ -364,11 +364,23 @@ impl Desk {
                 .animate_bool(id.with("row-active"), on, Tuning::new(0.34, 1.0));
             ui.painter().fill(
                 b,
-                13.,
-                Color::white(0.075 * hover).lerp(ACCENT.fade(0.115), active),
+                look::ROW,
+                Color::white(0.09 * hover.max(active * 0.6)),
             );
             let index = sub(b, 0., 0., 39., 58.);
             let vis = hover.max(active).clamp(0., 1.);
+            // The song that plays dances; pointing at it brings the button.
+            let dance = if on && self.audio.is_playing() {
+                active * (1. - hover)
+            } else {
+                0.
+            };
+            if dance > 0.01 {
+                self.v
+                    .beat
+                    .bars(&mut ui.painter(), index.center(), 15., ACCENT.fade(dance));
+            }
+            let vis = vis * (1. - dance);
             if vis > 0.01 {
                 ui.painter().icon(
                     index.center(),
@@ -381,14 +393,14 @@ impl Desk {
                     ACCENT.fade(vis),
                 );
             }
-            if vis < 0.99 {
+            if vis < 0.99 && active < 0.99 {
                 center(
                     ui,
                     index,
                     &(i + 1).to_string(),
                     15.,
                     Weight::Regular,
-                    MUTED.fade(1. - vis),
+                    MUTED.fade((1. - vis) * (1. - active)),
                 );
             }
             self.cover(ui, sub(b, 44., 7., 44., 44.), &t.art, false, Icon::Music);
@@ -521,15 +533,20 @@ impl Desk {
                 if self.track_blocked(t) {
                     ui.ctx
                         .toast(Some(Icon::Warning), tr("This artist is blocked."));
-                } else if let Some(order) = order {
+                } else {
+                    if !on {
+                        self.launch(ui.ctx, sub(b, 44., 7., 44., 44.), &t.art, Some(&t.uri));
+                    }
+                    let Some(order) = order else {
+                        self.play_index(name, u, ts, i);
+                        continue;
+                    };
                     let ordered: Vec<Track> = order
                         .iter()
                         .filter_map(|&j| ts.get(j))
                         .cloned()
                         .collect();
                     self.play_index(name, u, &ordered, i)
-                } else {
-                    self.play_index(name, u, ts, i)
                 }
             }
         }
@@ -702,6 +719,12 @@ impl Desk {
         heading(ui, tr("Playback"));
         let a = self.setting(ui, tr("Volume"));
         self.volume(ui, a);
+        if self.setting_switch(ui, tr("Same loudness for all songs"), !self.extra.uneven) {
+            self.extra.uneven ^= true;
+            self.player.set_even(!self.extra.uneven);
+            self.save();
+        }
+        para(ui, tr("Turns loud songs down as Spotify does, so that the volume stays the same from one song to the next."));
         let b = self.setting(ui, tr("Audio output"));
         if pill(
             ui,
@@ -772,7 +795,7 @@ impl Desk {
         if ui
             .in_rect("rep", b, |ui| {
                 ui.add(
-                    Segmented::new(&mut mode, &[tr("Off"), tr("All"), tr("One")]).width(b.width()),
+                    choice(&mut mode, &[tr("Off"), tr("All"), tr("One")]).width(b.width()),
                 )
             })
             .changed()
@@ -785,6 +808,28 @@ impl Desk {
         if self.setting_switch(ui, tr("Auto-advance"), self.audio.auto_advance) {
             self.player.set_auto_advance(!self.audio.auto_advance)
         }
+        let b = self.setting(ui, tr("Crossfade"));
+        let steps = [0u8, 2, 4, 8, 12];
+        let mut i = steps
+            .iter()
+            .position(|s| *s >= self.extra.crossfade)
+            .unwrap_or(steps.len() - 1);
+        if ui
+            .in_rect("crossfade", b, |ui| {
+                ui.add(
+                    choice(&mut i, &[tr("Off"), "2 s", "4 s", "8 s", "12 s"])
+                        .width(b.width()),
+                )
+            })
+            .changed()
+        {
+            self.extra.crossfade = steps[i];
+            self.save();
+        }
+        para(
+            ui,
+            tr("The end of a song blends into the next one. Needs Auto-advance."),
+        );
         ui.enabled = enabled;
         if self.setting_switch(ui, tr("Canvas in Now Playing"), self.extra.canvas) {
             self.extra.canvas ^= true
@@ -809,10 +854,12 @@ impl Desk {
         }
         if !self.extra.no_connect {
             para(ui, tr(&self.connect.status()));
-            para(
-                ui,
-                tr("Connect uses a private Spotify session, so Discord shows only Rustify."),
-            );
+            if self.extra.discord {
+                para(
+                    ui,
+                    tr("Spotify can show a second status on Discord. To hide it, open Connections in the Discord settings and turn off Spotify as your status."),
+                );
+            }
         }
         heading(ui, tr("Appearance"));
         if self.setting_switch(ui, tr("Blurred artwork"), !self.extra.plain) {
@@ -827,7 +874,7 @@ impl Desk {
         if ui
             .in_rect("fps-limit", b, |ui| {
                 ui.add(
-                    Segmented::new(&mut limit, &[tr("60 fps"), tr("90 fps"), tr("Adaptive")])
+                    choice(&mut limit, &[tr("60 fps"), tr("90 fps"), tr("Adaptive")])
                         .width(b.width()),
                 )
             })
@@ -892,7 +939,7 @@ impl Desk {
         let b = self.setting(ui, tr("Text size"));
         ui.in_rect("text-size", b, |ui| {
             ui.add(
-                Segmented::new(
+                choice(
                     &mut self.extra.lyric_size,
                     &[tr("Small"), tr("Normal"), tr("Large")],
                 )
@@ -962,6 +1009,10 @@ impl Desk {
         );
         para(
             ui,
+            tr("Spotify already shows your song on Discord when your account is linked there. Turn this on only if it isn’t."),
+        );
+        para(
+            ui,
             tr("Uses the Rustify Discord application. The GitHub button is visible to other viewers; Discord hides it from your own profile."),
         );
         heading(ui, tr("Storage"));
@@ -973,7 +1024,7 @@ impl Desk {
             .unwrap_or(2);
         if ui
             .in_rect("limit", a, |ui| {
-                ui.add(Segmented::new(&mut i, &["128", "256", "512", "1G", "2G"]).width(a.width()))
+                ui.add(choice(&mut i, &["128", "256", "512", "1G", "2G"]).width(a.width()))
             })
             .changed()
         {
@@ -1046,7 +1097,7 @@ impl Desk {
         heading(ui, tr("Keyboard shortcuts"));
         shortcuts(ui);
     }
-    fn setting(&self, ui: &mut Ui, label: &str) -> Rect {
+    pub fn setting(&self, ui: &mut Ui, label: &str) -> Rect {
         let a = row(ui, 48.);
         let w = a.width();
         let size = (w * 0.47).min(266.);
@@ -1056,7 +1107,7 @@ impl Desk {
             .surface_bg
             .map(|c| c.fade(0.45 * op))
             .unwrap_or_else(|| Color::white(0.044 * op));
-        ui.painter().fill(a, 13., fill);
+        ui.painter().fill(a, look::ROW, fill);
         text(
             ui,
             sub(a, 15., 0., w - size - 35., 48.),
@@ -1070,7 +1121,7 @@ impl Desk {
     fn setting_switch(&self, ui: &mut Ui, label: &str, mut value: bool) -> bool {
         let a = self.setting(ui, label);
         ui.in_rect(label, sub(a, a.width() - 56., 1., 56., 32.), |ui| {
-            ui.add(Toggle::new(&mut value).scale(0.86))
+            ui.add(switch(&mut value).scale(0.86))
         })
         .changed()
     }

@@ -30,6 +30,24 @@ const LINE: u32 = 5u;
 const HALF: u32 = 6u;
 const NV12: u32 = 7u;
 const WAVES: u32 = 8u;
+// An image that spreads out of a point: radius = the point, stroke = how far
+// it has come, soft = depth of the front.
+const FLOOD: u32 = 9u;
+// An image on a card that turns in space: color2.xy = its angles.
+const TILT: u32 = 10u;
+// The soft picture behind everything, kept small and scaled up.
+const WALL: u32 = 11u;
+
+// Lets a very soft picture drift: color2.x = phase, color2.y = how far.
+fn drifted(uv: vec2f, m: vec2f) -> vec2f {
+    let w = uv * vec2f(3.4, 2.6);
+    let bend = vec2f(
+        sin(w.y + m.x) + 0.5 * sin(w.x * 1.7 - 2.0 * m.x + 1.3),
+        cos(w.x - m.x) + 0.5 * cos(w.y * 1.9 + 2.0 * m.x + 0.4));
+    // Mirrored at the edges, so nothing ever streaks.
+    let q = abs(uv + bend * m.y);
+    return 1.0 - abs(1.0 - q);
+}
 
 // Same palette and resting curves as the software wallpaper. Only the
 // wave geometry and the position of the highlights change over time.
@@ -88,9 +106,35 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
     var o: VOut;
     o.p = mix(lo, hi, c);
     o.t = mix(s.uv.xy, s.uv.zw, c);
+    if (s.kind != TILT) {
+        // Nothing is visible outside the clip, so it is not rasterized.
+        let q = clamp(o.p, min(s.clip.xy - 0.25, s.clip.zw), s.clip.zw + 0.25);
+        if (any(q != o.p)) {
+            o.t += (q - o.p) / max(hi - lo, vec2f(1e-4)) * (s.uv.zw - s.uv.xy);
+            o.p = q;
+        }
+    }
     o.pos = to_ndc(o.p);
+    if (s.kind == TILT) {
+        let mid = (lo + hi) * 0.5;
+        let size = max(hi.x - lo.x, hi.y - lo.y);
+        let q = o.p - mid;
+        let depth = 1.0 + dot(q, sin(s.color2.yx)) / (1.6 * size);
+        let flat = q * cos(s.color2.yx) / depth;
+        let roll = vec2f(cos(s.color2.z), sin(s.color2.z));
+        let at = to_ndc(mid + vec2f(flat.x * roll.x - flat.y * roll.y, flat.x * roll.y + flat.y * roll.x));
+        // Dividing by the depth keeps the picture straight on the card.
+        o.pos = vec4f(at.xyz * depth, depth);
+    }
     o.i = ii;
     return o;
+}
+
+// Scales the kept picture up. It is opaque, so nothing below it is read.
+@fragment
+fn fs_wall(in: VOut) -> @location(0) vec4f {
+    let noise = (fract(52.982 * fract(dot(in.p, vec2f(0.06711056, 0.00583715)))) - 0.5) / 1023.0;
+    return vec4f(textureSampleLevel(image, samp, in.t, 0.0).rgb + noise, 1.0);
 }
 
 @fragment
@@ -118,6 +162,48 @@ fn fs(in: VOut) -> @location(0) vec4f {
         let v = textureLoad(image, uv + vec2i(1,0), 0).r - 128.0/255.0;
         let rgb = clamp(vec3f(y + 1.5748*v, y - 0.187324*u - 0.468124*v, y + 1.8556*u), vec3f(0.), vec3f(1.));
         return vec4f(rgb, 1.) * s.color.a * clip_coverage(s.clip, p) * mask_coverage(s.mask, p);
+    }
+    if (s.kind == FLOOD) {
+        let q = p - s.radius;
+        let far = length(q);
+        let x = clamp((s.stroke - far) / s.soft, 0.0, 1.0);
+        if (x <= 0.0) {
+            discard;
+        }
+        // The front pushes the picture ahead of itself like a swell.
+        let swell = x * (1.0 - x) * (1.0 - x) * 0.55 * s.soft;
+        let size = s.rect.zw - s.rect.xy;
+        let shift = q / max(far, 1.0) * swell / size * (s.uv.zw - s.uv.xy);
+        var at = clamp(in.t - shift, vec2f(0.0), vec2f(1.0));
+        if (s.color2.y > 0.0) {
+            at = drifted(at, s.color2.xy);
+        }
+        let t = textureSampleLevel(image, samp, at, 0.0);
+        let a = x * x * x * (x * (x * 6.0 - 15.0) + 10.0) * s.color.a * clip_coverage(s.clip, p);
+        // Dither hides the steps of dark, very soft gradients.
+        // At a lower resolution it would show; there `fs_wall` adds it.
+        let grain = (fract(52.982 * fract(dot(p, vec2f(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+        let noise = select(grain, 0.0, s.pad > 0.5);
+        return vec4f((t.rgb * s.color.rgb + noise) * a, a);
+    }
+    if (s.kind == TILT) {
+        let d = sd_squircle(p - center, half, s.radius, s.power).x;
+        let texels = abs(s.uv.zw - s.uv.xy) * vec2f(textureDimensions(image));
+        let ratio = texels / max(half * 2.0, vec2f(1.0));
+        let lod = max(log2(max(max(ratio.x, ratio.y), 0.001)), 0.0);
+        let t = textureSampleLevel(image, samp, in.t, lod);
+        let q = (p - center) / half;
+        let turn = s.color2.yx;
+        // The side that turns away gets darker, and a soft gloss runs across.
+        let shade = 1.0 - 0.55 * dot(q, sin(turn));
+        let run = dot(q, vec2f(0.6, 0.8)) - 4.0 * (turn.x + turn.y);
+        let gloss = exp(-run * run * 2.6) * min(length(turn) * 1.1, 0.16);
+        let rim = smoothstep(2.2, 0.6, abs(d + 1.2)) * 0.13 * (1.0 - s.color2.w);
+        let rgb = mix(t.rgb * s.color.rgb * shade + gloss, vec3f(1.0), rim);
+        // Clip and masks live on the screen, not on the turned card.
+        let screen = in.pos.xy;
+        let a = t.a * s.color.a * edge_aa(d) * clip_coverage(s.clip, screen) * mask_coverage(s.mask, screen);
+        return vec4f(rgb * a, a);
     }
     if (s.kind == HALF) {
         let t = textureSampleLevel(image, samp, in.t, 0.0);

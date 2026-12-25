@@ -103,6 +103,21 @@ const SPRITE: u32 = 2;
 const IMAGE: u32 = 3;
 const NV12: u32 = 7;
 const WAVES: u32 = 8;
+const FLOOD: u32 = 9;
+const TILT: u32 = 10;
+
+/// How a letter looks in [`Painter::text_kinetic`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Ink {
+    /// Part of the letter in the second color, from the top.
+    pub fill: f32,
+    /// Distance above the line, in font sizes.
+    pub lift: f32,
+    /// Extra size of the word it belongs to. 0.1 is ten percent larger.
+    pub grow: f32,
+    /// Letters with the same number grow around their common middle.
+    pub word: usize,
+}
 const ARC: u32 = 4;
 const LINE: u32 = 5;
 
@@ -292,6 +307,7 @@ impl Painter<'_> {
             return;
         }
         let e = if s.kind == RRECT { s.soft * 2.5 } else { 0.0 } + s.stroke;
+        let e = if s.kind == crate::liquid::LIQUID { 1e4 } else { e };
         let c = s.clip;
         let (x0, x1) = (s.rect[0].min(s.rect[2]) - e, s.rect[0].max(s.rect[2]) + e);
         let (y0, y1) = (s.rect[1].min(s.rect[3]) - e, s.rect[1].max(s.rect[3]) + e);
@@ -364,6 +380,14 @@ impl Painter<'_> {
         self.push(s, ANY_IMAGE);
     }
 
+    /// Draws a body of liquid glass that hangs from the upper edge of the
+    /// window. Only an [`Overlay`](crate::overlay::Overlay) shows it.
+    pub fn liquid(&mut self, liquid: &crate::liquid::Liquid) {
+        let mut s = self.base(liquid.rect, Color::WHITE);
+        liquid.write(&mut s, self.paint.ppp);
+        self.push(s, liquid.picture.unwrap_or(ANY_IMAGE));
+    }
+
     /// Draws the outline of a rectangle, centered on its edge.
     pub fn stroke(&mut self, rect: Rect, corner: impl Into<Corner>, width: f32, color: Color) {
         let mut s = self.base(rect, color);
@@ -378,6 +402,28 @@ impl Painter<'_> {
         self.round(&mut s, rect, corner.into());
         s.soft = softness * self.paint.ppp;
         self.push(s, ANY_IMAGE);
+    }
+
+    /// Like [`Self::shadow`], for a shadow below something opaque. Nothing is
+    /// drawn inside `covered`, where it could not be seen and only cost time.
+    pub fn shadow_around(&mut self, rect: Rect, corner: impl Into<Corner>, softness: f32, color: Color, covered: Rect) {
+        let [x0, y0, x1, y1] = self.px(covered);
+        // Whole pixels, so every pixel belongs to one side only.
+        let (x0, y0, x1, y1) = (x0.ceil(), y0.ceil(), x1.floor(), y1.floor());
+        if self.opacity < 0.999 || x1 - x0 < 64.0 || y1 - y0 < 64.0 {
+            return self.shadow(rect, corner, softness, color);
+        }
+        let mut s = self.base(rect, color);
+        self.round(&mut s, rect, corner.into());
+        s.soft = softness * self.paint.ppp;
+        let clip = s.clip;
+        const FAR: f32 = 1e6;
+        for side in [[-FAR, -FAR, FAR, y0], [-FAR, y1, FAR, FAR], [-FAR, y0, x0, y1], [x1, y0, FAR, y1]] {
+            s.clip = [clip[0].max(side[0]), clip[1].max(side[1]), clip[2].min(side[2]), clip[3].min(side[3])];
+            if s.clip[0] < s.clip[2] && s.clip[1] < s.clip[3] {
+                self.push(s, ANY_IMAGE);
+            }
+        }
     }
 
     /// Draws a line from `from` to `to` with round ends.
@@ -438,6 +484,79 @@ impl Painter<'_> {
         self.push(s, image);
     }
 
+    /// Draws an image that spreads out of `origin`. It has come `reach` points
+    /// far and gets opaque over the last `front` points. `drift` bends the
+    /// picture: the phase of the movement and how far it goes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn image_flood(
+        &mut self,
+        rect: Rect,
+        image: ImageId,
+        uv: Rect,
+        tint: Color,
+        origin: Vec2,
+        reach: f32,
+        front: f32,
+        drift: [f32; 2],
+    ) {
+        if self.paint.software {
+            // The software renderer has no radial front, so it fades instead.
+            let far = (rect.min - origin).length().max((rect.max - origin).length());
+            let shown = (reach / (far + front)).clamp(0.0, 1.0);
+            return self.image(rect, 0.0, image, uv, tint.fade(shown));
+        }
+        let ppp = self.paint.ppp;
+        let mut s = self.base(rect, tint);
+        s.uv = [uv.min.x, uv.min.y, uv.max.x, uv.max.y];
+        s.radius = [origin.x * ppp, origin.y * ppp];
+        s.stroke = reach * ppp;
+        s.soft = front.max(1.0) * ppp;
+        s.color2 = [drift[0], drift[1], 0.0, 0.0];
+        s.kind = FLOOD;
+        self.push(s, image);
+    }
+
+    /// Draws an image on a card that turns in space. `tilt` holds the angles in
+    /// radians: `x` nods, `y` turns sideways.
+    pub fn image_tilted(
+        &mut self,
+        rect: Rect,
+        corner: impl Into<Corner>,
+        image: ImageId,
+        uv: Rect,
+        tint: Color,
+        tilt: Vec2,
+    ) {
+        if self.paint.software {
+            return self.image(rect, corner, image, uv, tint);
+        }
+        let mut s = self.base(rect, tint);
+        self.round(&mut s, rect, corner.into());
+        s.uv = [uv.min.x, uv.min.y, uv.max.x, uv.max.y];
+        s.color2 = [tilt.x, tilt.y, 0.0, 0.0];
+        // Only widens the area that gets redrawn: a near edge grows.
+        s.soft = 0.12 * rect.width().max(rect.height()) * self.paint.ppp;
+        s.kind = TILT;
+        self.push(s, image);
+    }
+
+    /// Draws a whole image turned by `angle` radians around its middle.
+    pub fn image_rolled(&mut self, rect: Rect, image: ImageId, tint: Color, angle: f32) {
+        let whole = Rect { min: Vec2::ZERO, max: Vec2::splat(1.0) };
+        if self.paint.software {
+            return self.image(rect, 0.0, image, whole, tint);
+        }
+        let mut s = self.base(rect, tint);
+        self.round(&mut s, rect, Corner::Circular(0.0));
+        s.uv = [0.0, 0.0, 1.0, 1.0];
+        // The last number leaves out the light on the edge of a card.
+        s.color2 = [0.0, 0.0, angle, 1.0];
+        // Only widens the area that gets redrawn: a corner sticks out.
+        s.soft = 0.5 * rect.width().max(rect.height()) * self.paint.ppp;
+        s.kind = TILT;
+        self.push(s, image);
+    }
+
     /// Draws laid out text with its top left corner at `position`.
     pub fn text(&mut self, position: Vec2, layout: &Rc<TextLayout>, color: Color) {
         self.text_scaled(position, layout, color, 1.0, position);
@@ -468,6 +587,22 @@ impl Painter<'_> {
         origin: Vec2,
         progress: impl Fn(usize) -> (f32, f32),
     ) {
+        self.text_kinetic(position, layout, colors, scale, origin, |byte| {
+            let (fill, lift) = progress(byte);
+            Ink { fill, lift, ..Ink::default() }
+        })
+    }
+
+    /// Like [`Self::text_scaled_fill`], for text whose words also change size.
+    pub fn text_kinetic(
+        &mut self,
+        position: Vec2,
+        layout: &Rc<TextLayout>,
+        colors: [Color; 2],
+        scale: f32,
+        origin: Vec2,
+        ink: impl Fn(usize) -> Ink,
+    ) {
         let (pos, l, c, about) = (position, layout, colors[0], origin);
         if self.hidden || c.a.max(colors[1].a) * self.opacity <= 0.002 {
             return;
@@ -475,7 +610,10 @@ impl Painter<'_> {
         let ppp = self.paint.ppp;
         let moving = (scale - 1.0).abs() > 1e-3;
         let want = l.font_size * ppp * scale;
-        let px = if moving { (want * 2.0).round().max(2.0) * 0.5 } else { l.font_size * ppp };
+        // Without a GPU, growing text is scaled from fewer sizes: cutting new
+        // letters for every frame would take longer than the frame lasts.
+        let grid = if self.paint.software { 3.0 } else { 0.5 };
+        let px = if moving { (want / grid).round().max(1.0) * grid } else { l.font_size * ppp };
         let residual = if moving { want / px } else { 1.0 };
         let about_px = about * ppp;
         // Text wholly outside the clip is not rasterized at all, and glyphs
@@ -488,7 +626,9 @@ impl Painter<'_> {
             return;
         }
         let near = clip.expand(margin);
-        for g in &l.glyphs {
+        // Middle of the word that is being looked at, in layout points.
+        let mut word: Option<(usize, f32, f32)> = None;
+        for (n, g) in l.glyphs.iter().enumerate() {
             let at_pt = about + (pos + g.pos - about) * scale;
             if !near.contains(at_pt) {
                 continue;
@@ -503,11 +643,30 @@ impl Painter<'_> {
             let Some((e, o)) = self.text.glyph(g, px, at) else { continue };
             // Shift the already rasterized quad, keeping kerning, joins and
             // atlas keys unchanged as a cluster rises and settles.
-            let (fill, lift) = progress(g.start);
+            let Ink { fill, lift, grow, word: number } = ink(g.start);
             let rise = lift * want;
             let mut min = if moving { at + (o - at + e.offset) * residual } else { o + e.offset };
             min.y -= rise;
-            let max = min + e.size * residual;
+            let mut max = min + e.size * residual;
+            let mut edge = at.y - rise + (fill * 1.26 - 0.92) * want;
+            if grow != 0.0 {
+                if word.is_none_or(|(w, line, _)| w != number || line != g.pos.y) {
+                    let rest = &l.glyphs[n..];
+                    let same = |o: &crate::text::Glyph| ink(o.start).word == number && o.pos.y == g.pos.y;
+                    let count = rest.iter().take_while(|o| same(o)).count().max(1);
+                    let end = rest
+                        .get(count)
+                        .filter(|o| o.pos.y == g.pos.y)
+                        .map_or(rest[count - 1].pos.x + l.font_size * 0.5, |o| o.pos.x);
+                    word = Some((number, g.pos.y, (g.pos.x + end) * 0.5));
+                }
+                let middle = vec2(word.map_or(g.pos.x, |w| w.2), g.pos.y - l.font_size * 0.34);
+                let pivot = (about + (pos + middle - about) * scale) * ppp - vec2(0.0, rise);
+                let k = 1.0 + grow;
+                min = pivot + (min - pivot) * k;
+                max = pivot + (max - pivot) * k;
+                edge = pivot.y + (edge - pivot.y) * k;
+            }
             let mut s = self.base(Rect::default(), c);
             s.rect = [min.x, min.y, max.x, max.y];
             s.uv = e.uv;
@@ -517,7 +676,7 @@ impl Painter<'_> {
             } else if fill > 0.0 && !e.color {
                 // Glyphs don't use corner radii. Store the edge and its
                 // feather in pixels so no extra text pass or mask is needed.
-                s.radius = [at.y - rise + (fill * 1.26 - 0.92) * want, (0.15 * want).max(1.0)];
+                s.radius = [edge, (0.15 * want).max(1.0)];
                 s.color2 = colors[1].fade(self.opacity).to_array();
             }
             self.push(s, ANY_IMAGE);

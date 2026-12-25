@@ -1,11 +1,7 @@
 use super::*;
 use std::hash::Hash;
-pub const WHITE: Color = Color::hex(0xfaf9ff);
-pub const MUTED: Color = Color::hex(0xb9b7cb);
-pub const FAINT: Color = Color::hex(0x9896af);
-pub const ACCENT: Color = Color::hex(0xc0adff);
-pub const INK: Color = Color::hex(0x1b1033);
-pub const PINK: Color = Color::hex(0xff83ac);
+pub use crate::look::{ACCENT, DANGER, FAINT, HEART, INK, MUTED, WHITE};
+use crate::look::{self, cover_corner, BASE_BOTTOM, BASE_TOP, LEAF, PINE};
 pub const UV: Rect = rect(0., 0., 1., 1.);
 pub fn accent_color() -> Color {
     css::active().accent.unwrap_or(ACCENT)
@@ -38,9 +34,9 @@ pub fn background(ctx: &mut Context, g: ImageId, color: u32) {
     let (hue, sat, _) = Color::hex(color).to_hsv();
     let c = Color::from_hsv(hue, sat.max(0.52), 0.84);
     let theme = css::active();
-    let top = theme.bg_top.unwrap_or(Color::hex(0x211c38));
-    let bottom = theme.bg_bottom.unwrap_or(Color::hex(0x090911));
-    let glow_col = theme.bg_glow.unwrap_or_else(|| c.fade(0.46));
+    let top = theme.bg_top.unwrap_or(BASE_TOP);
+    let bottom = theme.bg_bottom.unwrap_or(BASE_BOTTOM);
+    let glow_col = theme.bg_glow.unwrap_or_else(|| c.fade(0.26));
     let mut p = ctx.background();
     p.gradient(s, 0., top, bottom, vec2(0.25, 1.));
     if glow_col.a > 0.001 {
@@ -64,8 +60,8 @@ pub fn logo(ui: &mut Ui, a: Rect) {
         p.gradient(
             b,
             Corner::Capsule,
-            Color::hex(0xffdbff),
-            Color::hex(0x9670ff),
+            LEAF,
+            ACCENT,
             vec2(0.2, 1.),
         )
     }
@@ -118,8 +114,8 @@ pub fn welcome_header(ui: &mut Ui, title: &str, subtitle: &str, t: f32, busy: bo
         p.gradient(
             bar,
             Corner::Capsule,
-            Color::hex(0xffdbff).fade(alpha),
-            Color::hex(0x9670ff).fade(alpha),
+            LEAF.fade(alpha),
+            ACCENT.fade(alpha),
             vec2(0.2, 1.),
         );
     }
@@ -141,7 +137,7 @@ pub fn row(ui: &mut Ui, h: f32) -> Rect {
 pub fn sub(a: Rect, x: f32, y: f32, w: f32, h: f32) -> Rect {
     rect(a.left() + x, a.top() + y, w, h)
 }
-fn themed_text_color(c: Color) -> Color {
+pub fn themed_text_color(c: Color) -> Color {
     let theme = css::active();
     if c == WHITE {
         theme.text.unwrap_or(c)
@@ -164,8 +160,31 @@ pub fn center(ui: &mut Ui, a: Rect, s: &str, size: f32, weight: Weight, c: Color
     draw_text(ui, a, s, size, weight, themed_text_color(c), true)
 }
 fn draw_text(ui: &mut Ui, a: Rect, s: &str, size: f32, weight: Weight, c: Color, mid: bool) {
-    if s.is_empty() || a.width() < 4. || !a.intersects(&ui.clip) {
+    let Some(l) = fitted(ui, a, s, size, weight) else {
         return;
+    };
+    let x = if mid {
+        a.center().x - l.size.x * 0.5
+    } else {
+        a.left()
+    };
+    ui.painter().text(
+        vec2(x.round(), (a.center().y - l.size.y * 0.5).round()),
+        &l,
+        c,
+    )
+}
+/// Lays out the first line of `s`, shortened with an ellipsis to fit `a`.
+/// Returns nothing when there is nothing to see.
+pub fn fitted(
+    ui: &mut Ui,
+    a: Rect,
+    s: &str,
+    size: f32,
+    weight: Weight,
+) -> Option<std::rc::Rc<rust_glass::text::TextLayout>> {
+    if s.is_empty() || a.width() < 4. || !a.intersects(&ui.clip) {
+        return None;
     }
     let style = TextStyle::new(size).weight(weight);
     let s = s.lines().next().unwrap_or("");
@@ -192,16 +211,7 @@ fn draw_text(ui: &mut Ui, a: Rect, s: &str, size: f32, weight: Weight, c: Color,
             });
         l = ui.layout_text(&short, &style)
     }
-    let x = if mid {
-        a.center().x - l.size.x * 0.5
-    } else {
-        a.left()
-    };
-    ui.painter().text(
-        vec2(x.round(), (a.center().y - l.size.y * 0.5).round()),
-        &l,
-        c,
-    )
+    Some(l)
 }
 /// Draws clickable text that highlights and underlines on hover.
 pub fn link_text_ex(
@@ -530,7 +540,7 @@ pub fn draw_bio(
 
 pub fn title(ui: &mut Ui, s: &str) {
     let a = row(ui, 48.);
-    text(ui, a, s, 33., Weight::Bold, text_color())
+    look::rising_title(ui, a, s, 33., Weight::Bold, WHITE)
 }
 pub fn heading(ui: &mut Ui, s: &str) {
     let a = row(ui, 35.);
@@ -594,7 +604,9 @@ pub fn icon(ui: &mut Ui, key: impl Hash, a: Rect, i: Icon, label: &str, on: bool
     let acc = accent_color();
     let txt = text_color();
     let mut_c = theme.icon_color.unwrap_or_else(muted_color);
-    let c = if i == Icon::Heart { PINK } else { acc };
+    let c = if i == Icon::Heart { HEART } else { acc };
+    let click = look::since_click(ui.ctx, &r);
+    let flip = look::since_flip(ui.ctx, r.id, on, click);
     let mode = matches!(i, Icon::Shuffle | Icon::Repeat | Icon::RepeatOne);
     let mut p = ui.painter();
     if mode {
@@ -629,50 +641,80 @@ pub fn icon(ui: &mut Ui, key: impl Hash, a: Rect, i: Icon, label: &str, on: bool
         _ if mode => side.min(40.) * 0.63,
         _ => side * 0.56,
     };
-    p.icon(a.center(), size, i, mut_c.lerp(txt, h).lerp(c, t));
+    let rest = mut_c.lerp(txt, h);
+    match i {
+        Icon::Heart => touch::heart(ui, a.center(), size, t, h, rest, c, flip, on),
+        Icon::Forward => touch::skip(ui, a.center(), size, i, rest, 1., click, h, d),
+        Icon::Backward => touch::skip(ui, a.center(), size, i, rest, -1., click, h, d),
+        Icon::Shuffle => touch::shuffle(ui, a.center(), size, rest.lerp(c, t), click),
+        Icon::Repeat | Icon::RepeatOne => {
+            touch::repeat(ui, a.center(), size, i, rest.lerp(c, t), look::LEAF, r.id, click)
+        }
+        _ => {
+            let k = look::pop(ui.ctx, flip.min(click), 0.22);
+            look::swap_icon(ui, r.id, a.center(), size * k, i, rest.lerp(c, t))
+        }
+    }
     if r.hovered && !label.is_empty() {
         tooltip(ui.ctx, r.id, r.rect, label)
     }
     r.clicked()
 }
+/// The on and off switch of the app.
+pub fn switch(on: &mut bool) -> Toggle<'_> {
+    Toggle::new(on).tint(accent_color())
+}
+/// One choice out of a few. The label turns dark where the white drop is.
+pub fn choice<'a>(selected: &'a mut usize, labels: &'a [&'a str]) -> Segmented<'a> {
+    Segmented::new(selected, labels)
+        .thumb_color(text_color())
+        .track_color(Color::white(0.085))
+}
 pub fn play(ui: &mut Ui, key: impl Hash, a: Rect, on: bool, loading: bool) -> bool {
+    play_in(ui, key, a, on, loading, accent_color())
+}
+/// The play button in a colour of its own: white in the player bar, the accent
+/// everywhere else.
+pub fn play_in(
+    ui: &mut Ui,
+    key: impl Hash,
+    a: Rect,
+    on: bool,
+    loading: bool,
+    color: Color,
+) -> bool {
     let (r, h) = hit(ui, key, a, if on { tr("Pause") } else { tr("Play") });
     let d = press(ui, &r);
-    let t = ui.ctx.animate_bool(r.id.with("play"), on, Tuning::PRESS);
-    let b = a.expand(1.45 * h - 2.8 * d);
+    let t = ui.ctx.animate_bool(r.id.with("play"), on, Tuning::new(0.30, 1.));
+    let click = look::since_click(ui.ctx, &r);
+    let flip = look::since_flip(ui.ctx, r.id, on, click);
+    let k = look::pop(ui.ctx, click, 0.13);
+    let b = a.expand(1.45 * h - 2.8 * d + a.width() * 0.5 * (k - 1.));
     let theme = css::active();
     let op = theme.button_opacity.unwrap_or(1.0);
     let top = theme
         .play_bg
         .or(theme.button_active_bg)
-        .unwrap_or_else(text_color)
+        .unwrap_or(color)
         .fade(op);
     let bottom = theme
         .play_bg_bottom
         .or(theme.play_bg)
         .or(theme.button_active_bg_bottom)
         .or(theme.button_active_bg)
-        .unwrap_or(Color::hex(0xdacfff))
+        .unwrap_or(color)
         .fade(op);
     let fg = theme
         .play_color
         .or(theme.button_active_color)
         .unwrap_or_else(ink_color)
         .fade(op);
+    touch::play_ring(ui, b, flip, on, top);
     let mut p = ui.painter();
     p.shadow(b, Corner::Capsule, 12., Color::black(0.28 * op));
     p.gradient(b, Corner::Capsule, top, bottom, vec2(0.25, 1.));
     if !loading {
-        for (i, k) in [(Icon::Pause, t), (Icon::Play, 1. - t)] {
-            if k > 0.01 {
-                p.icon(
-                    a.center(),
-                    b.width() * 0.55 * (0.6 + k * 0.4),
-                    i,
-                    fg.fade(k.min(1.)),
-                )
-            }
-        }
+        touch::play_pause(ui, a.center(), b.width() * 0.55, t, flip, fg);
     } else {
         ui.in_rect(r.id.with("wait"), a.shrink(a.width() * 0.24), |ui| {
             ui.add(Spinner::new().size(a.width() * 0.52).color(fg));
@@ -683,13 +725,23 @@ pub fn play(ui: &mut Ui, key: impl Hash, a: Rect, on: bool, loading: bool) -> bo
 pub fn pill(ui: &mut Ui, key: impl Hash, a: Rect, s: &str, i: Option<Icon>, on: bool) -> bool {
     let (r, h) = hit(ui, key, a, s);
     let d = press(ui, &r);
-    let t = ui.ctx.animate_bool(r.id.with("sel"), on, Tuning::SNAP);
+    let t = ui
+        .ctx
+        .animate_bool(r.id.with("sel"), on, Tuning::new(0.40, 1.))
+        .clamp(0., 1.);
     let b = a.shrink(1.7 * d - 0.7 * h);
+    // The colour spreads from the point that was pressed.
+    let source = r.id.with("source");
+    if r.clicked() {
+        let at = ui.ctx.input.press_origin - a.min;
+        ui.ctx.set(source, at);
+    }
+    let from = a.min + ui.ctx.try_get::<Vec2>(source).unwrap_or(a.size() * 0.5);
+    let still = ui.ctx.theme.reduce_motion;
     let theme = css::active();
     let op = theme.button_opacity.unwrap_or(1.0);
     let fg_normal = theme.button_color.unwrap_or_else(text_color);
     let fg_active = theme.button_active_color.unwrap_or_else(ink_color);
-    let c = fg_normal.lerp(fg_active, t).fade(op);
     let base_top = theme
         .button_bg
         .unwrap_or_else(|| Color::white(0.13 + h * 0.1));
@@ -711,36 +763,66 @@ pub fn pill(ui: &mut Ui, key: impl Hash, a: Rect, s: &str, i: Option<Icon>, on: 
     let act_bottom = theme
         .button_active_bg_bottom
         .or(theme.button_active_bg)
-        .unwrap_or(Color::hex(0xd8ceff));
+        .unwrap_or_else(text_color);
     let border = theme
         .button_border
         .unwrap_or_else(|| Color::white(0.13 + h * 0.09))
         .fade(op);
-    let mut p = ui.painter();
-    p.gradient(
-        b,
-        Corner::Capsule,
-        norm_top.lerp(act_top, t).fade(op),
-        norm_bottom.lerp(act_bottom, t).fade(op),
-        vec2(0.1, 1.),
-    );
-    p.stroke(b, Corner::Capsule, 1., border);
+    // Icon and label, laid out once and drawn in both colours.
     let mut label = b.shrink2(vec2(8., 0.));
-    if let Some(i) = i {
+    let mark = i.map(|i| {
         let width = ui
             .ctx
             .measure(s, 14., Weight::Semibold)
             .x
             .min(b.width() - 43.);
-        ui.painter().icon(
-            vec2(b.center().x - width * 0.5 - 5., b.center().y),
-            18.,
-            i,
-            c,
-        );
         label.min.x += 23.;
+        (i, vec2(b.center().x - width * 0.5 - 5., b.center().y))
+    });
+    let line = fitted(ui, label, s, 14., Weight::Semibold);
+    let write = |p: &mut rust_glass::Painter, c: Color| {
+        if let Some((i, at)) = mark {
+            p.icon(at, 18., i, c)
+        }
+        if let Some(l) = &line {
+            let at = label.center() - l.size * 0.5;
+            p.text(vec2(at.x.round(), at.y.round()), l, c)
+        }
+    };
+    let mut p = ui.painter();
+    p.gradient(
+        b,
+        Corner::Capsule,
+        norm_top.fade(op),
+        norm_bottom.fade(op),
+        vec2(0.1, 1.),
+    );
+    p.stroke(b, Corner::Capsule, 1., border);
+    if t < 0.995 {
+        write(&mut p, fg_normal.fade(op));
     }
-    center(ui, label, s, 14., Weight::Semibold, c);
+    if t > 0.002 {
+        let far = (from.x - b.left()).abs().max((b.right() - from.x).abs()) + b.height();
+        let r = if still || t > 0.995 { far * 2. } else { far * t };
+        let shade = if still { t } else { (t * 5.).min(1.) } * op;
+        let mask = p.add_mask(
+            Rect::from_center_size(from, vec2(r * 2., r * 2.)),
+            Corner::Capsule,
+            false,
+            Default::default(),
+        );
+        p.with_mask(mask, |p| {
+            p.gradient(
+                b,
+                Corner::Capsule,
+                act_top.fade(shade),
+                act_bottom.fade(shade),
+                vec2(0.1, 1.),
+            );
+            // Labels turn over exactly where the colour has arrived.
+            write(p, fg_active.fade(shade));
+        });
+    }
     r.clicked()
 }
 pub fn action(ui: &mut Ui, label: &str, i: Icon, primary: bool) -> bool {
@@ -802,6 +884,11 @@ pub struct Art {
     wall: Option<ImageId>,
     previous: Option<ImageId>,
     since: f64,
+    /// Magnifies the next covers inside their frame: amount, then the point
+    /// looked at from -1 to 1. Used by cards that lean towards the pointer.
+    pub lens: (f32, Vec2),
+    /// Turns the next cover in space: the angles in radians.
+    pub tilt: Option<Vec2>,
 }
 impl Art {
     fn reserve(&mut self, url: &str, now: f64, avatar: bool) -> bool {
@@ -894,7 +981,17 @@ impl Art {
             self.failed.insert(u, ctx.time);
         }
     }
-    pub fn wallpaper(&mut self, ctx: &mut Context, art: Option<&ImageSet>, g: ImageId, color: u32) {
+    /// The blurred cover behind everything. A new one floods the window from
+    /// `origin`, the place its cover is shown at.
+    pub fn wallpaper(
+        &mut self,
+        ctx: &mut Context,
+        art: Option<&ImageSet>,
+        g: ImageId,
+        color: u32,
+        origin: Vec2,
+        drift: [f32; 2],
+    ) {
         let id = art.and_then(|art| {
             art.sources.iter().find_map(|s| {
                 self.images.get_mut(&s.url).map(|e| {
@@ -916,7 +1013,7 @@ impl Art {
         let t = if ctx.theme.reduce_motion {
             1.
         } else {
-            ((ctx.time - self.since) * 2.1).clamp(0., 1.) as f32
+            ((ctx.time - self.since) / look::FLOOD).clamp(0., 1.) as f32
         };
         if t < 1. {
             ctx.request_repaint()
@@ -944,30 +1041,24 @@ impl Art {
         let uv = rect(0.03, 0.06, 0.94, 0.88);
         if wall_alpha > 0.001 {
             if let Some(old) = self.previous {
-                p.image(
-                    s,
-                    0.,
-                    old,
-                    uv,
-                    Color::white((if self.wall.is_none() { 1. - t } else { 1. }) * wall_alpha),
-                )
+                let c = Color::white((if self.wall.is_none() { 1. - t } else { 1. }) * wall_alpha);
+                p.image_flood(s, old, uv, c, s.center(), 1e5, 1., drift)
             }
             if let Some(new) = self.wall {
-                p.image(
-                    s,
-                    0.,
-                    new,
-                    uv,
-                    Color::white(t * t * (3. - 2. * t) * wall_alpha),
-                )
+                if t < 1. && wall_alpha > 0.999 {
+                    look::flood(&mut p, s, new, uv, origin, t, drift)
+                } else {
+                    let t = if t < 1. { t * t * (3. - 2. * t) } else { 1. };
+                    p.image_flood(s, new, uv, Color::white(t * wall_alpha), s.center(), 1e5, 1., drift)
+                }
             }
             if self.wall.is_some() || self.previous.is_some() {
                 let ov = theme.bg_overlay_opacity.unwrap_or(1.);
                 p.gradient(
                     s,
                     0.,
-                    Color::hex(0x080714).fade(0.48 * wall_alpha * ov),
-                    Color::hex(0x080714).fade(0.75 * wall_alpha * ov),
+                    BASE_BOTTOM.fade(0.58 * wall_alpha * ov),
+                    BASE_BOTTOM.fade(0.86 * wall_alpha * ov),
                     vec2(-0.14, 1.),
                 )
             }
@@ -986,6 +1077,10 @@ impl Desk {
 
     /// Cover art drawn without UV cropping (used for flip/squash transitions)
     /// with an optional darkening shade.
+    /// A cover in the dark: `shade` is the part of its light it lost.
+    pub fn cover_shaded(&mut self, ui: &mut Ui, a: Rect, art: &ImageSet, shade: f32) {
+        self.cover_ex(ui, a, art, false, Icon::Music, false, 1., shade)
+    }
     pub fn cover_squashed(
         &mut self,
         ui: &mut Ui,
@@ -1059,7 +1154,7 @@ impl Desk {
         let corner = if round {
             Corner::Capsule
         } else {
-            Corner::Radius((a.width() * 0.17).min(42.))
+            cover_corner(a.width())
         };
         let big = a.width() > 90.;
         let url = art.pick(if a.width() > 230. {
@@ -1108,16 +1203,26 @@ impl Desk {
             ui.ctx.request_repaint()
         }
         let mut p = ui.painter();
-        if big && shade < 0.05 {
-            p.shadow(a, corner, 19., Color::black(0.38))
+        if big && (shade < 0.05 || self.art.tilt.is_some()) {
+            // A card that turns throws its shadow to the other side.
+            let lean = self.art.tilt.unwrap_or_default();
+            // What the card covers for sure, however it is turned.
+            let covered = a.shrink(a.width().min(a.height()) * if self.art.tilt.is_some() { 0.16 } else { 0.07 });
+            let a = a.translate(vec2(-lean.y, lean.x) * 60.);
+            let black = Color::black(0.38);
+            if alpha_mul >= 1. {
+                p.shadow_around(a, corner, 19., black, covered)
+            } else {
+                p.shadow(a, corner, 19., black)
+            }
         }
         if loaded.is_none() || (!instant && alpha < 1.) {
             let (hi, lo) = if fallback == Icon::Heart {
-                (0x6439ed, 0xe7beff)
+                (PINE, ACCENT)
             } else {
-                (0x50496d, 0x211e32)
+                (Color::hex(0x3a3a3a), Color::hex(0x181818))
             };
-            p.gradient(a, corner, Color::hex(hi), Color::hex(lo), vec2(0.65, 1.));
+            p.gradient(a, corner, hi, lo, vec2(0.65, 1.));
             p.icon(
                 a.center(),
                 (a.width().min(a.height()) * 0.44).max(4.),
@@ -1137,13 +1242,17 @@ impl Desk {
                 let h = aspect / target;
                 (0., (1. - h) * 0.5, 1., h)
             };
-            p.image(
-                a,
-                corner,
-                id,
-                rect(ux, uy, uw, uh),
-                WHITE.fade(alpha.min(1.)),
-            )
+            let (zoom, look) = self.art.lens;
+            let (w, h) = (uw * (1. - zoom), uh * (1. - zoom));
+            let at = (look + vec2(1., 1.)) * 0.5;
+            let uv = rect(ux + (uw - w) * at.x, uy + (uh - h) * at.y, w, h);
+            if let Some(tilt) = self.art.tilt {
+                let lit = 1. - shade;
+                let tint = Color { r: lit, g: lit, b: lit, a: alpha.min(1.) };
+                p.image_tilted(a, corner, id, uv, tint, tilt);
+                return;
+            }
+            p.image(a, corner, id, uv, WHITE.fade(alpha.min(1.)))
         }
         if shade > 0.001 {
             p.fill(a, corner, Color::black(shade));
@@ -1168,7 +1277,7 @@ impl Desk {
         let corner = if round {
             Corner::Capsule
         } else {
-            Corner::Radius((a.width() * 0.17).min(42.))
+            cover_corner(a.width())
         };
         let target_url = art.pick(if a.width() > 230. {
             520
@@ -1221,11 +1330,11 @@ impl Desk {
             );
         } else {
             let (hi, lo) = if fallback == Icon::Heart {
-                (0x6439ed, 0xe7beff)
+                (PINE, ACCENT)
             } else {
-                (0x50496d, 0x211e32)
+                (Color::hex(0x3a3a3a), Color::hex(0x181818))
             };
-            p.gradient(a, corner, Color::hex(hi), Color::hex(lo), vec2(0.65, 1.));
+            p.gradient(a, corner, hi, lo, vec2(0.65, 1.));
             p.icon(
                 a.center(),
                 (a.width().min(a.height()) * 0.44).max(4.),

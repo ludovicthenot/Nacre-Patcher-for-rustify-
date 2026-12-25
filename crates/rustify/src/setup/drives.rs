@@ -546,7 +546,7 @@ impl Drive {
 
 fn meter(ui: &mut Ui, a: Rect, fraction: f32, used: f32) {
     let color = if used >= 0.95 {
-        PINK
+        DANGER
     } else if used >= 0.9 {
         Color::hex(0xffbf63)
     } else {

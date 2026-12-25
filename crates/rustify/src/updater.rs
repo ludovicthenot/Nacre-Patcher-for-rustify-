@@ -30,12 +30,12 @@ struct ReleaseJson {
 }
 
 #[derive(Clone, Debug)]
-struct UpdateRelease {
-    version: String,
-    asset: String,
-    url: String,
-    size: u64,
-    sha256: String,
+pub(super) struct UpdateRelease {
+    pub version: String,
+    pub asset: String,
+    pub url: String,
+    pub size: u64,
+    pub sha256: String,
 }
 
 fn parse_version(raw: &str) -> (u32, u32, u32) {
@@ -182,8 +182,9 @@ fn dir_writable(dir: &Path) -> bool {
     }
 }
 
-struct DownloadProgress {
-    bytes: AtomicU64,
+#[derive(Default)]
+pub(super) struct DownloadProgress {
+    pub bytes: AtomicU64,
     paused: AtomicBool,
     cancel: AtomicBool,
 }
@@ -229,7 +230,7 @@ impl Drop for StagedUpdate {
     }
 }
 
-fn download_to_part(
+pub(super) fn download_to_part(
     release: &UpdateRelease,
     part: &Path,
     progress: &DownloadProgress,
@@ -715,6 +716,26 @@ impl Updater {
         self.check_rx.is_some()
     }
 
+    /// Puts the original app back in place of this one and starts it.
+    #[cfg(windows)]
+    pub fn restore(&mut self, ctx: &mut Context, original: PathBuf) -> bool {
+        let Ok(target) = std::env::current_exe() else {
+            return false;
+        };
+        let install = StagedInstall::ReplaceExe {
+            stage: original,
+            spawn: target.clone(),
+            target,
+            user_desktop: false,
+        };
+        self.restarting = StagedUpdate { install, cleanup: false }.install().is_ok();
+        if self.restarting {
+            ctx.host_commands
+                .push(rust_glass::context::HostCommand::Close);
+        }
+        self.restarting
+    }
+
     pub fn restarting(&self) -> bool {
         self.restarting
     }
@@ -801,15 +822,15 @@ impl Updater {
                     self.check_rx = None;
                     match result {
                         Ok(Ok(Some(release))) => {
+                            // Its installation would replace this app and take
+                            // Nacre Patcher away, so it is only told about.
                             self.status = tf(
-                                "Update available: Rustify {version}",
+                                "Rustify {version} is out. It needs a new Nacre Patcher.",
                                 &[("version", &release.version)],
                             );
-                            self.offer = Some(release);
-                            self.opened = now;
-                            self.closing_at = None;
-                            self.failed = None;
-                            self.ready = None;
+                            if self.manual {
+                                ctx.toast(Some(Icon::Download), &self.status);
+                            }
                         }
                         Ok(Ok(None)) => {
                             self.status = tr("Rustify is up to date").into();

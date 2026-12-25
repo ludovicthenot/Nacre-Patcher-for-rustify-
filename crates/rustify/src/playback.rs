@@ -48,6 +48,8 @@ pub struct Movie {
     pub video_failures: u32,
     tex: Option<ImageId>,
     last: usize,
+    /// Moment of the clip on screen, in seconds.
+    shown: f64,
 }
 impl Movie {
     pub fn busy(&self) -> bool {
@@ -109,6 +111,7 @@ impl Movie {
         self.video_retry_at = 0.;
         self.start = now;
         self.last = 0;
+        self.shown = 0.;
     }
     pub fn video_failed(&mut self, now: f64) {
         self.frames.clear();
@@ -151,39 +154,98 @@ impl Movie {
         if self.frames.is_empty() {
             return;
         }
+        // Between two pictures the display shows a mix of both, and the last
+        // ones dissolve into the first, so the clip runs smooth and endless.
+        let smooth = !ui.ctx.theme.reduce_motion && ui.ctx.quality != Quality::Low;
         if playing {
-            let dt = (ui.ctx.time - self.start) * FPS;
-            ui.ctx.request_repaint_after(Duration::from_secs_f64(
-                ((1. - dt.fract()) / FPS).max(0.005),
-            ))
+            self.shown = ui.ctx.time - self.start;
+            if smooth {
+                ui.ctx.request_repaint()
+            } else {
+                let next = 1. - (self.shown * FPS).fract();
+                ui.ctx
+                    .request_repaint_after(Duration::from_secs_f64((next / FPS).max(0.005)))
+            }
         } else {
-            self.start = ui.ctx.time - self.last as f64 / FPS
+            self.start = ui.ctx.time - self.shown
         }
-        let idx = if playing {
-            ((ui.ctx.time - self.start) * FPS) as usize % self.frames.len()
-        } else {
-            self.last
-        };
-        if idx != self.last || self.tex.is_none() {
-            self.tex = ui
-                .ctx
-                .upload_nv12(self.tex, VW, VH, self.frames[idx].clone());
-            self.last = idx
+        if playing || self.tex.is_none() {
+            let mix = clip_mix(self.shown * FPS, self.frames.len(), smooth);
+            let first = mix[0].0;
+            if smooth || first != self.last || self.tex.is_none() {
+                let frame = blend(&self.frames, &mix);
+                self.tex = ui.ctx.upload_nv12(self.tex, VW, VH, frame);
+            }
+            self.last = first
         }
         if let Some(id) = self.tex {
             let mut p = ui.painter();
-            let mask = p.add_mask(a, 30., false, Default::default());
+            let mask = p.add_mask(a, look::PANEL, false, Default::default());
             p.with_mask(mask, |p| p.video_nv12(a, id, VW, VH))
         }
     }
 }
-fn displayed_progress(position_ms: u64, duration_ms: u64, seek: Option<f32>) -> f32 {
+/// Pictures to mix at `at`, counted in pictures since the start, with weights
+/// that add up to 256.
+fn clip_mix(at: f64, len: usize, smooth: bool) -> [(usize, u32); 4] {
+    /// Pictures of the end that dissolve into the beginning.
+    const SEAM: usize = 8;
+    let at = at.max(0.);
+    if !smooth || len < 2 {
+        return [(at as usize % len.max(1), 256), (0, 0), (0, 0), (0, 0)];
+    }
+    let seam = if len >= SEAM * 4 { SEAM } else { 0 };
+    let turn = len - seam;
+    let step = at as usize % turn;
+    // Dwell a little on real pictures: less ghosting in fast scenes.
+    let f = smoothstep(0.12, 0.88, at.fract() as f32);
+    let index = |n: usize| if n < len { n } else { n - turn };
+    let (a, b) = (step + seam, index(step + seam + 1));
+    let over = if step + seam >= turn {
+        (((step + seam - turn) as f32 + at.fract() as f32) / seam as f32).min(1.)
+    } else {
+        0.
+    };
+    let part = |v: f32| (v * 256.).round() as u32;
+    let mut mix = [
+        (a, 0),
+        (b, part((1. - over) * f)),
+        ((step + seam).saturating_sub(turn), part(over * (1. - f))),
+        ((step + seam + 1).saturating_sub(turn), part(over * f)),
+    ];
+    mix[0].1 = 256 - mix[1].1 - mix[2].1 - mix[3].1;
+    mix
+}
+fn blend(frames: &[Arc<Vec<u8>>], mix: &[(usize, u32); 4]) -> Arc<Vec<u8>> {
+    let mut used = mix.iter().filter(|m| m.1 > 0);
+    let (Some(&a), Some(&b)) = (used.next(), used.next()) else {
+        let whole = mix.iter().max_by_key(|m| m.1).map_or(0, |m| m.0);
+        return frames[whole].clone();
+    };
+    let mut out = vec![0u8; frames[a.0].len()];
+    let (fa, fb) = (&frames[a.0], &frames[b.0]);
+    for ((o, x), y) in out.iter_mut().zip(fa.iter()).zip(fb.iter()) {
+        *o = ((*x as u32 * a.1 + *y as u32 * b.1 + 128) >> 8).min(255) as u8
+    }
+    for m in used {
+        for (o, x) in out.iter_mut().zip(frames[m.0].iter()) {
+            *o = (*o as u32 + ((*x as u32 * m.1) >> 8)).min(255) as u8
+        }
+    }
+    Arc::new(out)
+}
+fn displayed_progress(position_ms: u64, duration_ms: u64, seek: Option<f32>, fine: bool) -> f32 {
     if let Some(seek) = seek {
         return seek.clamp(0., 1.);
     }
     // Match the normal 8 Hz playback tick so a 60 fps lyric sweep does not
-    // redraw the distant progress bar and its glass every frame.
-    let ms = position_ms / 125 * 125;
+    // redraw the distant progress bar and its glass every frame. A line that
+    // moves with the music is drawn each frame anyway and follows exactly.
+    let ms = if fine {
+        position_ms
+    } else {
+        position_ms / 125 * 125
+    };
     (ms as f32 / duration_ms.max(1) as f32).clamp(0., 1.)
 }
 pub fn active_line(l: &lyrics::Lyrics, ms: u64) -> Option<usize> {
@@ -195,19 +257,55 @@ pub fn active_line(l: &lyrics::Lyrics, ms: u64) -> Option<usize> {
 impl Desk {
     pub fn progress(&mut self, ui: &mut Ui, a: Rect) {
         let duration = self.audio.duration_ms.max(1);
-        let mut pos = displayed_progress(self.audio.position_ms, duration, self.v.seek);
+        let shape = self.v.beat.meter.shape();
+        let mut look = self.bar_look(ui.ctx, 13.);
+        let moving = self.v.beat.meter.live > 0.;
+        // Another design grows out of the flat track.
+        let id = ui.make_id("bar-design");
+        let (was, mut since) = ui.ctx.try_get::<(usize, f64)>(id).unwrap_or((look.style.shape, f64::NEG_INFINITY));
+        if was != look.style.shape {
+            since = ui.ctx.time;
+        }
+        ui.ctx.set(id, (look.style.shape, since));
+        let grown = (ui.ctx.time - since) as f32 / 0.55;
+        if grown < 1. && !ui.ctx.theme.reduce_motion {
+            look.reach *= look::ease_out(grown);
+            ui.ctx.request_repaint();
+        }
+        let mut pos = displayed_progress(
+            self.audio.position_ms,
+            duration,
+            self.v.seek,
+            moving,
+        );
         let pad = if duration >= 3600000 { 62. } else { 46. };
         let b = sub(a, pad, 0., a.width() - 2. * pad, 32.);
+        #[cfg(test)]
+        {
+            self.v.bar_line = rect(b.left(), b.center().y - 1.5, b.width(), 3.);
+        }
+        // The crest hangs back while the cursor is moved, and swings out.
+        let x = pos * b.width();
+        let behind = ui.ctx.animate(ui.make_id("bar-lean"), x, Tuning::new(0.34, 0.6));
+        look.pull = (x - behind).clamp(-46., 46.);
+        let over = ui.ctx.input.pointer.is_some_and(|p| b.contains(p));
+        look.near = ui.ctx.animate_bool(ui.make_id("bar-near"), over, Tuning::new(0.2, 1.));
+        look.button = Some(b.center().x);
         let r = ui.in_rect("seek", b, |ui| {
             ui.add(
                 Slider::new(&mut pos, 0.0..=1.0)
                     .tracking()
                     .scale(0.52)
                     .width(b.width())
-                    .tint(WHITE)
-                    .track_color(Color::white(0.18)),
+                    .track_with(&|p, track, px, lift| {
+                        look.draw(p, track, px, lift, &shape);
+                        true
+                    }),
             )
         });
+        if r.pressed || r.released {
+            self.v.beat.meter.ripple(0.9, 0.5);
+        }
         if r.held {
             self.v.seek = Some(pos)
         }
@@ -234,7 +332,7 @@ impl Desk {
             MUTED,
         )
     }
-    fn remote_volume_locked(&self) -> bool {
+    pub fn remote_volume_locked(&self) -> bool {
         self.remote_target().is_some_and(|id| {
             self.v
                 .connect
@@ -264,15 +362,10 @@ impl Desk {
                     .map(|rv| rv.value)
             })
             .unwrap_or(self.audio.volume);
-        let (speaker, label) = if v == 0.0 {
-            (Icon::VolumeX, tr("Unmute  ·  M"))
-        } else if v < 0.5 {
-            (Icon::VolumeLow, tr("Mute  ·  M"))
-        } else {
-            (Icon::Volume, tr("Mute  ·  M"))
-        };
+        let label = if v == 0. { tr("Unmute  ·  M") } else { tr("Mute  ·  M") };
+        let kick = self.v.beat.meter.kick();
         let mute = ui.add_enabled(!locked, |ui| {
-            icon(ui, "mute", sub(a, 0., 0., 34., 34.), speaker, label, false)
+            touch::speaker(ui, "mute", sub(a, 0., 0., 34., 34.), v, kick, label)
         });
         if mute {
             self.mute()
@@ -281,6 +374,30 @@ impl Desk {
             return;
         }
         let b = sub(a, 36., 1., a.width() - 36., 32.);
+        // The track wakes up for the hand, and for the wheel and the keys.
+        let at = ui.make_id("volume-at");
+        let (was, mut since) = ui.ctx.try_get::<(f32, f64)>(at).unwrap_or((v, f64::NEG_INFINITY));
+        if (was - v).abs() > 1e-4 {
+            since = ui.ctx.time;
+        }
+        ui.ctx.set(at, (v, since));
+        let stirred = ui.ctx.time - since < 0.7;
+        if stirred {
+            ui.ctx.request_repaint();
+        }
+        let over = !locked && ui.ctx.input.pointer.is_some_and(|p| b.contains(p));
+        let mut part = |key: &str, on: bool, tuning: Tuning| {
+            let id = ui.make_id(("volume", key));
+            ui.ctx.animate_bool(id, on, tuning)
+        };
+        let swell = touch::Swell {
+            near: part("near", over, Tuning::new(0.22, 1.)).clamp(0., 1.),
+            stir: part("stir", stirred, Tuning::new(0.24, 1.)).clamp(0., 1.),
+            beat: kick,
+        };
+        let show = part("value", stirred, Tuning::new(0.30, 0.72));
+        let thumb = std::cell::Cell::new(b.center());
+        let ppp = ui.ctx.pixels_per_point;
         let changed = ui.in_rect("volume", b, |ui| {
             let mut changed = ui
                 .add_enabled(!locked, |ui| {
@@ -288,8 +405,11 @@ impl Desk {
                         Slider::new(&mut v, 0.0..=1.0)
                             .scale(0.59)
                             .width(b.width())
-                            .tint(WHITE)
-                            .track_color(Color::white(0.18)),
+                            .track_with(&|p, track, px, lift| {
+                                thumb.set(vec2(px, track.center().y));
+                                swell.draw(p, track, px, lift, ppp);
+                                true
+                            }),
                     )
                 })
                 .changed();
@@ -305,6 +425,7 @@ impl Desk {
             }
             changed
         });
+        swell.value(ui, thumb.get(), show, v);
         if changed {
             if let Some(target) = remote {
                 let now = ui.ctx.time;
@@ -325,13 +446,13 @@ impl Desk {
             }
         }
     }
-    fn expand_player(&mut self, now: f64) {
+    fn expand_player(&mut self) {
         self.v.expanded ^= true;
         if self.v.expanded {
             self.v.stage.reset = true;
             self.v.stage.jump = false;
             if self.v.pane == Pane::Lyrics {
-                self.show_mode(1, now)
+                self.show_mode(1)
             }
             self.v.pane = Pane::None;
         } else {
@@ -346,21 +467,42 @@ impl Desk {
         let width = (w * 0.37).clamp(267., 600.);
         let edge = x - width * 0.5;
         let cover = sub(a, 15., 15., 64., 64.);
+        self.v.bar_cover = cover;
+        let open = self.v.stage.open;
+        let page = ui.opacity;
         if let Some(t) = &audio.now_playing {
-            let old = self.v.bar_old.clone();
-            let sign = self.v.bar_sign;
-            let ease = if old.is_some() && !self.extra.reduce {
-                stage::phase(ui.ctx.time, self.v.bar_since, 0.34)
+            // The cover leaves for the full screen. Its place fills up again
+            // once it has arrived.
+            let shown = if open > 0. && !self.extra.reduce {
+                look::smooth((open - 0.75) / 0.25)
             } else {
                 1.
             };
-            let sliding = ease < 1. && old.is_some();
+            ui.opacity = page * shown;
+            let old = self.v.bar_old.clone();
+            let sign = self.v.bar_sign;
+            let turned = self.v.bar_cover_old.clone();
+            let waiting = self.waiting_cover();
+            let ease = if turned.is_some() && !self.extra.reduce {
+                stage::phase(ui.ctx.time, self.v.bar_cover_since, 0.34)
+            } else {
+                1.
+            };
+            let sliding = ease < 1. && turned.is_some() && waiting.is_none();
             if sliding {
                 ui.ctx.request_repaint();
             }
-            if sliding {
+            if let Some(before) = waiting {
+                // Makes room for the cover that is on its way.
+                let away = ui
+                    .ctx
+                    .animate_bool(ui.make_id("make-room"), true, Tuning::new(0.4, 1.));
+                let art = before.map(|t| t.art).unwrap_or_default();
+                let k = 1. - 0.12 * away;
+                self.cover_squashed(ui, cover.scale_from_center(k, k), &art, false, Icon::Music, 1., 0.35 * away);
+            } else if sliding {
                 if ease < 0.5 {
-                    if let Some(old) = &old {
+                    if let Some(old) = &turned {
                         let p = (ease / 0.5).clamp(0., 1.);
                         let ang = p * std::f32::consts::FRAC_PI_2;
                         let c = vec2(
@@ -377,7 +519,7 @@ impl Desk {
                         self.cover_squashed(
                             ui,
                             cb,
-                            &old.art,
+                            old,
                             false,
                             Icon::Music,
                             1.,
@@ -405,67 +547,38 @@ impl Desk {
             } else {
                 self.cover(ui, cover, &t.art, false, Icon::Music);
             }
+            ui.opacity = page;
+            if self.v.flight.is_none() {
+                let id = ui.make_id("make-room");
+                ui.ctx.set(id, rust_glass::animation::Spring::new(0.));
+            }
             if hit(ui, "full", cover, tr("Now Playing")).0.clicked() {
-                self.expand_player(ui.ctx.time)
+                self.expand_player()
             }
             let tw = edge - a.left() - if small { 95. } else { 141. };
             let title = sub(a, 92., 17., tw, 28.);
             let ar = sub(a, 92., 45., tw, 26.);
             let mut secondary = false;
-            if sliding {
-                let clip = ui.clip;
-                let base = ui.opacity;
-                let dx_old = -sign * 26. * ease;
-                let dx_new = sign * 26. * (1. - ease);
-                let old_alpha = (1. - ease).clamp(0., 1.);
-                let new_alpha = ease.clamp(0., 1.);
-                ui.clip = clip.intersect(title);
-                if let Some(old) = &old {
-                    ui.opacity = base * old_alpha;
-                    text(
-                        ui,
-                        title.translate(vec2(dx_old, 0.)),
-                        &old.title,
-                        16.,
-                        Weight::Semibold,
-                        WHITE,
-                    );
+            let age = (ui.ctx.time - self.v.bar_since) as f32;
+            let turning = old.is_some()
+                && !self.extra.reduce
+                && age < look::rise_length(&t.title).max(look::rise_length(&t.artist_names)) + 0.13;
+            if turning {
+                let lines = [
+                    (title, 16., Weight::Semibold, WHITE, 0.),
+                    (ar, 14., Weight::Regular, MUTED, 0.06),
+                ];
+                for (n, (area, size, weight, color, wait)) in lines.into_iter().enumerate() {
+                    if let Some(old) = &old {
+                        let s = if n == 0 { &old.title } else { &old.artist_names };
+                        look::rise(ui, area, s, size, weight, color, age - wait, true, sign);
+                    }
+                    let s = if n == 0 { &t.title } else { &t.artist_names };
+                    look::rise(ui, area, s, size, weight, color, age - wait - 0.07, false, sign);
                 }
-                ui.opacity = base * new_alpha;
-                text(
-                    ui,
-                    title.translate(vec2(dx_new, 0.)),
-                    &t.title,
-                    16.,
-                    Weight::Semibold,
-                    WHITE,
-                );
-                ui.clip = clip.intersect(ar);
-                if let Some(old) = &old {
-                    ui.opacity = base * old_alpha;
-                    text(
-                        ui,
-                        ar.translate(vec2(dx_old, 0.)),
-                        &old.artist_names,
-                        14.,
-                        Weight::Regular,
-                        MUTED,
-                    );
-                }
-                ui.opacity = base * new_alpha;
-                text(
-                    ui,
-                    ar.translate(vec2(dx_new, 0.)),
-                    &t.artist_names,
-                    14.,
-                    Weight::Regular,
-                    MUTED,
-                );
-                ui.opacity = base;
-                ui.clip = clip;
             } else {
                 let (r, h) = hit(ui, "title", title, &t.title);
-                text(
+                look::marquee(
                     ui,
                     title,
                     &t.title,
@@ -474,7 +587,7 @@ impl Desk {
                     WHITE.lerp(ACCENT, h),
                 );
                 if r.clicked() {
-                    self.expand_player(ui.ctx.time)
+                    self.expand_player()
                 }
                 self.v
                     .right_targets
@@ -557,13 +670,23 @@ impl Desk {
                 self.go(Route::item(LIKED))
             }
         }
-        let y = a.top() + 11.;
-        if play(
+        let y = a.top() + 8.;
+        // A new song pushes the button in its direction, a kick lights it up.
+        let pushed = (ui.ctx.time - self.v.bar_since) as f32;
+        let push = self.v.bar_sign * touch::nudge(ui, pushed);
+        let button = rect(x - 22. + push, y, 44., 44.);
+        let kick = self.v.beat.meter.kick();
+        if kick > 0.01 {
+            let halo = button.expand(1. + 3. * kick);
+            ui.painter().shadow(halo, Corner::Capsule, 11., Color::white(0.26 * kick));
+        }
+        if play_in(
             ui,
             "play",
-            rect(x - 22., y, 44., 44.),
+            button,
             audio.is_playing(),
             audio.audio_loading || self.v.pending_play.is_some(),
+            text_color(),
         ) {
             self.toggle()
         }
@@ -612,7 +735,10 @@ impl Desk {
                 }
             }
         }
-        self.progress(ui, rect(edge, a.top() + 55., width, 32.));
+        self.progress(ui, rect(edge, a.top() + 56., width, 32.));
+        let m = &mut self.v.marks;
+        m.bar = Some(rect(edge, a.top() + 58., width, 28.));
+        m.buttons = Some(rect(x - 121., a.top() + 6., 242., 48.));
         let right = a.right() - 14.;
         let start = x + width * 0.5 + 5.;
         let step = if small { 32. } else { 37. };
@@ -622,6 +748,8 @@ impl Desk {
         let start = xx - 6. - vol;
         self.dj_button(rect(start - 43., a.center().y - 19., 38., 38.));
         self.volume(ui, rect(start, a.top() + 30., vol, 34.));
+        self.v.marks.volume = Some(rect(start, a.top() + 30., vol, 34.));
+        self.v.marks.panes = Some(rect(xx, a.center().y - step * 0.5, step * 2., step));
         let items = [
             (
                 Icon::Lyrics,
@@ -635,7 +763,7 @@ impl Desk {
             if icon(ui, label, b, s, label, on) {
                 match s {
                     Icon::Lyrics if self.v.expanded => {
-                        self.show_mode(if self.v.stage.mode == 1 { 0 } else { 1 }, ui.ctx.time)
+                        self.show_mode(if self.v.stage.mode == 1 { 0 } else { 1 })
                     }
                     Icon::Lyrics => self.v.pane = if on { Pane::None } else { Pane::Lyrics },
                     _ => self.v.pane = if on { Pane::None } else { Pane::Queue },
@@ -675,6 +803,7 @@ impl Desk {
         let details_on = self.v.pane == Pane::Details;
         let connect_on = self.v.pane == Pane::Connect;
         let expanded_on = self.v.expanded;
+        let dock_on = self.extra.dock.on;
         let mut action = None;
         popup(ctx, id, home, 236., |ui| {
             let row_h = 42.;
@@ -692,12 +821,24 @@ impl Desk {
                     tr("Now Playing"),
                     expanded_on,
                 ),
+                (3, Icon::Dock, dock::NAME, dock_on),
             ] {
+                if i == 3 && !dock::POSSIBLE {
+                    continue;
+                }
                 let b = row(ui, row_h);
                 let (r, hover) = hit(ui, ("player-more-item", i), b, label);
                 ui.painter()
                     .fill(b, 13., Color::white(if on { 0.13 } else { 0.08 * hover }));
                 let color = if on { ACCENT } else { text_color() };
+                if i == 3 {
+                    // This one stays open, so the switch can be seen moving.
+                    let mut shown = on;
+                    let at = sub(b, b.width() - 58., (row_h - 32.) * 0.5, 50., 32.);
+                    if ui.in_rect("dock-switch", at, |ui| ui.add(switch(&mut shown).scale(0.72))).changed() {
+                        action = Some(i);
+                    }
+                }
                 ui.painter().icon(
                     rect(b.left() + 14., b.center().y - 10., 20., 20.).center(),
                     20.,
@@ -717,7 +858,9 @@ impl Desk {
                 }
             }
         });
-        if let Some(a) = action {
+        if action == Some(3) {
+            self.switch_dock(ctx);
+        } else if let Some(a) = action {
             ctx.set_popup(id, false);
             match a {
                 0 => {
@@ -735,7 +878,7 @@ impl Desk {
                         self.v.pane = Pane::Connect;
                     }
                 }
-                _ => self.expand_player(ctx.time),
+                _ => self.expand_player(),
             }
             ctx.request_repaint();
         }
@@ -878,7 +1021,7 @@ impl Desk {
                     let tabs = sub(b, 0., 1., b.width() - 45., 36.);
                     ui.in_rect("queue-tabs", tabs, |ui| {
                         ui.add(
-                            Segmented::new(&mut self.v.history_tab, &[tr("Queue"), tr("Recents")])
+                            choice(&mut self.v.history_tab, &[tr("Queue"), tr("Recents")])
                                 .width(tabs.width()),
                         )
                     });
@@ -908,7 +1051,7 @@ impl Desk {
                     ) {
                         self.v.pane = Pane::None;
                         self.v.expanded = true;
-                        self.show_mode(1, ui.ctx.time)
+                        self.show_mode(1)
                     }
                 }
                 if icon(
@@ -1039,7 +1182,7 @@ impl Desk {
                     })
                 } else {
                     if let Some(song) = &audio.now_playing {
-                        self.verse(ui, ui.available(), song, audio.position_ms, false, false)
+                        self.verse(ui, ui.available(), song, audio.position_ms, false, false, false)
                     } else {
                         empty(
                             ui,
@@ -1075,11 +1218,35 @@ mod tests {
         assert_eq!(active_line(&l, 1400), None)
     }
     #[test]
+    fn a_clip_loops_without_a_jump() {
+        let len = 160;
+        let weight = |at: f64| {
+            let mut w = vec![0i32; len];
+            for (n, part) in clip_mix(at, len, true) {
+                w[n] += part as i32
+            }
+            assert_eq!(w.iter().sum::<i32>(), 256, "{at}");
+            w
+        };
+        // No step of a hundredth of a picture may change the mix abruptly,
+        // over two full rounds and across both seams.
+        let mut before = weight(0.);
+        for i in 1..32_000 {
+            let now = weight(i as f64 * 0.01);
+            let change: i32 = now.iter().zip(&before).map(|(a, b)| (a - b).abs()).sum();
+            assert!(change <= 24, "{i}: {change}");
+            before = now
+        }
+        assert_eq!(clip_mix(5.7, len, false)[0], (5, 256));
+        assert_eq!(clip_mix(3.2, 1, true)[0], (0, 256));
+    }
+    #[test]
     fn progress_updates_once_per_playback_tick() {
-        assert_eq!(displayed_progress(124, 1000, None), 0.);
-        assert_eq!(displayed_progress(125, 1000, None), 0.125);
-        assert_eq!(displayed_progress(999, 1000, None), 0.875);
-        assert_eq!(displayed_progress(999, 1000, Some(0.42)), 0.42);
+        assert_eq!(displayed_progress(124, 1000, None, false), 0.);
+        assert_eq!(displayed_progress(124, 1000, None, true), 0.124);
+        assert_eq!(displayed_progress(125, 1000, None, false), 0.125);
+        assert_eq!(displayed_progress(999, 1000, None, false), 0.875);
+        assert_eq!(displayed_progress(999, 1000, Some(0.42), false), 0.42);
     }
     #[test]
     fn canvas_metadata_errors_are_retried_not_cached_missing() {

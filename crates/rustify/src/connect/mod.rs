@@ -31,7 +31,7 @@ fn timestamp() -> u64 {
 }
 
 // Only static labels and numbers. Transport errors may contain the access token.
-fn diagnostic(event: &'static str, detail: u64) {
+pub(super) fn diagnostic(event: &'static str, detail: u64) {
     use std::io::Write;
     if cfg!(test) {
         return;

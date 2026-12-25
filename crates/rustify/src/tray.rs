@@ -31,6 +31,12 @@ pub fn exiting() -> bool {
     imp::exiting()
 }
 
+/// Asks the Rustify that owns this hidden window to show itself.
+#[cfg(windows)]
+pub fn request_show(hwnd: isize) {
+    imp::request_show(hwnd)
+}
+
 #[cfg(windows)]
 pub fn request_quit(hwnd: isize) {
     imp::request_quit(hwnd)
@@ -728,6 +734,7 @@ mod imp {
     const TRAY_ID: u32 = 1;
     const CALLBACK: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 1;
     const QUIT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 2;
+    const SHOW: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 3;
     const SUBCLASS_ID: usize = 2;
 
     static HWND_RAW: AtomicIsize = AtomicIsize::new(0);
@@ -885,8 +892,18 @@ mod imp {
         }
     }
 
+    /// Whoever asks to quit wants it to happen, so it does not depend on one
+    /// way: the window closes, the app itself looks at the command, and when
+    /// both are stuck the process ends.
     fn quit(raw: isize) {
-        EXITING.store(true, Ordering::Relaxed);
+        if !EXITING.swap(true, Ordering::Relaxed) {
+            let _ = std::thread::Builder::new().name("quit".into()).spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(4));
+                use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+                let _ = unsafe { TerminateProcess(GetCurrentProcess(), 0) };
+            });
+        }
+        push(Command::Quit);
         let _ = unsafe { PostMessageW(Some(hwnd(raw)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
     }
 
@@ -907,8 +924,11 @@ mod imp {
             return LRESULT(0);
         }
         if msg == QUIT {
-            EXITING.store(true, Ordering::Relaxed);
-            let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
+            quit(window.0 as isize);
+            return LRESULT(0);
+        }
+        if msg == SHOW {
+            show_window(window.0 as isize);
             return LRESULT(0);
         }
         let taskbar = TASKBAR_CREATED.load(Ordering::Relaxed);
@@ -992,6 +1012,10 @@ mod imp {
 
     pub fn exiting() -> bool {
         EXITING.load(Ordering::Relaxed)
+    }
+
+    pub fn request_show(raw: isize) {
+        let _ = unsafe { PostMessageW(Some(hwnd(raw)), SHOW, WPARAM(0), LPARAM(0)) };
     }
 
     pub fn request_quit(raw: isize) {

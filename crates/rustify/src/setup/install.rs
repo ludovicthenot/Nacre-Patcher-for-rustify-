@@ -11,11 +11,13 @@ use windows::{
     core::{Interface, GUID, HSTRING},
     Win32::{System::Com::*, UI::Shell::*},
 };
-use windows_registry::{Transaction, CURRENT_USER};
+pub(super) use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Programs};
+pub(super) use windows_registry::CURRENT_USER;
+use windows_registry::{Key, Transaction};
 
-const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Rustify";
+pub(super) const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Rustify";
 const TRAILER: &[u8; 16] = b"Rustify.Setup.v1";
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+pub(super) type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub fn is_setup(file: &mut File) -> io::Result<bool> {
     let mut tail = [0; TRAILER.len()];
@@ -39,7 +41,7 @@ fn copy_payload(source: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-fn folder(id: &GUID) -> Result<PathBuf> {
+pub(super) fn folder(id: &GUID) -> Result<PathBuf> {
     unsafe {
         let ptr = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None)?;
         let path = ptr.to_string();
@@ -93,19 +95,19 @@ pub fn sync_version(exe: &Path) -> bool {
     true
 }
 
-struct Apartment;
+pub(super) struct Apartment;
 impl Drop for Apartment {
     fn drop(&mut self) {
         unsafe { CoUninitialize() }
     }
 }
 
-fn apartment() -> Result<Apartment> {
+pub(super) fn apartment() -> Result<Apartment> {
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
     Ok(Apartment)
 }
 
-fn shortcut(path: &Path, exe: &Path, create: bool) -> Result<bool> {
+pub(super) fn shortcut(path: &Path, exe: &Path, create: bool) -> Result<bool> {
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         let file: IPersistFile = link.cast()?;
@@ -136,6 +138,24 @@ fn shortcut(path: &Path, exe: &Path, create: bool) -> Result<bool> {
         }
         Ok(create)
     }
+}
+
+/// Tells Windows where the app is and how it is removed.
+pub(super) fn register(key: &Key, exe: &Path) -> Result<()> {
+    let dir = exe.parent().ok_or("no folder")?;
+    key.set_string("DisplayName", "Rustify")?;
+    key.set_string("Publisher", "Rustify")?;
+    key.set_string("DisplayVersion", CURRENT_VERSION)?;
+    key.set_string("InstallLocation", dir.to_string_lossy())?;
+    key.set_string("DisplayIcon", format!("\"{}\",0", exe.display()))?;
+    key.set_string(
+        "UninstallString",
+        format!("\"{}\" --uninstall", exe.display()),
+    )?;
+    key.set_u32("EstimatedSize", exe.metadata()?.len().div_ceil(1024) as u32)?;
+    key.set_u32("NoModify", 1)?;
+    key.set_u32("NoRepair", 1)?;
+    Ok(())
 }
 
 struct Locations {
@@ -205,18 +225,7 @@ impl Locations {
                     created.push(link);
                 }
             }
-            key.set_string("DisplayName", "Rustify")?;
-            key.set_string("Publisher", "Rustify")?;
-            key.set_string("DisplayVersion", CURRENT_VERSION)?;
-            key.set_string("InstallLocation", dir.to_string_lossy())?;
-            key.set_string("DisplayIcon", format!("\"{}\",0", exe.display()))?;
-            key.set_string(
-                "UninstallString",
-                format!("\"{}\" --uninstall", exe.display()),
-            )?;
-            key.set_u32("EstimatedSize", exe.metadata()?.len().div_ceil(1024) as u32)?;
-            key.set_u32("NoModify", 1)?;
-            key.set_u32("NoRepair", 1)?;
+            register(&key, &exe)?;
             key.set_u32("DesktopShortcut", self.desktop.is_some() as u32)?;
             drop(key);
             txn.commit()?;
@@ -321,6 +330,7 @@ fn remove_installed() -> Result<()> {
         fs::rename(retired, exe)?;
         return Err(e.into());
     }
+    let _ = fs::remove_file(exe.with_file_name(super::patch::ORIGINAL));
     for path in std::iter::once(&locations.menu).chain(locations.desktop.iter()) {
         let _ = shortcut(path, &exe, false);
     }

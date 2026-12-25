@@ -53,6 +53,8 @@ pub struct StreamDecoder {
     pub(crate) rate: u32,
     pub(crate) channels: usize,
     pub(crate) duration_ms: u64,
+    /// Brings the song to the loudness that all others have.
+    pub(crate) level: f32,
 }
 
 impl StreamDecoder {
@@ -61,7 +63,14 @@ impl StreamDecoder {
         Self::open(Box::new(file), &extension_of(path))
     }
 
-    pub fn cached(file: File) -> Result<Self, String> {
+    pub fn cached(mut file: File) -> Result<Self, String> {
+        let mut head = Vec::new();
+        file.by_ref().take(crate::ogg::LOUDNESS_END as u64).read_to_end(&mut head).map_err(|e| e.to_string())?;
+        file.rewind().map_err(|e| e.to_string())?;
+        Ok(Self { level: crate::ogg::level(&head), ..Self::stored(file)? })
+    }
+
+    fn stored(file: File) -> Result<Self, String> {
         let mut source = MediaSourceStream::new(Box::new(file), Default::default());
         let mut header = [0; 27];
         source.read_exact(&mut header).map_err(|e| e.to_string())?;
@@ -102,7 +111,8 @@ impl StreamDecoder {
             let (start, end) = crate::ogg::ogg_stream_bounds(&data)?;
             (start..end, "ogg")
         };
-        Self::open(Box::new(Cursor::new(AudioBytes(data, range))), ext)
+        let level = crate::ogg::level(&data);
+        Ok(Self { level, ..Self::open(Box::new(Cursor::new(AudioBytes(data, range))), ext)? })
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -146,6 +156,7 @@ impl StreamDecoder {
             rate: 0,
             channels: 0,
             duration_ms: 0,
+            level: crate::ogg::level(&[]),
         };
         if !stream.advance()? {
             return Err("decoded zero audio samples".into());
@@ -386,5 +397,33 @@ mod tests {
                 assert!((count as u64 / 2).abs_diff(220500 - frame) < 2500);
             }
         }
+    }
+
+    #[test]
+    #[ignore = "measures the songs in the folder NACRE_SONGS"]
+    fn real_songs_come_out_alike() {
+        let dir = std::env::var("NACRE_SONGS").unwrap();
+        let songs = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "ogg"));
+        let (mut plain, mut even) = (Vec::new(), Vec::new());
+        for path in songs.take(24) {
+            let mut song = StreamDecoder::cached(File::open(path).unwrap()).unwrap();
+            // The mean of what is not much quieter than the rest.
+            let mut parts = Vec::new();
+            while song.advance().unwrap() {
+                let s = song.samples();
+                parts.push(s.iter().map(|v| v * v).sum::<f32>() / s.len().max(1) as f32);
+            }
+            parts.sort_by(f32::total_cmp);
+            let loud = &parts[parts.len() / 3..];
+            let db = 10. * (loud.iter().sum::<f32>() / loud.len() as f32).log10();
+            plain.push(db);
+            even.push(db + 20. * song.level.log10());
+        }
+        let about = |v: &[f32]| {
+            let mean = v.iter().sum::<f32>() / v.len() as f32;
+            (mean, (v.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / v.len() as f32).sqrt())
+        };
+        eprintln!("{} songs, mean and spread in dB: {:.1?} plain, {:.1?} even", plain.len(), about(&plain), about(&even));
+        assert!(about(&even).1 < about(&plain).1);
     }
 }

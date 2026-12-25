@@ -634,7 +634,7 @@ impl Desk {
             Edit { uri, folder, .. } if !uri.is_empty() && !*folder => 300.,
             Edit { .. } => 200.,
             Delete(..) | Clear => 206.,
-            _ => (content + pad * 2. + 2.).clamp(62., ctx.screen.height() - 24.),
+            _ => (content + pad * 2. + 2.).clamp(62., (ctx.screen.height() - 24.).max(62.)),
         };
         (w, h, pad)
     }
@@ -686,7 +686,7 @@ impl Desk {
                 let list_h = (rows as f32 * ROW_H).min(ROW_H * 9.);
                 let back = if pick.folder.is_some() { 34. } else { 0. };
                 let h = MENU_PAD * 2. + 42. + back + ROW_H + 10. + list_h + 4.;
-                vec2(PICK_W, h.clamp(220., ctx.screen.height() - 24.))
+                vec2(PICK_W, h.clamp(220., (ctx.screen.height() - 24.).max(220.)))
             }
         }
     }
@@ -978,12 +978,12 @@ impl Desk {
                                 let item = b.shrink(down * 1.5);
                                 let danger = entry.danger;
                                 let icon_color = if danger || entry.icon == Icon::Heart {
-                                    PINK
+                                    HEART
                                 } else {
                                     MUTED.lerp(WHITE, hv)
                                 };
                                 let text_color = if danger {
-                                    PINK
+                                    HEART
                                 } else {
                                     WHITE.lerp(MUTED, 0.08 * (1. - hv))
                                 };
@@ -1462,7 +1462,7 @@ impl Desk {
                             } else {
                                 Icon::Music
                             };
-                            let ic = if is_liked { PINK } else { MUTED.lerp(WHITE, h) };
+                            let ic = if is_liked { HEART } else { MUTED.lerp(WHITE, h) };
                             ui.painter()
                                 .icon(vec2(b.left() + 19., b.center().y), 17., icon, ic);
                             let c = MUTED.lerp(WHITE, h);
@@ -1513,7 +1513,7 @@ fn submenu_row(ui: &mut Ui, label: &str, icon: Option<Icon>, danger: bool) -> Su
     let (r, h) = hit(ui, ("submenu-row", label), b, label);
     let down = press(ui, &r);
     let item = b.shrink(down * 1.5);
-    let color = if danger { PINK } else { MUTED.lerp(WHITE, h) };
+    let color = if danger { DANGER } else { MUTED.lerp(WHITE, h) };
     let mut p = ui.painter();
     p.fill(item, 12., Color::white(0.105 * h));
     p.stroke(item, 12., 1., Color::white(0.075 * h));
@@ -1533,7 +1533,7 @@ fn submenu_row(ui: &mut Ui, label: &str, icon: Option<Icon>, danger: bool) -> Su
         label,
         14.5,
         Weight::Medium,
-        if danger { PINK } else { WHITE },
+        if danger { DANGER } else { WHITE },
     );
     SubRow {
         clicked: r.clicked(),

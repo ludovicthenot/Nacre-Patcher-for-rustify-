@@ -4,7 +4,7 @@
 
 use rustify_audio::{DecodedAudio, Player as AudioOutput, StreamDecoder};
 pub use rustify_audio::{EQ_BANDS, EQ_FREQUENCIES, EQ_MAX_DB};
-pub use rustify_audio::{eq::{EqConfig, EqEffect, EqShared, BASIC, PRO_FREQ}, Spectrum};
+pub use rustify_audio::{eq::{EqConfig, EqEffect, EqShared, BASIC, PRO_FREQ}, Pulse, Spectrum};
 use rustify_core::catalog::{self, Track};
 use rustify_core::{ApiClient, AudioCache, AuthSession, SpClient, SpotifyError};
 
@@ -14,6 +14,18 @@ const MAX_AUTO_SKIPS: u8 = 8;
 
 fn license_restricted(err: &SpotifyError) -> bool {
     matches!(err, SpotifyError::Status { status, .. } if *status == 403)
+}
+
+/// Milliseconds the end of a track should overlap the next one, or `None`
+/// when it is too early, too late or either track is too short for it.
+fn overlap_ms(crossfade: u64, pos: u64, duration: u64, next: u64) -> Option<u64> {
+    const SHORTEST: u64 = 400;
+    let left = duration.saturating_sub(pos);
+    (crossfade > 0
+        && (SHORTEST..=crossfade).contains(&left)
+        && duration >= crossfade * 3
+        && next >= crossfade * 3)
+        .then_some(left)
 }
 
 fn relinked_uris() -> &'static Mutex<HashMap<String, String>> {
@@ -112,7 +124,7 @@ impl Default for PlayerState {
             paused: false,
             position_ms: 0,
             duration_ms: 0,
-            volume: 0.8,
+            volume: 0.5,
             finished_serial: 0,
             empty_next_serial: 0,
             error_serial: 0,
@@ -158,6 +170,10 @@ pub enum PlayerCommand {
     Previous,
     SeekMs(u64),
     SetVolume(f32),
+    /// How long the end of a track overlaps the next one, in milliseconds.
+    SetCrossfade(u64),
+    /// All songs get about the same loudness.
+    SetEven(bool),
     SetEqualizer {
         enabled: bool,
         gains: [f32; EQ_BANDS],
@@ -273,12 +289,25 @@ impl Player {
         self.send(PlayerCommand::SetVolume(volume));
     }
 
+    pub fn set_crossfade(&self, secs: u8) {
+        self.send(PlayerCommand::SetCrossfade(secs as u64 * 1000));
+    }
+
+    pub fn set_even(&self, on: bool) {
+        self.send(PlayerCommand::SetEven(on));
+    }
+
     pub fn set_equalizer(&self, enabled: bool, gains: [f32; EQ_BANDS]) {
         self.eq.set(enabled, &gains);
     }
 
     pub fn equalizer(&self) -> &EqShared {
         &self.eq
+    }
+
+    /// The sound for a reader on another thread.
+    pub fn sound(&self) -> Arc<EqShared> {
+        self.eq.clone()
     }
 
     pub fn toggle_shuffle(&self) {
@@ -926,6 +955,12 @@ struct Engine {
     queue: QueueModel,
     state: PlayerState,
     player: Option<AudioOutput>,
+    /// Earlier tracks that are still fading out under the current one.
+    tails: Vec<AudioOutput>,
+    crossfade_ms: u64,
+    even: bool,
+    /// Track that takes over from the one fading out, and for how long.
+    overlap: Option<(String, Duration)>,
     pending: Option<Track>,
     pending_seek: Option<u64>,
     transfer_sync: Option<(Instant, u64, String)>,
@@ -998,6 +1033,10 @@ impl Engine {
             queue: QueueModel::new(),
             state,
             player: None,
+            tails: Vec::new(),
+            crossfade_ms: 0,
+            even: true,
+            overlap: None,
             pending: None,
             pending_seek: None,
             transfer_sync: None,
@@ -1302,9 +1341,47 @@ impl Engine {
     }
 
     fn fade_player(&mut self) {
+        self.hush_tails();
         if let Some(player) = self.player.take() {
             player.fade_out(Duration::from_millis(190));
         }
+        for tail in self.tails.drain(..) {
+            tail.fade_out(Duration::from_millis(190));
+        }
+    }
+
+    /// Cuts an overlap short, without a click, after a user action.
+    fn hush_tails(&mut self) {
+        for tail in &self.tails {
+            tail.release(Duration::ZERO);
+        }
+    }
+
+    /// Length of the overlap to start now, once the next track is ready to
+    /// play without waiting for the network.
+    fn overlap_now(&self, pos: u64, duration_ms: u64) -> Option<(String, Duration)> {
+        let current = self.state.now_playing.as_ref()?;
+        if !self.state.playing
+            || !self.queue.auto_advance
+            || self.queue.repeat == RepeatMode::Track
+            || current.narration.is_some()
+        {
+            return None;
+        }
+        let next = self.queue.upcoming(1).into_iter().next()?.track;
+        if next.narration.is_some() || !next.is_playable() {
+            return None;
+        }
+        let ms = overlap_ms(self.crossfade_ms, pos, duration_ms, next.duration_ms)?;
+        let ready = rustify_core::local_files::is_local_uri(&next.uri) || {
+            let resolved = if next.uri.starts_with("spotify:track:") {
+                relinked_uris().lock().ok()?.get(&next.uri).cloned()?
+            } else {
+                next.uri.clone()
+            };
+            self.cache.open(&resolved).is_some()
+        };
+        ready.then(|| (next.uri, Duration::from_millis(ms)))
     }
 
     fn fail(&mut self, message: String) {
@@ -1449,7 +1526,8 @@ impl Engine {
     fn play_stream(&mut self, track: Track, format: u32, audio: StreamDecoder) {
         let sample_rate = audio.sample_rate();
         let output = AudioOutput::play_decoder(
-            audio, track.duration_ms, self.output.as_deref(), self.eq.clone(), self.state.volume,
+            audio, track.duration_ms, self.output.as_deref(), self.eq.clone(), self.state.volume, self.even,
+            self.overlap.take().filter(|o| o.0 == track.uri).map(|o| o.1),
         );
         self.start_output(output, track.duration_ms, format, sample_rate);
     }
@@ -1494,9 +1572,12 @@ impl Engine {
     fn begin_track(&mut self, track: Track) -> Track {
         self.dj_levels.clear();
         self.state.dj_level = 0.;
+        // The previous track is still sounding during an overlap, so playback
+        // never appears to stop.
+        let overlap = self.overlap.as_ref().is_some_and(|o| o.0 == track.uri);
         self.state.now_playing = Some(track.clone());
-        self.state.audio_loading = true;
-        self.state.playing = false;
+        self.state.audio_loading = !overlap;
+        self.state.playing = overlap;
         self.state.paused = false;
         self.state.position_ms = self.pending_seek.unwrap_or_default().min(track.duration_ms);
         self.state.duration_ms = track.duration_ms;
@@ -1645,8 +1726,18 @@ impl Engine {
                 self.sync_queue_state();
                 self.publish();
             }
+            PlayerCommand::SetCrossfade(ms) => self.crossfade_ms = ms.min(12_000),
+            PlayerCommand::SetEven(on) => {
+                self.even = on;
+                for sound in self.player.iter().chain(&self.tails) {
+                    sound.set_volume(self.state.volume, on);
+                }
+            }
             PlayerCommand::SetVolume(v) => {
                 self.state.volume = v.clamp(0.0, 1.5);
+                for tail in &self.tails {
+                    tail.set_volume(self.state.volume, self.even);
+                }
                 self.publish();
             }
             PlayerCommand::SetEqualizer { enabled, gains } => {
@@ -1680,6 +1771,7 @@ impl Engine {
             PlayerCommand::SetOutput(id) => {
                 if self.output == id { return false; }
                 self.output = id;
+                self.hush_tails();
                 if let Some(stream) = self.player.take() {
                     self.pending_seek = Some(stream.position_ms());
                     stream.fade_out(Duration::from_millis(120));
@@ -1843,7 +1935,9 @@ impl Engine {
 
     fn run_active(&mut self, duration_ms: u64) {
         let mut warmed = false;
+        let mut overlap_check = Instant::now();
         loop {
+            self.tails.retain(|tail| !tail.is_silent());
             // Drain pending commands.
             loop {
                 let cmd = match self.rx.try_recv() {
@@ -1858,6 +1952,7 @@ impl Engine {
                     PlayerCommand::SetPaused(paused) => {
                         if let Some(player) = self.player.as_ref() {
                             if paused { player.pause(); } else { player.resume(); }
+                            if paused { self.hush_tails(); }
                             self.state.paused = paused;
                             self.state.playing = !paused;
                             self.publish();
@@ -1870,6 +1965,9 @@ impl Engine {
                             None
                         };
                         if let Some(running) = toggled {
+                            if !running {
+                                self.hush_tails();
+                            }
                             self.state.paused = !running;
                             self.state.playing = running;
                             self.publish();
@@ -1878,7 +1976,10 @@ impl Engine {
                     PlayerCommand::SetVolume(v) => {
                         self.state.volume = v.clamp(0.0, 1.5);
                         if let Some(player) = self.player.as_ref() {
-                            player.set_volume(self.state.volume);
+                            player.set_volume(self.state.volume, self.even);
+                        }
+                        for tail in &self.tails {
+                            tail.set_volume(self.state.volume, self.even);
                         }
                         self.publish();
                     }
@@ -2028,6 +2129,24 @@ impl Engine {
                 self.player = None;
                 return;
             }
+            if self.crossfade_ms > 0 && overlap_check.elapsed() >= Duration::from_millis(100) {
+                overlap_check = Instant::now();
+                if let Some((uri, time)) = self.overlap_now(pos, duration_ms) {
+                    if let Some(next) = self.queue.next_track(true) {
+                        if let Some(player) = self.player.take() {
+                            player.release(time);
+                            self.tails.push(player);
+                        }
+                        self.overlap = (next.uri == uri).then_some((uri, time));
+                        self.state.finished_serial = self.state.finished_serial.wrapping_add(1);
+                        self.sync_queue_state();
+                        self.pending = Some(next);
+                        self.pending_auto = true;
+                        self.pending_seek = None;
+                        return;
+                    }
+                }
+            }
             let changed = self.state.position_ms != pos;
             self.state.position_ms = pos;
             if !self.dj_levels.is_empty() {
@@ -2053,6 +2172,7 @@ impl Engine {
         loop {
             // Wait for work while idle.
             if self.player.is_none() && self.pending.is_none() {
+                self.fade_player();
                 match self.rx.recv() {
                     Ok(PlayerCommand::TogglePause) => {
                         if let Some(track) = self.state.now_playing.clone() {
@@ -2111,6 +2231,18 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn overlap_starts_only_when_both_tracks_can_carry_it() {
+        use super::overlap_ms;
+        assert_eq!(overlap_ms(4000, 176_000, 180_000, 200_000), Some(4000));
+        // A next track that got ready late still gets a shorter overlap.
+        assert_eq!(overlap_ms(4000, 178_500, 180_000, 200_000), Some(1500));
+        assert_eq!(overlap_ms(4000, 175_000, 180_000, 200_000), None);
+        assert_eq!(overlap_ms(4000, 179_800, 180_000, 200_000), None);
+        assert_eq!(overlap_ms(0, 178_000, 180_000, 200_000), None);
+        assert_eq!(overlap_ms(4000, 7_000, 10_000, 200_000), None);
+        assert_eq!(overlap_ms(4000, 178_000, 180_000, 9_000), None);
+    }
     use super::*;
     use rustify_core::catalog::Track;
 

@@ -103,7 +103,7 @@ pub fn save_liked(tracks: &[Track]) {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
-    /// 0.0..=1.0 output volume.
+    /// The output volume as a plain factor, see [`volume_from_stored`].
     pub volume: f32,
     pub shuffle: bool,
     /// "off" | "context" | "track"
@@ -121,6 +121,23 @@ pub struct Preferences {
     #[serde(default)]
     pub local_folders: Vec<String>,
 }
+
+/// Where the volume control stands for a stored volume. The original app keeps
+/// the volume as a plain factor and knows no even loudness, so that is what is
+/// stored: going back to it is never a shock for the ears.
+pub fn volume_from_stored(stored: f32) -> f32 {
+    // Nobody has touched the volume the original starts with, which is loud.
+    if stored == 0.8 {
+        return 0.5;
+    }
+    (stored.max(0.) / USUAL_LEVEL).cbrt().min(1.)
+}
+/// The other way round, see [`volume_from_stored`].
+pub fn volume_to_stored(volume: f32) -> f32 {
+    volume.clamp(0., 1.).powi(3) * USUAL_LEVEL
+}
+/// How much an even loudness turns most songs down.
+const USUAL_LEVEL: f32 = 0.355;
 
 impl Default for Preferences {
     fn default() -> Self {
@@ -215,5 +232,14 @@ mod tests {
         assert_eq!(loaded.last_account, "listener");
         assert_eq!(loaded.last_track_uri, "spotify:track:test");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_volume_survives_a_way_back_to_the_original() {
+        assert_eq!(volume_from_stored(Preferences::default().volume), 0.5);
+        for v in [0., 0.05, 0.5, 1.] {
+            assert!((volume_from_stored(volume_to_stored(v)) - v).abs() < 1e-4);
+        }
+        assert!((volume_from_stored(0.0366) - 0.469).abs() < 0.001 && volume_from_stored(0.9) == 1.);
     }
 }

@@ -9,9 +9,14 @@ use crate::context::{Cursor, Response, Sense};
 use crate::geometry::{Rect, smoothstep, vec2};
 use crate::input::Key;
 use crate::material::Corner;
+use crate::paint::Painter;
 use crate::text::{TextStyle, Weight};
 use crate::ui::{Ui, Widget};
 use crate::widgets::thumb::{load_thumb, store_thumb, thumb_glass, thumb_rect};
+
+/// Draws a track. Gets its rectangle, the x position of the thumb and how far
+/// the thumb is lifted, 0 to 1. Returns whether it drew a thumb of its own.
+pub type TrackPaint<'a> = &'a dyn Fn(&mut Painter, Rect, f32, f32) -> bool;
 
 /// Slider with a droplet thumb. While held the thumb is a clear lens, so the
 /// end of the filled track stays visible under the finger.
@@ -25,17 +30,23 @@ pub struct Slider<'a> {
     knob: Option<Color>,
     track: Option<Color>,
     tracking: bool,
+    paint: Option<TrackPaint<'a>>,
 }
 
 impl<'a> Slider<'a> {
     /// Creates a slider for `value` within `range`.
     pub fn new(value: &'a mut f32, range: RangeInclusive<f32>) -> Self {
-        Self { value, range, step: None, width: None, scale: 1.0, tint: None, knob: None, track: None, tracking: false }
+        Self { value, range, step: None, width: None, scale: 1.0, tint: None, knob: None, track: None, tracking: false, paint: None }
     }
     /// Follow a moving clock at the host's cadence without restarting the
     /// spring for every small update. Presses and large seeks still animate.
     pub fn tracking(mut self) -> Self {
         self.tracking = true;
+        self
+    }
+    /// Draws the track, and the thumb if it wants to, with `paint` instead.
+    pub fn track_with(mut self, paint: TrackPaint<'a>) -> Self {
+        self.paint = Some(paint);
         self
     }
     /// Snap to multiples of `s`.
@@ -144,9 +155,14 @@ impl Widget for Slider<'_> {
         let glass = thumb_glass(ui.ctx, thumb, &f, knob, k);
         let step = self.step;
         let mut p = ui.painter();
-        p.fill(track, Corner::Circular(track_h), track_c);
-        let fill = Rect { min: track.min, max: vec2(px.max(track.min.x + track_h), track.max.y) };
-        p.fill(fill, Corner::Circular(track_h), accent);
+        let mut own_thumb = false;
+        if let Some(paint) = self.paint {
+            own_thumb = paint(&mut p, track, px, f.lift.clamp(0.0, 1.0));
+        } else {
+            p.fill(track, Corner::Circular(track_h), track_c);
+            let fill = Rect { min: track.min, max: vec2(px.max(track.min.x + track_h), track.max.y) };
+            p.fill(fill, Corner::Circular(track_h), accent);
+        }
         if let Some(s) = step {
             let n = (span / s).round() as i32;
             if (1..=12).contains(&n) {
@@ -161,7 +177,9 @@ impl Widget for Slider<'_> {
                 }
             }
         }
-        p.glass(&glass);
+        if !own_thumb {
+            p.glass(&glass);
+        }
         ui.focus_ring(r.id, thumb, Corner::Capsule);
         r
     }

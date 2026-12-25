@@ -1,0 +1,488 @@
+//! Nacre Dock: a small player at the top edge of the screen, over every other
+//! program. At rest it shows the song. Under the pointer it opens and offers
+//! the controls. It runs on a thread and in a window of its own, is drawn
+//! without the graphics card, and draws only what changed.
+use super::*;
+use rustify_player::EqShared;
+use std::{
+    collections::VecDeque,
+    sync::{
+        atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering},
+        Mutex,
+    },
+};
+
+mod face;
+#[cfg(windows)]
+mod scene;
+#[cfg(windows)]
+mod window;
+
+/// The choices of the person.
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Options {
+    pub on: bool,
+    /// Screenshots and recordings show the dock too.
+    pub captured: bool,
+    /// What it does over a full-screen app. It stays over games, and over a
+    /// film it comes out when the pointer touches the edge, unless this is
+    /// [`STAY`] or [`HIDE`].
+    pub full: usize,
+    /// [`GLASS`], [`ARTWORK`] or [`PLAIN`].
+    pub material: usize,
+    /// The color of the body. Without one it has its own dark tone.
+    pub color: Option<u32>,
+    /// How much the glass lets through, from 0 to 1.
+    pub clear: f32,
+    /// How far the body flows along the edge of the screen, from 0 to 1.
+    pub flow: f32,
+    /// Size of everything. 1 is the usual one.
+    pub size: f32,
+    /// What it shows at rest: [`BOTH`], [`NAME_ONLY`] or [`WAVES`].
+    pub rest: usize,
+    /// The keys that open it from anywhere: a number in [`KEYS`].
+    pub keys: usize,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            on: false,
+            captured: false,
+            full: 0,
+            material: GLASS,
+            color: None,
+            clear: 0.5,
+            flow: 0.6,
+            size: 1.,
+            rest: BOTH,
+            keys: 0,
+        }
+    }
+}
+impl Options {
+    /// The same choices with every number in its range.
+    pub fn sound(mut self) -> Self {
+        let part = |v: f32, usual: f32| if v.is_finite() { v.clamp(0., 1.) } else { usual };
+        (self.clear, self.flow) = (part(self.clear, 0.5), part(self.flow, 0.6));
+        self.size = if self.size.is_finite() { self.size.clamp(SIZES.0, SIZES.1) } else { 1. };
+        self
+    }
+}
+pub const STAY: usize = 1;
+pub const HIDE: usize = 2;
+/// Bends and blurs what is behind it.
+pub const GLASS: usize = 0;
+/// Takes the colors of the cover.
+pub const ARTWORK: usize = 1;
+/// One color that nothing shines through.
+pub const PLAIN: usize = 2;
+pub const BOTH: usize = 0;
+pub const NAME_ONLY: usize = 1;
+pub const WAVES: usize = 2;
+/// Key combinations that open the dock, also in a game that holds the mouse:
+/// name, whether Shift is part of it besides Ctrl, whether Alt is, and the key.
+pub const KEYS: [(&str, bool, bool, u32); 2] = [("Ctrl+Alt+N", false, true, b'N' as u32), ("Ctrl+F8", false, false, 0x77)];
+const SIZES: (f32, f32) = (0.85, 1.3);
+/// Colors to choose from without the picker.
+const COLORS: [u32; 6] = [0x0c0c0e, 0x3b1d5c, 0x12355b, 0x0f4a3c, 0x5c1d33, 0x5a3512];
+
+/// Whether this system can show the dock.
+pub const POSSIBLE: bool = cfg!(windows);
+
+/// What a hand did in the dock.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Command {
+    Toggle,
+    Next,
+    Previous,
+    /// In milliseconds.
+    Seek(u64),
+    Volume(f32),
+    Mute,
+    Like,
+    /// Brings the window of Rustify to the front.
+    Show,
+}
+
+/// Everything the dock shows, except the sound and the cover.
+#[derive(Clone, Default)]
+pub struct State {
+    pub uri: String,
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+    pub loading: bool,
+    pub liked: bool,
+    pub can_like: bool,
+    /// Another device plays, so there is no sound to look at.
+    pub elsewhere: bool,
+    pub duration: u64,
+    /// Where the song was at the moment `at`.
+    pub position: u64,
+    pub at: Option<Instant>,
+    pub volume: f32,
+    /// The device does not let its volume be changed.
+    pub locked: bool,
+    pub style: meter::Style,
+    pub color: Option<u32>,
+    /// Counts the pictures of the cursor.
+    pub cursor: u32,
+    pub still: bool,
+    pub theme: css::CustomTheme,
+    pub options: Options,
+}
+impl State {
+    pub fn song(&self) -> bool {
+        !self.uri.is_empty()
+    }
+    pub fn position_now(&self) -> u64 {
+        let gone = match self.at {
+            Some(at) if self.playing => at.elapsed().as_millis() as u64,
+            _ => 0,
+        };
+        (self.position + gone).min(self.duration)
+    }
+    fn alike(&self, o: &State) -> bool {
+        self.uri == o.uri
+            && self.title == o.title
+            && self.artist == o.artist
+            && self.playing == o.playing
+            && self.loading == o.loading
+            && self.liked == o.liked
+            && self.can_like == o.can_like
+            && self.elsewhere == o.elsewhere
+            && self.duration == o.duration
+            && self.position_now().abs_diff(o.position_now()) < 350
+            && self.volume == o.volume
+            && self.locked == o.locked
+            && self.style == o.style
+            && self.color == o.color
+            && self.cursor == o.cursor
+            && self.still == o.still
+            && self.theme == o.theme
+            && self.options == o.options
+    }
+}
+
+/// A cover in the size it is shown, with the light of its two halves.
+pub struct Cover {
+    side: u32,
+    rgba: Vec<u8>,
+    hues: [Color; 2],
+}
+impl Cover {
+    pub fn new(picture: image::DynamicImage, side: u32) -> Self {
+        let small = picture.resize_to_fill(side, side, image::imageops::FilterType::Triangle);
+        let halves = small.thumbnail_exact(2, 1).to_rgb8();
+        let hue = |x: u32| {
+            let [r, g, b] = halves.get_pixel(x, 0).0.map(|v| v as f32 / 255.);
+            let (hue, sat, v) = Color::rgb(r, g, b).to_hsv();
+            Color::from_hsv(hue, (sat * 1.5).min(0.78), v.clamp(0.45, 0.85))
+        };
+        Self { side, hues: [hue(0), hue(1)], rgba: small.into_rgba8().into_raw() }
+    }
+}
+
+/// What both sides share.
+pub struct Link {
+    state: Mutex<State>,
+    /// Counts up with every new cover.
+    cover: Mutex<(u32, Option<Cover>)>,
+    queue: Mutex<VecDeque<Command>>,
+    /// Side of the cover in pixels.
+    side: AtomicU32,
+    window: AtomicIsize,
+    quit: AtomicBool,
+    sound: Arc<EqShared>,
+    waker: Option<rust_glass::context::Waker>,
+}
+impl Link {
+    fn new(sound: Arc<EqShared>, waker: Option<rust_glass::context::Waker>) -> Self {
+        Self {
+            state: Default::default(),
+            cover: Default::default(),
+            queue: Default::default(),
+            side: AtomicU32::new(126),
+            window: AtomicIsize::new(0),
+            quit: AtomicBool::new(false),
+            sound,
+            waker,
+        }
+    }
+    fn send(&self, c: Command) {
+        let mut queue = self.queue.lock().unwrap();
+        // Of a value that is still moving only the newest counts.
+        if matches!((queue.back(), c), (Some(Command::Volume(_)), Command::Volume(_))) {
+            queue.pop_back();
+        }
+        if queue.len() < 32 {
+            queue.push_back(c);
+        }
+        drop(queue);
+        if let Some(w) = &self.waker {
+            w.wake()
+        }
+    }
+    pub fn side(&self) -> u32 {
+        self.side.load(Ordering::Relaxed)
+    }
+    pub fn show_cover(&self, cover: Option<Cover>) {
+        let mut slot = self.cover.lock().unwrap();
+        *slot = (slot.0 + 1, cover);
+        drop(slot);
+        self.nudge();
+    }
+    /// Tells the window that something is new.
+    fn nudge(&self) {
+        #[cfg(windows)]
+        window::nudge(self.window.load(Ordering::Acquire));
+    }
+}
+
+/// The dock as the rest of the app sees it. Dropping it closes the window.
+pub struct Dock {
+    link: Arc<Link>,
+    sent: Option<State>,
+    cover: Option<String>,
+    /// Its side in pixels when it was asked for.
+    side: u32,
+    task: Option<tokio::task::JoinHandle<()>>,
+    /// When a hand last used it.
+    used: Option<Instant>,
+}
+impl Drop for Dock {
+    fn drop(&mut self) {
+        if let Some(t) = self.task.take() {
+            t.abort()
+        }
+        self.link.quit.store(true, Ordering::Release);
+        self.link.nudge();
+    }
+}
+impl Dock {
+    /// `greet` shows it for a moment even where it would stay hidden.
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    fn open(sound: Arc<EqShared>, waker: Option<rust_glass::context::Waker>, greet: bool) -> Self {
+        let link = Arc::new(Link::new(sound, waker));
+        #[cfg(windows)]
+        window::spawn(link.clone(), greet);
+        Self { link, sent: None, cover: None, side: 0, task: None, used: None }
+    }
+    /// Answers should come quickly for a moment after a click.
+    pub fn busy(&self) -> bool {
+        self.used.is_some_and(|t| t.elapsed().as_secs_f32() < 5.)
+    }
+}
+
+impl Desk {
+    /// Turns the dock on or off from a menu.
+    pub fn switch_dock(&mut self, ctx: &mut Context) {
+        self.extra.dock.on ^= true;
+        self.v.dock_greets = true;
+        self.sync_dock(ctx);
+        self.save();
+    }
+
+    /// Brings the dock up to date. Cheap when nothing changed.
+    pub fn sync_dock(&mut self, ctx: &mut Context) {
+        if !POSSIBLE || cfg!(test) {
+            return;
+        }
+        if !self.extra.dock.on {
+            self.dock = None;
+            return;
+        }
+        if self.dock.is_none() {
+            let greet = std::mem::take(&mut self.v.dock_greets);
+            self.dock = Some(Dock::open(self.player.sound(), ctx.waker(), greet));
+        }
+        let state = self.dock_state();
+        let art = self.audio.now_playing.as_ref().and_then(|t| t.art.pick(300));
+        let Some(dock) = &mut self.dock else { return };
+        if dock.sent.as_ref().is_none_or(|s| !s.alike(&state)) {
+            *dock.link.state.lock().unwrap() = state.clone();
+            dock.sent = Some(state);
+            dock.link.nudge();
+        }
+        let side = dock.link.side();
+        if dock.cover != art || dock.side.abs_diff(side) > 6 {
+            dock.cover = art.clone();
+            dock.side = side;
+            if let Some(t) = dock.task.take() {
+                t.abort()
+            }
+            match art.filter(|u| u.starts_with("https://")) {
+                Some(url) => dock.task = Some(self.jobs.dock_cover(url, dock.link.clone())),
+                None => dock.link.show_cover(None),
+            }
+        }
+    }
+
+    fn dock_state(&self) -> State {
+        let a = &self.audio;
+        let mut state = State {
+            playing: a.is_playing(),
+            loading: a.audio_loading || self.v.pending_play.is_some(),
+            elsewhere: self.remote_target().is_some(),
+            duration: a.duration_ms,
+            position: a.position_ms,
+            at: Some(Instant::now()),
+            volume: a.volume,
+            locked: self.remote_volume_locked(),
+            style: self.extra.bar,
+            cursor: self.v.cursor.count,
+            still: self.extra.reduce || self.extra.eco,
+            theme: css::active(),
+            options: self.extra.dock,
+            ..Default::default()
+        };
+        if let Some(t) = &a.now_playing {
+            state.uri = t.uri.clone();
+            state.title = t.title.clone();
+            state.artist = t.artist_names.clone();
+            state.liked = self.saved(&t.uri);
+            state.can_like = t.narration.is_none() && !local_files::is_local_uri(&t.uri);
+            state.color = t.color.or_else(|| self.art.color(&t.art));
+        }
+        state
+    }
+
+    /// Does what was asked for in the dock. Returns `true` when the window of
+    /// the app should come to the front.
+    pub fn pump_dock(&mut self, ctx: &mut Context) -> bool {
+        let Some(link) = self.dock.as_ref().map(|d| d.link.clone()) else { return false };
+        let mut show = false;
+        loop {
+            let Some(command) = link.queue.lock().unwrap().pop_front() else { break };
+            if let Some(d) = &mut self.dock {
+                d.used = Some(Instant::now());
+            }
+            match command {
+                Command::Toggle => self.toggle(),
+                Command::Next => self.skip(1),
+                Command::Previous => self.skip(-1),
+                Command::Seek(ms) => self.seek_active(ms),
+                Command::Volume(v) => self.set_volume_active(v),
+                Command::Mute => self.mute(),
+                Command::Like => {
+                    if let Some(t) = self.audio.now_playing.clone() {
+                        self.like(ctx, &t)
+                    }
+                }
+                Command::Show => show = true,
+            }
+        }
+        show
+    }
+
+    /// Takes the answers that cannot wait until the window is seen again. The
+    /// others are kept in their order.
+    pub fn hidden_events(&mut self, ctx: &mut Context) {
+        while let Ok(event) = self.rx.try_recv() {
+            match event {
+                Event::Changed(result) => self.finish_change(ctx, result),
+                Event::Page(route, id, result) => {
+                    // Only the newest version of a page is of use.
+                    self.v.kept.retain(|e| !matches!(e, Event::Page(r, ..) if *r == route));
+                    self.v.kept.push_back(Event::Page(route, id, result))
+                }
+                event => self.v.kept.push_back(event),
+            }
+        }
+    }
+
+    /// The part of the Nacre Patcher page that sets the dock up.
+    pub fn dock_settings(&mut self, ui: &mut Ui) {
+        if !POSSIBLE {
+            return;
+        }
+        heading(ui, NAME);
+        para(
+            ui,
+            tr("A small player at the top of the screen, over every other app. Move the pointer to the top edge to open it."),
+        );
+        if nacre::effect(ui, tr("Show the dock"), tr("Also in the player bar, under More options."), self.extra.dock.on) {
+            self.switch_dock(ui.ctx);
+        }
+        let enabled = ui.enabled;
+        ui.enabled &= self.extra.dock.on;
+        if nacre::effect(
+            ui,
+            tr("Hide it from screenshots and recordings"),
+            tr("You still see it, but captures and screen sharing show what is behind it."),
+            !self.extra.dock.captured,
+        ) {
+            self.extra.dock.captured ^= true
+        }
+        para(ui, tr("In a game that holds the mouse, the keys open the dock and free the pointer. Escape gives both back."));
+        para(ui, tr("The dock stays in sight over games. Over a film it waits until the pointer touches the top edge."));
+        let mut o = self.extra.dock.sound();
+        let lists: [(&str, &str, &mut usize, [&str; 3]); 4] = [
+            ("dock-keys", tr("Open with keys"), &mut o.keys, [KEYS[0].0, KEYS[1].0, tr("Off")]),
+            ("dock-full", tr("Over full-screen apps"), &mut o.full, [tr("Games"), tr("Always"), tr("Never")]),
+            ("dock-rest", tr("At rest"), &mut o.rest, [tr("Full"), tr("Song"), tr("Waves")]),
+            ("dock-material", tr("Material"), &mut o.material, [tr("Liquid glass"), tr("Artwork"), tr("Plain")]),
+        ];
+        for (key, label, value, names) in lists {
+            *value = (*value).min(names.len() - 1);
+            let b = self.setting(ui, label);
+            ui.in_rect(key, b, |ui| ui.add(choice(value, &names).width(b.width())));
+        }
+        let active = ui.enabled;
+        ui.enabled &= o.material != ARTWORK;
+        let b = self.setting(ui, tr("Color"));
+        colors(ui, b, &mut o.color);
+        ui.enabled = active && o.material == GLASS;
+        let bars: [(&str, &str, &mut f32, std::ops::RangeInclusive<f32>, bool); 3] = [
+            ("dock-clear", tr("Transparency"), &mut o.clear, 0.0..=1.0, o.material == GLASS),
+            ("dock-flow", tr("Curved edges"), &mut o.flow, 0.0..=1.0, true),
+            ("dock-size", tr("Size"), &mut o.size, SIZES.0..=SIZES.1, true),
+        ];
+        for (key, label, value, range, useful) in bars {
+            ui.enabled = active && useful;
+            let b = self.setting(ui, label);
+            ui.in_rect(key, b, |ui| ui.add(Slider::new(value, range).width(b.width())));
+        }
+        // Whole steps, so the picture of the dock is not made anew all the time.
+        o.size = (o.size * 40.).round() / 40.;
+        self.extra.dock = o;
+        ui.enabled = enabled;
+    }
+}
+
+/// A row of colors: the own tone of the dock, a few others and a picker.
+fn colors(ui: &mut Ui, b: Rect, color: &mut Option<u32>) {
+    let step = ((b.width() - 50.) / (COLORS.len() + 1) as f32).min(31.);
+    let left = b.width() - 50. - step * (COLORS.len() + 1) as f32;
+    let shown = ui.opacity;
+    ui.opacity = shown * if ui.enabled { 1. } else { 0.4 };
+    for n in 0..=COLORS.len() {
+        let own = n.checked_sub(1).map(|n| COLORS[n]);
+        let at = b.min + vec2(left + step * (n as f32 + 0.5), b.height() * 0.5);
+        let label = own.map_or_else(|| tr("Automatic").to_string(), |c| format!("#{c:06X}"));
+        let (r, hover) = hit(ui, &format!("dock-color-{n}"), Rect::from_center_size(at, Vec2::splat(step.min(30.))), &label);
+        let d = press(ui, &r);
+        let on = ui.ctx.animate_bool(Id::new(("dock-color-on", n)), *color == own, Tuning::new(0.26, 1.)).clamp(0., 1.);
+        let side = 19. * (1. + 0.08 * hover - 0.10 * d - 0.12 * on);
+        let dot = Rect::from_center_size(at, Vec2::splat(side));
+        let mut p = ui.painter();
+        match own {
+            Some(c) => p.fill(dot, Corner::Capsule, Color::hex(c)),
+            // Glass has no color of its own.
+            None => p.gradient(dot, Corner::Capsule, meter::ROSE.lerp(meter::SKY, 0.3), meter::MINT, vec2(0.7, 0.9)),
+        }
+        p.stroke(dot, Corner::Capsule, 1., Color::white(0.20));
+        p.stroke(Rect::from_center_size(at, Vec2::splat(24.)), Corner::Capsule, 1.6, WHITE.fade(on));
+        if r.clicked() {
+            *color = own;
+        }
+    }
+    let mut own = Color::hex(color.unwrap_or(COLORS[0]));
+    let area = sub(b, b.width() - 46., 2., 46., 30.);
+    if ui.in_rect("dock-color-own", area, |ui| ui.color_picker(&mut own)).changed() {
+        *color = Some(own.to_hex() & 0xff_ffff);
+    }
+    ui.opacity = shown;
+}
+pub const NAME: &str = "Nacre Dock";

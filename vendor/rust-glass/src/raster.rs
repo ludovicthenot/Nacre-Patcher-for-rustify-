@@ -8,10 +8,10 @@ use crate::{
 use std::collections::HashMap;
 
 #[derive(Default)]
-struct Texture {
-    w: usize,
-    h: usize,
-    data: Vec<u8>,
+pub(crate) struct Texture {
+    pub w: usize,
+    pub h: usize,
+    pub data: Vec<u8>,
 }
 #[derive(Default)]
 pub(crate) struct Raster {
@@ -22,6 +22,15 @@ pub(crate) struct Raster {
     frame: Vec<u8>,
 }
 impl Raster {
+    /// What a shape of this kind is drawn from.
+    pub fn texture(&self, kind: u32, image: crate::paint::ImageId) -> Option<&Texture> {
+        match kind {
+            1 => Some(&self.glyph),
+            2 => Some(&self.sprite),
+            3 | crate::liquid::LIQUID => self.images.get(&image.0),
+            _ => None,
+        }
+    }
     pub fn upload(&mut self, ctx: &mut Context) {
         for u in ctx.uploads.drain(..) {
             self.images.insert(
@@ -124,10 +133,10 @@ fn bgra(c: [f32; 4]) -> [u8; 4] {
         255,
     ]
 }
-fn edge(d: f32) -> f32 {
+pub(crate) fn edge(d: f32) -> f32 {
     (0.5 - d).clamp(0., 1.)
 }
-fn distance(r: [f32; 4], radius: [f32; 2], x: f32, y: f32) -> f32 {
+pub(crate) fn distance(r: [f32; 4], radius: [f32; 2], x: f32, y: f32) -> f32 {
     let dx = (r[0] - x).max(x - r[2]);
     let dy = (r[1] - y).max(y - r[3]);
     let a = dx + radius[0];
@@ -139,7 +148,7 @@ fn distance(r: [f32; 4], radius: [f32; 2], x: f32, y: f32) -> f32 {
     let ry = b / radius[1];
     ((rx * rx + ry * ry).sqrt() - 1.) * radius[0].min(radius[1])
 }
-fn mask_alpha(mut id: u32, masks: &[MaskInst], x: f32, y: f32) -> f32 {
+pub(crate) fn mask_alpha(mut id: u32, masks: &[MaskInst], x: f32, y: f32) -> f32 {
     let mut alpha = 1.;
     while id != 0 && alpha > 0. {
         let m = &masks[id as usize - 1];

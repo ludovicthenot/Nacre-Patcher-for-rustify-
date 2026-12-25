@@ -76,7 +76,7 @@ impl Desk {
             .presence(t)
             .order(Order::Popup)
             .padding(24.)
-            .corner(30.)
+            .corner(look::PANEL)
             .show(ctx, |ui| {
                 ui.opacity = t;
                 let full = ui.available();

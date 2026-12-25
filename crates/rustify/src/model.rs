@@ -13,11 +13,17 @@ pub enum Route {
     Recents(u64),
     Files,
     Settings,
+    Nacre,
+    Bars,
     Profile,
     Lyrics(String),
     User(String),
 }
 impl Route {
+    /// Pages drawn from what the app knows, with nothing to load.
+    pub fn built_in(&self) -> bool {
+        matches!(self, Self::Settings | Self::Nacre | Self::Bars)
+    }
     pub fn home() -> Self {
         Self::Home(String::new())
     }
@@ -308,9 +314,13 @@ pub fn playlist_sort_order(tracks: &[Track], setting: PlaylistSortSetting) -> Ve
 #[serde(default)]
 pub struct Extras {
     pub last_volume: Option<f32>,
+    /// Songs keep the loudness they were made with.
+    pub uneven: bool,
     pub history: Vec<String>,
     pub discord: bool,
     pub discord_migrated: bool,
+    /// Nacre has turned the status of Rustify off once.
+    pub discord_quiet: bool,
     pub canvas: bool,
     pub reduce: bool,
     pub compact: bool,
@@ -333,6 +343,19 @@ pub struct Extras {
     pub lyric_size: usize,
     pub offset: i32,
     pub no_sweep: bool,
+    /// Keeps the background still while music plays.
+    pub no_drift: bool,
+    /// Effects of Nacre Patcher that were switched off.
+    pub no_intro: bool,
+    pub no_flight: bool,
+    pub no_swell: bool,
+    /// The equalizer in the progress bar.
+    pub bar: meter::Style,
+    /// Nacre Dock, the player at the top edge of the screen.
+    pub dock: dock::Options,
+    /// Seconds the end of a song overlaps the next one.
+    #[serde(default = "normal_crossfade")]
+    pub crossfade: u8,
     /// Offline cache of search-history entities; listening history is separate.
     #[serde(default)]
     pub local_recent: Vec<RecentItem>,
@@ -365,6 +388,9 @@ pub struct Extras {
 fn normal_size() -> usize {
     1
 }
+pub fn normal_crossfade() -> u8 {
+    4
+}
 fn flat_eq() -> [f32; EQ_BANDS] {
     [0.0; EQ_BANDS]
 }
@@ -394,23 +420,24 @@ pub const EQ_PRESETS: &[(&str, [f32; EQ_BANDS])] = &[
     ("Vocal Booster", [-1.0, -2.0, 0.0, 3.0, 3.0, 2.0]),
 ];
 impl Extras {
-    /// Rich Presence is on by default now that Rustify ships a built-in Discord
-    /// application. Existing configs predate the marker and migrate once;
-    /// turning the toggle off afterwards is preserved.
+    /// Rich Presence is off by default with Nacre: Spotify itself shows the song
+    /// on Discord, so there would be two. Existing configs change once; turning
+    /// the toggle on afterwards is preserved.
     pub fn migrate_discord_default(&mut self) -> bool {
-        if self.discord_migrated {
+        if self.discord_quiet {
             return false;
         }
-        self.discord_migrated = true;
-        self.discord = true;
+        (self.discord_migrated, self.discord_quiet) = (true, true);
+        self.discord = false;
         true
     }
     pub fn toggle_mute(&mut self, current: f32) -> f32 {
+        use rustify_core::user_data::{volume_from_stored, volume_to_stored};
         if current > 0.0 {
-            self.last_volume = Some(current);
+            self.last_volume = Some(volume_to_stored(current));
             0.0
         } else {
-            self.last_volume.unwrap_or(0.3)
+            self.last_volume.map_or(0.5, volume_from_stored)
         }
     }
 
@@ -427,6 +454,10 @@ pub type Pages = HashMap<Route, Arc<Page>>;
 #[derive(Default)]
 pub struct View {
     pub eq: equalizer::Editor,
+    /// Answers that came while the window was hidden.
+    pub kept: std::collections::VecDeque<Event>,
+    /// The dock was just switched on and shows itself for a moment.
+    pub dock_greets: bool,
     pub plan: String,
     pub market: String,
     pub edit_when_ready: Option<String>,
@@ -438,6 +469,14 @@ pub struct View {
     pub query: String,
     pub search_at: Option<f64>,
     pub focus_search: bool,
+    pub replay_intro: bool,
+    /// Where the tour finds what it points at, and the tour itself.
+    pub marks: tour::Marks,
+    pub tour: Option<tour::Tour>,
+    pub tour_at: Option<f64>,
+    /// Left by the launcher: the tour has not been seen yet.
+    pub welcome: Option<nacre::Welcome>,
+    pub cursor: cursor::Shown,
     pub editing: bool,
     pub filter: usize,
     pub local_filter: String,
@@ -517,6 +556,19 @@ pub struct View {
     pub artist_modal: Option<ArtistModal>,
     pub artist_years: HashMap<String, Option<u32>>,
     pub bar_old: Option<Track>,
+    /// Where the player shows its cover and its progress line.
+    pub bar_cover: Rect,
+    #[cfg(test)]
+    pub bar_line: Rect,
+    /// The cover that turns over to the current one, and since when.
+    pub bar_cover_old: Option<ImageSet>,
+    pub bar_cover_since: f64,
+    pub flight: Option<flight::Flight>,
+    pub landed: bool,
+    pub landed_at: f64,
+    pub beat: look::Beat,
+    /// Crossfade the player was last told to use.
+    pub crossfade_sent: Option<u8>,
     pub bar_since: f64,
     pub bar_sign: f32,
     pub player_more: Option<Rect>,
@@ -643,8 +695,24 @@ pub fn friendly(e: &str) -> &'static str {
         tr("Check your audio output device and try again.")
     } else if e.contains("local file") {
         tr("File unavailable. Rescan your music folders.")
+    } else if e.contains("http status") {
+        tr("Spotify refused to deliver this. It isn’t your connection. Try again later.")
+    } else if e.contains("Decode error") || e.contains("io error") {
+        tr("This song couldn’t be read. It isn’t your connection.")
     } else {
         tr("Couldn’t load this item. Check your connection and try again.")
+    }
+}
+/// What went wrong with a song, as a fixed word and a number for the log. The
+/// error itself may contain an access token.
+pub fn trouble(e: &str) -> (&'static str, u64) {
+    let status = e.split("http status ").nth(1).and_then(|s| s.split(':').next()?.trim().parse().ok());
+    match status {
+        Some(status) => ("PlaybackRefused", status),
+        None if e.contains("http error") => ("PlaybackOffline", 0),
+        None if e.contains("Decode error") => ("PlaybackUnreadable", 0),
+        None if e.contains("io error") => ("PlaybackUnreadable", 1),
+        None => ("PlaybackFailed", 0),
     }
 }
 fn parse_iso_seconds(s: &str) -> Option<i64> {
@@ -750,6 +818,7 @@ pub fn sidebar_index(route: &Route) -> Option<usize> {
         Route::Recents(_) => Some(4),
         Route::Files => Some(5),
         Route::Settings => Some(7),
+        Route::Nacre | Route::Bars => Some(8),
         _ => None,
     }
 }
@@ -835,11 +904,11 @@ mod tests {
     #[test]
     fn mute_preserves_quiet_volume_across_restart() {
         let mut prefs: Extras = serde_json::from_str("{}").unwrap();
-        assert_eq!(prefs.toggle_mute(0.0), 0.3);
+        assert_eq!(prefs.toggle_mute(0.0), 0.5);
         assert_eq!(prefs.toggle_mute(0.02), 0.0);
         let mut restored: Extras =
             serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
-        assert_eq!(restored.toggle_mute(0.0), 0.02);
+        assert!((restored.toggle_mute(0.0) - 0.02).abs() < 1e-4);
     }
     #[test]
     fn equalizer_prefs_roundtrip_and_defaults() {
@@ -867,20 +936,23 @@ mod tests {
         }
     }
     #[test]
-    fn discord_defaults_on_with_one_time_opt_out() {
+    fn a_refused_song_is_not_a_bad_connection() {
+        let refused = "Playback error: http status 404: gone";
+        assert_eq!(trouble(refused), ("PlaybackRefused", 404));
+        assert!(friendly(refused).contains("isn’t your connection"));
+        assert_eq!(trouble("Playback error: http error: timed out"), ("PlaybackOffline", 0));
+        assert!(friendly("Playback error: http error: timed out").contains("Check your connection"));
+        assert_eq!(trouble("Decode error: probe"), ("PlaybackUnreadable", 0));
+    }
+    #[test]
+    fn discord_is_off_once_and_then_as_chosen() {
+        let mut before: Extras = serde_json::from_str("{\"discord\":true,\"discord_migrated\":true}").unwrap();
+        assert!(before.migrate_discord_default() && !before.discord);
+        before.discord = true;
+        let mut restored: Extras = serde_json::from_slice(&serde_json::to_vec(&before).unwrap()).unwrap();
+        assert!(!restored.migrate_discord_default() && restored.discord);
         let mut fresh = Extras::default();
-        assert!(!fresh.discord_migrated);
-        assert!(fresh.migrate_discord_default());
-        assert!(fresh.discord);
-        assert!(!fresh.migrate_discord_default());
-        fresh.discord = false;
-        let mut restored: Extras =
-            serde_json::from_slice(&serde_json::to_vec(&fresh).unwrap()).unwrap();
-        assert!(!restored.migrate_discord_default());
-        assert!(!restored.discord);
-        let mut legacy: Extras = serde_json::from_str("{\"discord\":false}").unwrap();
-        assert!(legacy.migrate_discord_default());
-        assert!(legacy.discord);
+        assert!(fresh.migrate_discord_default() && !fresh.discord);
     }
     #[test]
     fn links() {

@@ -163,7 +163,10 @@ impl Widget for Segmented<'_> {
         let knob =
             self.knob.unwrap_or_else(|| Color::WHITE.lerp(Color::gray(0.42), ui.surface.darkness()));
         let track_c = self.track.unwrap_or(ui.surface.fill_color());
-        let text_c = Color::BLACK.lerp(Color::WHITE, ui.surface.darkness());
+        // A light thumb on a dark surface needs dark labels.
+        let light = 0.3 * knob.r + 0.6 * knob.g + 0.1 * knob.b > 0.6;
+        let text_c =
+            if light { Color::BLACK } else { Color::BLACK.lerp(Color::WHITE, ui.surface.darkness()) };
         let quiet_c = ui.surface.secondary_color().fade(0.78);
         // The face is painted as a separate platter below the labels, so the
         // labels stay sharp on top of it and both bend in the lens.

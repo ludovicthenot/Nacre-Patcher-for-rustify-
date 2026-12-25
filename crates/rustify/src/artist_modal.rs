@@ -365,15 +365,15 @@ impl Desk {
             .presence(t)
             .order(Order::Popup)
             .padding(0.)
-            .corner(30.)
+            .corner(look::PANEL)
             .show(ctx, |ui| {
                 ui.opacity = t;
                 let full = ui.available();
                 ui.painter().gradient(
                     full,
                     30.,
-                    Color::hex(0x17161e).fade(0.78),
-                    Color::hex(0x050507).fade(0.86),
+                    Color::hex(0x181818).fade(0.78),
+                    Color::hex(0x060606).fade(0.86),
                     vec2(0.18, 1.),
                 );
                 ui.painter().stroke(full, 30., 1., Color::white(0.14));
@@ -384,7 +384,7 @@ impl Desk {
                     _ => None,
                 };
                 // Header strip: artist name + verified badge on the left,
-                // red traffic-light close button on the right (outside photos).
+                // close button on the right (outside photos).
                 let head = rect(full.left() + 26., full.top() + 9., full.width() - 96., 34.);
                 if let Some(p) = artist {
                     let name_w = ui
@@ -405,20 +405,8 @@ impl Desk {
                     }
                 }
                 let xb = rect(full.right() - 46., full.top() + 9., 34., 34.);
-                let (xr, xh) = hit(ui, "artist-modal-close", xb, tr("Close"));
-                let xd = press(ui, &xr);
-                {
-                    let mut p = ui.painter();
-                    p.fill(
-                        xb.shrink(9. - 2. * xh.min(1.) + xd),
-                        Corner::Capsule,
-                        Color::hex(0xff6968),
-                    );
-                    if xh > 0.02 {
-                        p.icon(xb.center(), 12., Icon::Close, INK.fade(xh.min(1.)));
-                    }
-                }
-                if xr.clicked() && !closing {
+                let hit_close = chrome::close_button(ui, "artist-modal-close", xb, tr("Close"));
+                if hit_close && !closing {
                     close = true;
                 }
                 let image_h = (full.height() * 0.43).clamp(220., 340.);

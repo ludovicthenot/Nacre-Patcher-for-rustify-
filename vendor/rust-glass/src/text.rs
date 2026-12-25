@@ -65,6 +65,8 @@ pub struct TextStyle {
     pub weight: Weight,
     /// Use the monospace font.
     pub mono: bool,
+    /// Another font: a number from [`TextEngine::face`]. 0 is the usual one.
+    pub face: u16,
     /// Wrap lines at this width in points. `None` keeps one line.
     pub wrap: Option<f32>,
     /// Alignment of wrapped lines.
@@ -74,11 +76,16 @@ pub struct TextStyle {
 impl TextStyle {
     /// Creates a regular, unwrapped style of `size` points.
     pub fn new(size: f32) -> Self {
-        Self { size, weight: Weight::Regular, mono: false, wrap: None, align: TextAlign::Left }
+        Self { size, weight: Weight::Regular, mono: false, face: 0, wrap: None, align: TextAlign::Left }
     }
     /// Sets the weight.
     pub fn weight(mut self, weight: Weight) -> Self {
         self.weight = weight;
+        self
+    }
+    /// Uses the font with this number, from [`TextEngine::face`].
+    pub fn face(mut self, face: u16) -> Self {
+        self.face = face;
         self
     }
     /// Uses the monospace font.
@@ -237,6 +244,11 @@ pub struct TextEngine {
     pub sans: String,
     /// Family name of the monospace font.
     pub mono: String,
+    /// The interface font of the platform.
+    own: String,
+    faces: Vec<String>,
+    /// The weight a family really has for one that was asked for.
+    weights: HashMap<(String, u16), u16>,
     frame: u64,
     full: bool,
     ppp: f32,
@@ -290,6 +302,9 @@ impl TextEngine {
             fonts,
             swash: SwashCache::new(),
             buffer,
+            own: sans.clone(),
+            faces: Vec::new(),
+            weights: HashMap::new(),
             layouts: HashMap::new(),
             atlas: HashMap::new(),
             shelf: Shelf::new(ATLAS_SIZE),
@@ -308,10 +323,89 @@ impl TextEngine {
         }
     }
 
+    /// Starts with a smaller glyph atlas, for a window with little text.
+    pub(crate) fn start_small(&mut self, size: u32) {
+        self.atlas_size = size;
+        self.shelf = Shelf::new(size);
+    }
+
     /// Adds a font file. Its family becomes available by name.
     pub fn add_font(&mut self, bytes: Vec<u8>) {
         self.fonts.db_mut().load_font_data(bytes);
         self.layouts.clear();
+        self.weights.clear();
+    }
+
+    /// Sets everything in the font `name`, or in the one of the platform when
+    /// it is empty or not there.
+    pub fn use_font(&mut self, name: &str) {
+        let name = if !name.is_empty() && self.has(name) { name } else { &self.own };
+        if self.sans != name {
+            self.sans = name.to_string();
+            self.layouts.clear();
+        }
+    }
+
+    /// Whether there is a font of this name.
+    pub fn has(&self, name: &str) -> bool {
+        self.fonts.db().faces().any(|f| f.families.iter().any(|x| x.0 == name))
+    }
+
+    /// A number for the font `name`, to use it for a single text.
+    pub fn face(&mut self, name: &str) -> u16 {
+        let at = self.faces.iter().position(|f| f == name).unwrap_or_else(|| {
+            self.faces.push(name.to_string());
+            self.faces.len() - 1
+        });
+        at as u16 + 1
+    }
+
+    /// The names of all fonts that can show the letters of `sample`, in order.
+    pub fn families(&self, sample: &str) -> Vec<String> {
+        let db = self.fonts.db();
+        let mut all = std::collections::BTreeMap::new();
+        for f in db.faces() {
+            let Some((name, _)) = f.families.first() else { continue };
+            // Names with @ are for vertical text.
+            if f.style != fontdb::Style::Normal || name.starts_with(['@', '.']) || all.contains_key(&name.to_lowercase()) {
+                continue;
+            }
+            all.insert(name.to_lowercase(), (name.clone(), f.id));
+        }
+        let shows = |id| {
+            db.with_face_data(id, |data, index| {
+                swash::FontRef::from_index(data, index as usize).is_some_and(|f| {
+                    let letters = f.charmap();
+                    sample.chars().all(|c| letters.map(c) != 0)
+                })
+            })
+        };
+        all.into_values().filter(|(_, id)| shows(*id) == Some(true)).map(|(name, _)| name).collect()
+    }
+
+    /// The closest weight `family` has. Another font would step in otherwise.
+    fn weight_in(&mut self, family: &str, asked: u16) -> u16 {
+        let key = (family.to_string(), asked);
+        if let Some(w) = self.weights.get(&key) {
+            return *w;
+        }
+        let db = self.fonts.db();
+        let own: Vec<_> = db
+            .faces()
+            .filter(|f| f.style == fontdb::Style::Normal && f.families.iter().any(|x| x.0 == family))
+            .map(|f| (f.weight.0, f.id))
+            .collect();
+        // A variable font has all weights in one file.
+        let varies = |id| {
+            let found = db.with_face_data(id, |data, index| {
+                swash::FontRef::from_index(data, index as usize).is_some_and(|f| f.variations().next().is_some())
+            });
+            found == Some(true)
+        };
+        let near = own.iter().map(|f| f.0).min_by_key(|w| (w.abs_diff(asked), u16::MAX - w));
+        let w = if own.iter().any(|f| varies(f.1)) { asked } else { near.unwrap_or(asked) };
+        self.weights.insert(key, w);
+        w
     }
 
     /// Keeps layouts that are not drawn for at least `keep`. A layout is
@@ -361,6 +455,7 @@ impl TextEngine {
         st.size.to_bits().hash(&mut h);
         st.weight.hash(&mut h);
         st.mono.hash(&mut h);
+        st.face.hash(&mut h);
         st.wrap.map(f32::to_bits).hash(&mut h);
         st.align.hash(&mut h);
         let key = h.finish();
@@ -377,8 +472,16 @@ impl TextEngine {
         let ppp = self.ppp;
         let px = st.size * ppp;
         let line_h = (px * 1.28).round();
-        let family = if st.mono { self.mono.clone() } else { self.sans.clone() };
-        let attrs = Attrs::new().family(Family::Name(&family)).weight(CtWeight(st.weight.value()));
+        let family = match st.face.checked_sub(1).and_then(|n| self.faces.get(n as usize)) {
+            Some(name) => name.clone(),
+            None if st.mono => self.mono.clone(),
+            None => self.sans.clone(),
+        };
+        let mut weight = st.weight.value();
+        if family != self.own {
+            weight = self.weight_in(&family, weight);
+        }
+        let attrs = Attrs::new().family(Family::Name(&family)).weight(CtWeight(weight));
         let align = match st.align {
             TextAlign::Left => None,
             TextAlign::Center => Some(CtAlign::Center),

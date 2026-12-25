@@ -95,7 +95,7 @@ pub trait App {
     /// Opt in to servicing background work without drawing a minimized window.
     fn minimized_interval(&self) -> Option<Duration> { None }
     /// Service non-visual work at the interval requested above.
-    fn minimized_update(&mut self) {}
+    fn minimized_update(&mut self, _ctx: &mut Context) {}
     /// Retain the host window when native integration needs a live window handle.
     fn host_window(&mut self, window: Arc<Window>) { self.window_created(&window); }
     /// Called once, before the first frame. Load images here.
@@ -285,6 +285,8 @@ struct Host<A: App> {
     error: Option<String>,
     /// When the app asked for a frame with `request_repaint_after`.
     wake_at: Option<Instant>,
+    /// Another thread asked for attention, which a hidden window gives at once.
+    woken: bool,
     peaks: Peaks,
     trace: Option<Trace>,
     window_dark: Option<bool>,
@@ -314,6 +316,7 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
         paced: false,
         error: None,
         wake_at: None,
+        woken: false,
         peaks: Peaks::default(),
         trace: Trace::open(),
         window_dark: None,
@@ -713,6 +716,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             HostEvent::Access(ev) => ev,
             HostEvent::Wake => {
                 self.redraw = true;
+                self.woken = true;
                 return;
             }
         };
@@ -875,13 +879,14 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
         self.run_commands(el);
         let Some(live) = &mut self.live else { return };
         let now = Instant::now();
+        let woken = std::mem::take(&mut self.woken);
         if let Some(dt) = self.app.minimized_interval()
             && (live.window.is_minimized() == Some(true)
                 || live.window.is_visible() == Some(false))
         {
-            if now.duration_since(self.last) >= dt {
+            if woken || now.duration_since(self.last) >= dt {
                 self.last = now;
-                self.app.minimized_update();
+                self.app.minimized_update(&mut self.ctx);
             }
             self.was_animating = false;
             self.redraw = true;

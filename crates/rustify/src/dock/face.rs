@@ -1,0 +1,1263 @@
+//! What the dock looks like and how it moves. One shape hangs from the edge of
+//! the screen. Opening pulls it larger: the little bars grow into the cover,
+//! the name of the song into its title, and the controls follow.
+use super::*;
+use look::{cover_corner, smooth, Beat};
+use rust_glass::{animation::Spring, liquid::Liquid, paint::Feather, ui::Ui, Painter};
+
+/// Room for the open dock and its shadow, in points.
+pub const ROOM: Vec2 = Vec2 { x: 546., y: 184. };
+const OPEN: Vec2 = Vec2 { x: 430., y: 142. };
+const REST: f32 = 28.;
+/// Width of the dock while it is only a pearl.
+const BORN: f32 = 40.;
+pub const COVER: f32 = 84.;
+/// Longest name of a song, and of name and artist together, at rest.
+const NAME_WIDE: f32 = 190.;
+const TEXT_WIDE: f32 = 290.;
+/// Seconds between two pictures of the sound.
+const CALM: f64 = 1. / 30.;
+const LIVELY: f64 = 1. / 60.;
+/// Seconds the pointer has to stay before the dock opens away from the edge.
+const DWELL: f64 = 0.09;
+/// Seconds it stays open after the pointer left.
+const LINGER: f64 = 0.35;
+const BODY: Color = Color::hex(0x0c0c0e);
+
+/// A value that was just set here and may still be on its way to the player.
+#[derive(Clone, Copy)]
+struct Guess<T>(Option<(T, f64)>);
+impl<T> Default for Guess<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+impl<T: Copy + PartialEq> Guess<T> {
+    fn set(&mut self, v: T, now: f64) {
+        self.0 = Some((v, now + 1.5));
+    }
+    fn or(&mut self, real: T, now: f64) -> T {
+        match self.0 {
+            Some((v, until)) if v != real && now < until => v,
+            _ => {
+                self.0 = None;
+                real
+            }
+        }
+    }
+}
+
+/// What a key does while the dock was opened with keys.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Press {
+    Toggle,
+    Next,
+    Previous,
+    Volume(f32),
+    Like,
+    Close,
+}
+
+pub struct Face {
+    link: Arc<Link>,
+    pub state: State,
+    beat: Beat,
+    pub open: bool,
+    /// Something else needs the top of the screen.
+    pub tucked: bool,
+    /// The pointer touched the edge while the dock was away.
+    pub touched: bool,
+    /// The keys opened it. It stays until the pointer has come and gone.
+    pub called: bool,
+    over_since: Option<f64>,
+    out_since: Option<f64>,
+    cover: Option<ImageId>,
+    old_cover: Option<ImageId>,
+    cover_at: f64,
+    spread: bool,
+    /// The song whose letters are ready for the open dock.
+    warm: String,
+    hues: [Color; 2],
+    /// The colors of the body, on their way to new ones.
+    tone: Option<[Color; 2]>,
+    /// It is on its way between two forms.
+    pub turning: bool,
+    /// What hides the desktop behind it now.
+    pub hole: Rect,
+    seen: u32,
+    old: Option<(String, String)>,
+    song_at: f64,
+    sign: f32,
+    cursor: Option<(ImageId, f32)>,
+    cursor_seen: u32,
+    playing: Guess<bool>,
+    liked: Guess<bool>,
+    volume: Guess<f32>,
+    volume_at: f64,
+    volume_sent: f64,
+    seek: Option<f32>,
+    /// The part of the room that is in use, in points. `None` while nothing
+    /// is on the screen.
+    pub used: Option<Rect>,
+    /// Plays a made up song.
+    #[cfg(test)]
+    sung: bool,
+}
+
+impl Face {
+    pub fn new(link: Arc<Link>, ctx: &mut Context) -> Self {
+        // It comes out of the edge the first time, too.
+        ctx.set(Id::new("dock-away"), Spring::new(1.));
+        ctx.set(Id::new("dock-spread"), Spring::new(0.));
+        Self {
+            link,
+            state: State::default(),
+            beat: Beat::default(),
+            open: false,
+            tucked: false,
+            touched: false,
+            called: false,
+            over_since: None,
+            out_since: None,
+            cover: None,
+            old_cover: None,
+            cover_at: f64::NEG_INFINITY,
+            spread: false,
+            hues: [Color::gray(0.45); 2],
+            warm: String::new(),
+            tone: None,
+            turning: false,
+            hole: Rect { min: Vec2::ZERO, max: Vec2::ZERO },
+            seen: 0,
+            old: None,
+            song_at: f64::NEG_INFINITY,
+            sign: 1.,
+            cursor: None,
+            cursor_seen: 0,
+            playing: Default::default(),
+            liked: Default::default(),
+            volume: Default::default(),
+            volume_at: f64::NEG_INFINITY,
+            volume_sent: f64::NEG_INFINITY,
+            seek: None,
+            used: None,
+            #[cfg(test)]
+            sung: std::env::var_os("RUSTIFY_DOCK_SONG").is_some(),
+        }
+    }
+
+    /// Takes over what the rest of the app has sent.
+    fn load(&mut self, ctx: &mut Context) {
+        let new = self.link.state.lock().unwrap().clone();
+        if new.uri != self.state.uri {
+            let shown = self.state.song() && self.used.is_some();
+            self.old = shown.then(|| (self.state.title.clone(), self.state.artist.clone()));
+            self.song_at = ctx.time;
+            self.seek = None;
+        }
+        // An empty dock keeps the last song while it leaves.
+        if new.song() {
+            self.state = new;
+        } else {
+            self.state = State { uri: String::new(), playing: false, title: self.state.title.clone(), artist: self.state.artist.clone(), ..new };
+        }
+        css::set_active(self.state.theme);
+        css::apply_to_context(ctx, ACCENT);
+        ctx.theme.dark = true;
+        ctx.theme.focus_ring = false;
+        ctx.theme.reduce_motion = self.state.still;
+        if self.state.style.cursor == meter::PICTURE && self.cursor_seen != self.state.cursor.max(1) {
+            self.cursor_seen = self.state.cursor.max(1);
+            if let Some((old, _)) = self.cursor.take() {
+                ctx.remove_image(old);
+            }
+            self.cursor = cursor::saved().and_then(|p| {
+                let aspect = p.width as f32 / p.height as f32;
+                // The size it is drawn at, so its edges stay clean.
+                let side = (28. * ctx.pixels_per_point) as u32;
+                let img = image::DynamicImage::from(image::RgbaImage::from_raw(p.width, p.height, p.rgba)?);
+                let img = img.resize(side, side, image::imageops::FilterType::Triangle).into_rgba8();
+                Some((ctx.add_image(img.width(), img.height(), img.into_raw()), aspect))
+            });
+        }
+        let mut slot = self.link.cover.lock().unwrap();
+        if slot.0 != self.seen {
+            self.seen = slot.0;
+            let cover = slot.1.take();
+            drop(slot);
+            if let Some(old) = self.old_cover.take() {
+                ctx.remove_image(old);
+            }
+            self.old_cover = self.cover.take();
+            self.cover_at = ctx.time;
+            self.hues = cover.as_ref().map_or([Color::gray(0.45); 2], |c| c.hues);
+            self.cover = cover.map(|c| ctx.add_image(c.side, c.side, c.rgba));
+        }
+    }
+
+    /// Opens it for the keys, or closes it again.
+    pub fn call(&mut self) {
+        self.called = !self.called && self.state.song();
+        self.open = self.called;
+        (self.over_since, self.out_since) = (None, None);
+    }
+
+    /// The keyboard works the dock while the keys hold it open.
+    pub fn key(&mut self, key: Press, now: f64) {
+        match key {
+            Press::Toggle => {
+                let playing = self.playing.or(self.state.playing, now);
+                self.playing.set(!playing, now);
+                self.link.send(Command::Toggle);
+            }
+            Press::Next => {
+                self.sign = 1.;
+                self.link.send(Command::Next);
+            }
+            Press::Previous => {
+                self.sign = -1.;
+                self.link.send(Command::Previous);
+            }
+            Press::Volume(step) if !self.state.locked => {
+                let v = (self.volume.or(self.state.volume, now) + step).clamp(0., 1.);
+                self.volume.set(v, now);
+                self.volume_at = now;
+                self.link.send(Command::Volume(v));
+            }
+            Press::Volume(_) => (),
+            Press::Like if self.state.can_like => {
+                let on = self.liked.or(self.state.liked, now);
+                self.liked.set(!on, now);
+                self.link.send(Command::Like);
+            }
+            Press::Like => (),
+            Press::Close => {
+                self.called = false;
+                self.open = false;
+            }
+        }
+    }
+
+    /// Opens under the pointer and closes a moment after it left.
+    fn attend(&mut self, ctx: &mut Context, body: Rect) {
+        let now = ctx.time;
+        let near = if self.open { body.expand(8.) } else { body };
+        let at = ctx.input.pointer.filter(|p| near.contains(*p));
+        let edge = std::mem::take(&mut self.touched) || at.is_some_and(|p| p.y < 2.);
+        if self.called && self.over_since.is_none() && self.out_since.is_none() && at.is_none() && self.state.song() {
+            self.open = true;
+            return;
+        }
+        if at.is_some() || edge {
+            self.out_since = None;
+            let since = *self.over_since.get_or_insert(now);
+            if !self.open && self.state.song() {
+                if edge || now - since >= DWELL {
+                    self.open = true;
+                } else {
+                    ctx.request_repaint_after(Duration::from_secs_f64(DWELL - (now - since) + 0.001));
+                }
+            }
+        } else if !ctx.input.down {
+            self.over_since = None;
+            if self.open {
+                let since = *self.out_since.get_or_insert(now);
+                if now - since >= LINGER || !self.state.song() {
+                    self.open = false;
+                    self.called = false;
+                } else {
+                    ctx.request_repaint_after(Duration::from_secs_f64(LINGER - (now - since) + 0.001));
+                }
+            }
+        }
+    }
+
+    fn listen(&mut self, ctx: &mut Context, playing: bool, seen: bool) {
+        let alive = playing && seen && !self.state.still;
+        let id = Id::new("dock-life");
+        let life = ctx.animate_bool(id, alive, Tuning::new(0.4, 1.)).clamp(0., 1.);
+        let b = &mut self.beat;
+        b.life = life;
+        if life < 0.002 {
+            b.rest();
+            return;
+        }
+        let every = if self.open { LIVELY } else { CALM };
+        if self.state.elsewhere {
+            b.pretend(ctx.time);
+            b.meter.live = 0.;
+        } else {
+            b.hear(&self.link.sound, ctx.time, every * 0.8);
+            #[cfg(test)]
+            if self.sung {
+                let t = ctx.time as f32;
+                b.meter.raw = std::array::from_fn(|i| {
+                    let i = i as f32;
+                    (0.72 - 0.006 * i + 0.16 * (t * (3. + 0.4 * i) + i).sin()).clamp(0., 1.)
+                });
+                b.bands = [0.9, 0.7, 0.75, 0.6].map(|v: f32| v * (0.86 + 0.14 * (t * 9. * v).sin()));
+                if (t * 2.2).fract() < 2.2 * ctx.dt {
+                    b.meter.strike(0.9, 0.45);
+                }
+            }
+            b.meter.live = life;
+            b.meter.follow(ctx.dt, self.state.style.speed);
+        }
+        ctx.request_repaint_after(Duration::from_secs_f64(every));
+    }
+
+    /// Gets the letters ready before the dock opens for the first time, while
+    /// nothing moves.
+    fn prepare(&mut self, ctx: &mut Context) {
+        if self.warm == self.state.uri || self.turning || self.open || !self.state.song() {
+            return;
+        }
+        if ctx.time - self.song_at < 1.2 {
+            return ctx.request_repaint_after(Duration::from_millis(300));
+        }
+        self.warm = self.state.uri.clone();
+        ctx.warm_text("0123456789:", 11.5, Weight::Medium, 1.);
+        ctx.warm_text(&self.state.title, 16., Weight::Semibold, 1.);
+        ctx.warm_text(&self.state.artist, 13., Weight::Regular, 1.);
+        let grown = 3. / (12.5 * ctx.pixels_per_point);
+        for step in [6., 7., 8.] {
+            ctx.warm_text(&self.state.title, 12.5, Weight::Semibold, step * grown);
+        }
+    }
+
+    fn look(&self, ppp: f32) -> meter::Look {
+        let style = self.state.style;
+        let tint = match style.color {
+            1 => meter::Tint::Plain(self.state.color.map_or(accent_color(), |c| meter::bright(Color::hex(c)))),
+            2 => meter::Tint::Pearl,
+            _ => meter::Tint::Plain(accent_color()),
+        };
+        let picture = if style.cursor == meter::PICTURE { self.cursor } else { None };
+        meter::Look { style, tint, reach: 12., ppp, picture, pull: 0., near: 0., button: None, room: 21. }
+    }
+
+    /// The colors of the body for the chosen material. They take a moment to
+    /// change, like everything else.
+    fn tint(&mut self, ctx: &mut Context, t: f32) -> [Color; 2] {
+        let o = self.state.options.sound();
+        // White text has to stay readable on every color.
+        let calm = |c: Color| c.lerp(Color::BLACK, 1. - (0.26 / c.luma().max(0.26)).min(1.));
+        let own = o.color.map(|c| calm(Color::hex(c)));
+        let goal = match o.material {
+            ARTWORK => self.hues.map(|h| BODY.lerp(calm(h), 0.50)),
+            PLAIN => [own.unwrap_or(BODY).lerp(WHITE, 0.035), own.unwrap_or(BODY)],
+            _ => match own {
+                Some(c) => [c.fade(0.82 - 0.42 * o.clear); 2],
+                None => self.hues.map(|h| calm(h).fade(0.10)),
+            },
+        };
+        let k = if self.state.still { 1. } else { 1. - (-ctx.dt / 0.10).exp() };
+        let now = self.tone.unwrap_or(goal);
+        let far = |a: Color, b: Color| (a.r - b.r).abs().max((a.g - b.g).abs()).max((a.b - b.b).abs()).max((a.a - b.a).abs());
+        let next: [Color; 2] = std::array::from_fn(|n| if far(now[n], goal[n]) < 0.004 { goal[n] } else { now[n].lerp(goal[n], k) });
+        if next != goal {
+            ctx.request_repaint();
+        }
+        self.tone = Some(next);
+        if o.material == GLASS {
+            return next;
+        }
+        // Without glass a little more light comes with the size.
+        next.map(|c| c.lerp(Color::BLACK, 0.18 * (1. - t)))
+    }
+
+    /// How far the body flows along the edge of the screen.
+    fn flare(&self, t: f32) -> Vec2 {
+        let k = self.state.options.sound().flow;
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        vec2(mix(7. + 25. * k, 12. + 42. * k), mix(4. + 11. * k, 10. + 30. * k))
+    }
+
+    /// The shape itself: a drop that hangs from the edge and flows into it.
+    /// `pull` is how fast it grows, which stretches it.
+    fn body(&self, p: &mut Painter, b: Rect, t: f32, pull: f32, tint: [Color; 2]) {
+        let o = self.state.options.sound();
+        let flare = self.flare(t);
+        p.liquid(&Liquid {
+            rect: b,
+            flare: vec2((flare.x * (1. + 0.05 * pull.abs())).min((ROOM.x - b.width()) * 0.5 - 1.), flare.y),
+            corner: 13. + 17. * t,
+            sag: (1.1 * pull).clamp(-4., 8.),
+            shadow: 0.34 * t,
+            tint,
+            clear: 0.14 + 0.48 * o.clear,
+            picture: None,
+            scroll: 0.,
+            outline: (0., Color::BLACK),
+        });
+    }
+
+    /// Four bars that move with the music. In a pause they lie down as dots.
+    fn bars(&self, p: &mut Painter, c: Vec2, size: f32, alpha: f32, look: &meter::Look) {
+        for (i, band) in [1usize, 0, 2, 3].into_iter().enumerate() {
+            let w = size * 0.19;
+            let h = w + (size - w) * self.beat.level(band) * self.beat.life;
+            let x = c.x + (i as f32 - 1.5) * size * 0.31;
+            let tone = look.tint.at(i as f32 / 3.);
+            p.fill(Rect::from_center_size(vec2(x, c.y), vec2(w, h)), Corner::Capsule, tone.fade(alpha));
+        }
+    }
+
+    fn picture(&self, ui: &mut Ui, a: Rect, alpha: f32) {
+        let whole = Rect { min: Vec2::ZERO, max: Vec2::splat(1.) };
+        let corner = cover_corner(a.width());
+        let age = (ui.ctx.time - self.cover_at) as f32 / 0.34;
+        let turning = age < 1. && !ui.ctx.theme.reduce_motion;
+        if turning {
+            ui.ctx.request_repaint();
+        }
+        let (image, angle, side) = match age {
+            t if !turning => (self.cover, 0., t * 0.),
+            t if t < 0.5 => (self.old_cover, t * 2., -1.),
+            t => (self.cover, 2. - 2. * t, 1.),
+        };
+        let angle = angle * std::f32::consts::FRAC_PI_2;
+        // Like a card that turns around and shows its other side.
+        let size = vec2(a.width() * angle.cos().max(0.03), a.height() * (1. - 0.05 * angle.sin()));
+        let at = a.center() + vec2(self.sign * side * a.width() * 0.10 * angle.sin(), 0.);
+        let b = Rect::from_center_size(at, size);
+        let mut p = ui.painter();
+        match image {
+            Some(image) => p.image(b, corner, image, whole, Color::gray(1. - 0.4 * angle.sin()).fade(alpha)),
+            None => {
+                p.gradient(b, corner, Color::hex(0x3a3a3a).fade(alpha), Color::hex(0x181818).fade(alpha), vec2(0.65, 1.));
+                p.icon(b.center(), a.width() * 0.44 * angle.cos(), Icon::Music, WHITE.fade(alpha));
+            }
+        }
+    }
+
+    /// Name and artist, on their way between one line and two.
+    fn words(&self, ui: &mut Ui, body: Rect, t: f32) {
+        let (title, artist) = (&self.state.title, &self.state.artist);
+        let mode = self.state.options.rest;
+        let rows = rows(ui.ctx, title, artist, body, t, mode);
+        let age = (ui.ctx.time - self.song_at) as f32;
+        let long = look::rise_length(title).max(look::rise_length(artist)) + 0.13;
+        if let Some((name, by)) = self.old.as_ref().filter(|_| age < long && !ui.ctx.theme.reduce_motion) {
+            let before = self::rows(ui.ctx, name, by, body, t, mode);
+            for (n, s) in [name, by].into_iter().enumerate() {
+                turn(ui, s, &before[n], age - 0.05 * n as f32, true, self.sign);
+            }
+            for (n, s) in [title, artist].into_iter().enumerate() {
+                turn(ui, s, &rows[n], age - 0.05 * n as f32 - 0.07, false, self.sign);
+            }
+            ui.ctx.request_repaint();
+            return;
+        }
+        for (n, s) in [title, artist].into_iter().enumerate() {
+            let r = rows[n];
+            if t > 0.999 && self.open {
+                look::marquee(ui, r.area, s, r.size, r.weight, r.color);
+            } else {
+                line(ui, s, &r, t);
+            }
+        }
+    }
+
+    fn controls(&mut self, ui: &mut Ui, body: Rect, t: f32) {
+        let now = ui.ctx.time;
+        let page = ui.opacity;
+        let step = |n: f32| smooth((t - 0.38 - 0.09 * n) / 0.45);
+        ui.enabled = self.open && t > 0.5;
+
+        if self.state.can_like {
+            ui.opacity = page * step(0.);
+            let on = self.liked.or(self.state.liked, now);
+            if icon(ui, "dock-like", sub(body, body.width() - 53., 18., 36., 36.), Icon::Heart, "", on) {
+                self.liked.set(!on, now);
+                self.link.send(Command::Like);
+            }
+        }
+
+        let left = COVER + 34.;
+        let y = 84.;
+        ui.opacity = page * step(0.5);
+        if icon(ui, "dock-back", sub(body, left - 9., y - 18., 36., 36.), Icon::Backward, "", false) {
+            self.sign = -1.;
+            self.link.send(Command::Previous);
+        }
+        let playing = self.playing.or(self.state.playing, now);
+        let push = self.sign * touch::nudge(ui, (now - self.song_at) as f32);
+        let button = sub(body, left + 36. + push, y - 18., 36., 36.);
+        if play_in(ui, "dock-play", button, playing, self.state.loading, text_color()) {
+            self.playing.set(!playing, now);
+            self.link.send(Command::Toggle);
+        }
+        if icon(ui, "dock-next", sub(body, left + 81., y - 18., 36., 36.), Icon::Forward, "", false) {
+            self.sign = 1.;
+            self.link.send(Command::Next);
+        }
+
+        ui.opacity = page * step(1.);
+        let x = left + 138.;
+        self.loudness(ui, body, sub(body, x, y - 17., body.width() - 20. - x, 34.));
+        ui.opacity = page * step(1.4);
+        self.progress(ui, sub(body, 16., 107., body.width() - 32., 30.));
+        ui.opacity = page;
+        ui.enabled = true;
+    }
+
+    fn loudness(&mut self, ui: &mut Ui, body: Rect, a: Rect) {
+        let now = ui.ctx.time;
+        let kick = self.beat.meter.kick();
+        let real = self.volume.or(self.state.volume, now);
+        let mut v = real;
+        let open = ui.enabled;
+        ui.enabled &= !self.state.locked;
+        if touch::speaker(ui, "dock-mute", sub(a, 0., 0., 34., 34.), v, kick, "") {
+            self.link.send(Command::Mute);
+            self.volume_at = now;
+        }
+        let b = sub(a, 34., 1., a.width() - 34., 32.);
+        let stirred = now - self.volume_at < 0.7;
+        if stirred {
+            ui.ctx.request_repaint_after(Duration::from_millis(80));
+        }
+        let over = ui.enabled && ui.ctx.input.pointer.is_some_and(|p| b.contains(p));
+        let near = ui.ctx.animate_bool(Id::new("dock-volume-near"), over, Tuning::new(0.22, 1.)).clamp(0., 1.);
+        let stir = ui.ctx.animate_bool(Id::new("dock-volume-stir"), stirred, Tuning::new(0.24, 1.)).clamp(0., 1.);
+        let swell = touch::Swell { near, stir, beat: kick };
+        let ppp = ui.ctx.pixels_per_point;
+        let r = ui.in_rect("dock-volume", b, |ui| {
+            ui.add(Slider::new(&mut v, 0.0..=1.0).scale(0.56).width(b.width()).track_with(&|p, track, px, lift| {
+                swell.draw(p, track, px, lift, ppp);
+                true
+            }))
+        });
+        if ui.enabled {
+            // The wheel works anywhere over the dock.
+            let wheel = ui.scroll_wheel(Id::new("dock-wheel"), body, false, true);
+            if wheel.y != 0. {
+                v = (v + wheel.y / 56. * 0.05).clamp(0., 1.);
+            }
+        }
+        ui.enabled = open;
+        if v != real {
+            self.volume.set(v, now);
+            self.volume_at = now;
+        }
+        // Another device hears about it over the network, so not every step.
+        let pause = if self.state.elsewhere { 0.15 } else { 0. };
+        let waiting = self.volume.0.is_some_and(|(v, _)| v != self.state.volume);
+        if (v != real || waiting && r.released) && (now - self.volume_sent >= pause || r.released) {
+            self.volume_sent = now;
+            self.link.send(Command::Volume(v));
+        }
+    }
+
+    fn progress(&mut self, ui: &mut Ui, a: Rect) {
+        let duration = self.state.duration.max(1);
+        let real = self.state.position_now() as f32 / duration as f32;
+        let mut pos = self.seek.unwrap_or(real).clamp(0., 1.);
+        let pad = if duration >= 3_600_000 { 54. } else { 40. };
+        let b = sub(a, pad, 0., a.width() - 2. * pad, a.height());
+        let shape = self.beat.meter.shape();
+        let mut look = self.look(ui.ctx.pixels_per_point);
+        let x = pos * b.width();
+        // In whole points, or it would never come to rest while a song plays.
+        let goal = x.round();
+        let behind = ui.ctx.animate(Id::new("dock-lean"), goal, Tuning::new(0.34, 0.6));
+        look.pull = (goal - behind).clamp(-46., 46.);
+        let over = ui.enabled && ui.ctx.input.pointer.is_some_and(|p| b.contains(p));
+        look.near = ui.ctx.animate_bool(Id::new("dock-near"), over, Tuning::new(0.2, 1.)).clamp(0., 1.);
+        let r = ui.in_rect("dock-seek", b, |ui| {
+            ui.add(Slider::new(&mut pos, 0.0..=1.0).tracking().scale(0.52).width(b.width()).track_with(
+                &|p, track, px, lift| {
+                    look.draw(p, track, px, lift, &shape);
+                    true
+                },
+            ))
+        });
+        if r.pressed || r.released {
+            self.beat.meter.ripple(0.9, 0.5);
+        }
+        if r.held {
+            self.seek = Some(pos);
+        }
+        if r.released || r.changed && !r.held {
+            let ms = (duration as f32 * pos) as u64;
+            self.seek = None;
+            self.state.position = ms;
+            self.state.at = Some(Instant::now());
+            self.link.send(Command::Seek(ms));
+        }
+        let time = |ms: u64| format_ms(ms);
+        let shown = (duration as f32 * pos) as u64;
+        center(ui, sub(a, 0., 0., pad, a.height()), &time(shown), 11.5, Weight::Medium, MUTED);
+        center(ui, sub(a, a.width() - pad, 0., pad, a.height()), &time(duration), 11.5, Weight::Medium, MUTED);
+        if self.state.playing && self.beat.life == 0. {
+            ui.ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+}
+
+/// Where a line of text stands and how it looks.
+#[derive(Clone, Copy)]
+struct Row {
+    area: Rect,
+    /// Its size now, and at rest.
+    size: f32,
+    rest: f32,
+    weight: Weight,
+    color: Color,
+}
+
+/// Name and artist: side by side at rest, one below the other when open.
+fn rows(ctx: &mut Context, title: &str, artist: &str, body: Rect, t: f32, rest: usize) -> [Row; 2] {
+    let (name, by) = widths(ctx, title, artist, rest);
+    let mix = |a: f32, b: f32| a + (b - a) * t;
+    let wide = OPEN.x - COVER - 34. - 62.;
+    let row = |x: f32, y: f32, w: f32, rest: f32, open: [f32; 3], weight, color| Row {
+        area: {
+            let w = mix(w, wide);
+            let y = mix(y, open[1]);
+            rect(body.left() + mix(x, open[0]), body.top() + y - 13., w, 26.)
+        },
+        size: mix(rest, open[2]),
+        rest,
+        weight,
+        color,
+    };
+    let left = COVER + 34.;
+    let seen = if rest == WAVES { smooth((t - 0.25) / 0.5) } else { 1. };
+    let title = row(35., REST * 0.5, name, 12.5, [left, 33., 16.], Weight::Semibold, text_color().fade(seen));
+    // The artist would run through the name on the straight way, so this line
+    // leaves its place and comes back below.
+    let (below, shown) = if t < 0.32 { (0., 1. - smooth(t / 0.26)) } else { (1., smooth((t - 0.40) / 0.45)) };
+    let shown = if by == 0. && below == 0. { 0. } else { shown };
+    let away = 8. * (1. - shown) * if below > 0. { 1. } else { -1. };
+    let place = |x: f32, y: f32, w: f32| rect(body.left() + x, body.top() + y - 13., w, 26.);
+    let artist = Row {
+        area: if below > 0. { place(left, 54. - away, wide) } else { place(35. + name + 7. - away, REST * 0.5, by) },
+        size: if below > 0. { 13. } else { 12.5 },
+        rest: 12.5,
+        weight: Weight::Regular,
+        // Glass can be bright, so this is lighter than elsewhere.
+        color: muted_color().lerp(WHITE, 0.35).fade(shown),
+    };
+    [title, artist]
+}
+
+/// Width of name and artist at rest.
+fn widths(ctx: &mut Context, title: &str, artist: &str, rest: usize) -> (f32, f32) {
+    if rest == WAVES {
+        return (0., 0.);
+    }
+    let name = (ctx.measure(title, 12.5, Weight::Semibold).x + 1.).min(NAME_WIDE);
+    let by = ctx.measure(artist, 12.5, Weight::Regular).x + 1.;
+    if rest == NAME_ONLY {
+        return (name.ceil(), 0.);
+    }
+    (name.ceil(), by.min(TEXT_WIDE - name).max(0.).ceil())
+}
+
+/// A line whose letters come or leave one after the other. It fades out at its
+/// end like the resting one, so nothing jumps when it has arrived.
+fn turn(ui: &mut Ui, s: &str, r: &Row, age: f32, leave: bool, sign: f32) {
+    let wide = ui.ctx.measure(s, r.size, r.weight).x + 2.;
+    let over = wide - r.area.width() > 2.5;
+    let mask = ui.mask;
+    if over {
+        let around = r.area.expand2(vec2(0., 8.));
+        ui.mask = ui.painter().add_mask(around, 0., false, Feather { right: 20., ..Default::default() });
+    }
+    let line = rect(r.area.left(), r.area.top(), wide.max(r.area.width()), r.area.height());
+    look::rise(ui, line, s, r.size, r.weight, r.color, age, leave, sign);
+    ui.mask = mask;
+}
+
+/// A line that fades out at its end where it does not fit.
+fn line(ui: &mut Ui, s: &str, r: &Row, t: f32) {
+    let l = ui.layout_text(s.lines().next().unwrap_or(""), &TextStyle::new(r.rest).weight(r.weight));
+    let k = r.size / r.rest;
+    let ppp = ui.ctx.pixels_per_point;
+    let mut at = vec2(r.area.left(), r.area.center().y - l.size.y * k * 0.5);
+    if !(0.001..0.999).contains(&t) {
+        // Letters are sharp on whole pixels.
+        at = vec2((at.x * ppp).round() / ppp, (at.y * ppp).round() / ppp);
+    }
+    let over = l.size.x * k - r.area.width();
+    let mut p = ui.painter();
+    if over > 0.5 {
+        let feather = Feather { right: 20., ..Default::default() };
+        let mask = p.add_mask(r.area, 0., false, feather);
+        p.with_mask(mask, |p| p.text_scaled(at, &l, r.color, k, at));
+    } else {
+        p.text_scaled(at, &l, r.color, k, at);
+    }
+}
+
+impl App for Face {
+    fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+        self.load(ctx);
+        let now = ctx.time;
+        let gone = !self.state.song();
+        // It is born as a pearl at the edge, which stretches into the dock, and
+        // leaves the same way: together first, then up.
+        let wanted = !gone && (self.open || !self.tucked);
+        let spread_now = ctx.get::<Spring>(Id::new("dock-spread")).value;
+        let away = ctx.animate_bool(Id::new("dock-away"), !wanted && spread_now < 0.12, Tuning::new(0.30, 1.));
+        let stretch = if wanted { Tuning::new(0.46, 0.86) } else { Tuning::new(0.24, 1.) };
+        let spread = ctx.animate_bool(Id::new("dock-spread"), wanted && away < 0.12, stretch);
+        if spread > 0.02 && !self.spread {
+            // The words rise while there is more and more room for them.
+            self.spread = true;
+            if !self.open {
+                self.old = Some(Default::default());
+                self.song_at = now + 0.10;
+            }
+        } else if spread < 0.01 {
+            self.spread = false;
+        }
+        let speed = if self.open { Tuning::new(0.36, 0.84) } else { Tuning::new(0.32, 1.) };
+        let grown = ctx.animate_bool(Id::new("dock-wide"), self.open, speed);
+        // The height follows the width, which makes it look soft.
+        let tall = ctx.animate_bool(Id::new("dock-tall"), self.open, Tuning::new(speed.response + 0.05, speed.damping));
+        let (name, by) = widths(ctx, &self.state.title, &self.state.artist, self.state.options.rest);
+        let rest = match (name, by) {
+            (0., _) => BORN,
+            (name, 0.) => 35. + name + 15.,
+            _ => 35. + name + 7. + by + 15.,
+        };
+        let rest = ctx.animate(Id::new("dock-rest"), rest, Tuning::new(0.38, 0.9));
+        let rest = BORN + (rest - BORN) * spread;
+        let w = rest + (OPEN.x - rest) * grown;
+        let h = (REST + (OPEN.y - REST) * tall).max(REST * 0.7);
+        // The part that is out of the screen.
+        let y = -(h + 14.) * away;
+        let body = rect((ROOM.x - w) * 0.5, y, w, h);
+        let was = self.open;
+        self.attend(ctx, body);
+        if was != self.open {
+            ctx.request_repaint();
+        }
+        self.turning = (spread - f32::from(wanted)).abs() > 0.004 || (tall - f32::from(self.open)).abs() > 0.004 || away > 0.004;
+        let still = rect((ROOM.x - rest) * 0.5, 0., rest, REST).expand2(vec2(self.flare(0.).x, 0.));
+        self.hole = if self.open || grown.abs() > 0.004 {
+            rect((ROOM.x - OPEN.x) * 0.5, 0., OPEN.x, OPEN.y).expand2(vec2(self.flare(1.).x, 0.))
+        } else {
+            still
+        };
+        let hidden = away > 0.995;
+        self.used = if hidden {
+            None
+        } else if self.open || grown.abs() > 0.004 || tall.abs() > 0.004 || (w - rest).abs() > 0.1 || away > 0.004 || (spread - 1.).abs() > 0.004 {
+            Some(Rect { min: Vec2::ZERO, max: ROOM })
+        } else {
+            let more = self.flare(0.).x + 1.;
+            Some(Rect { min: vec2(body.left() - more, 0.), max: vec2(body.right() + more, REST + 1.) })
+        };
+        self.prepare(ctx);
+        let playing = self.playing.or(self.state.playing, now);
+        self.listen(ctx, playing && !gone, !hidden);
+        if hidden {
+            return;
+        }
+        let t = tall.clamp(0., 1.);
+        let pull = ctx.get::<Spring>(Id::new("dock-tall")).velocity.clamp(-7., 7.);
+        let pull = if self.state.still { 0. } else { pull };
+        let tint = self.tint(ctx, t);
+        region(ctx, "dock", Rect { min: Vec2::ZERO, max: ROOM }, |ui| {
+            let ppp = ui.ctx.pixels_per_point;
+            self.body(&mut ui.painter(), body, t, pull, tint);
+            ui.clip = Rect { min: body.min, max: body.max - vec2(0., 1.) };
+            let look = self.look(ppp);
+            let alone = self.state.options.rest == WAVES;
+            let small = vec2(if alone { body.center().x - (body.width() * 0.5 - 20.) * t } else { body.left() + 20. }, body.top() + REST * 0.5);
+            // The pearl rolls to where the bars are and comes apart into them.
+            let ready = smooth((spread - 0.72) / 0.26);
+            let bars = (1. - smooth(t / 0.30)) * ready;
+            if bars > 0.01 {
+                self.bars(&mut ui.painter(), small, 13., bars, &look);
+            }
+            if ready < 0.99 && t < 0.3 {
+                let size = 11. * (1. - away).clamp(0., 1.) * (1. - 0.35 * ready);
+                let at = vec2(body.center().x, small.y).lerp(small, smooth(spread));
+                let mut p = ui.painter();
+                p.shadow(Rect::from_center_size(at, Vec2::splat(size)), Corner::Capsule, 6., PEARL.fade(0.55 * (1. - ready)));
+                meter::pearl(&mut p, at, vec2(size * (1. + 0.5 * (spread * 3.).min(1.) * (1. - ready)), size), 0.9, 1. - ready);
+            }
+            let come = smooth((t - 0.06) / 0.34);
+            if come > 0.01 {
+                let big = body.min + vec2(17. + COVER * 0.5, 17. + COVER * 0.5);
+                let side = 13. + (COVER - 13.) * tall.max(0.);
+                let a = Rect::from_center_size(small.lerp(big, t), Vec2::splat(side));
+                ui.enabled = self.open;
+                let (r, hover) = hit(ui, "dock-cover", a, "");
+                let d = press(ui, &r);
+                ui.enabled = true;
+                let k = 1. + 0.025 * hover - 0.04 * d;
+                self.picture(ui, a.scale_from_center(k, k), come);
+                if r.clicked() {
+                    self.link.send(Command::Show);
+                    self.open = false;
+                    self.called = false;
+                }
+            }
+            if self.spread {
+                self.words(ui, body, t);
+            }
+            if t > 0.38 {
+                self.controls(ui, body, t);
+            }
+        });
+    }
+}
+const PEARL: Color = meter::PEARL;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rust_glass::{input::Event as E, overlay::Overlay};
+
+    fn state(n: usize) -> State {
+        let songs = [("Night Drive", "Mira Vale"), ("Everything we left behind in the long summer rain", "The Paper Lanterns, Anouk")];
+        State {
+            uri: format!("spotify:track:{n}"),
+            title: songs[n].0.into(),
+            artist: songs[n].1.into(),
+            playing: true,
+            can_like: true,
+            duration: 214_000,
+            position: 71_000,
+            at: Some(Instant::now()),
+            volume: 0.62,
+            ..Default::default()
+        }
+    }
+    fn cover(n: u32) -> Cover {
+        let art = image::RgbImage::from_fn(300, 300, |x, y| {
+            let (u, v) = (x as f32 / 300., y as f32 / 300.);
+            let d = ((u - 0.6).powi(2) + (v - 0.4).powi(2)).sqrt();
+            let c = Color::from_hsv((0.94 - 0.35 * v + 0.5 * n as f32) % 1., 0.7, (1.1 - d).clamp(0.2, 1.));
+            image::Rgb([c.r, c.g, c.b].map(|v| (v * 255.) as u8))
+        });
+        Cover::new(art.into(), 126)
+    }
+    fn set() -> (Arc<Link>, Overlay, Face) {
+        let link = Arc::new(Link::new(Arc::new(EqShared::new()), None));
+        let mut host = Overlay::new();
+        let face = Face::new(link.clone(), &mut host.ctx);
+        *link.state.lock().unwrap() = state(0);
+        (link, host, face)
+    }
+    const PPP: f32 = 1.5;
+    const SIZE: (usize, usize) = ((ROOM.x * PPP) as usize, (ROOM.y * PPP) as usize);
+
+    struct Clock(f64);
+    impl Clock {
+        fn run(&mut self, host: &mut Overlay, face: &mut Face, seconds: f64, first: &[E]) {
+            for n in 0..(seconds * 120.).ceil() as usize {
+                self.0 += 1. / 120.;
+                host.step(face, SIZE, PPP, self.0, if n == 0 { first } else { &[] });
+            }
+        }
+    }
+
+    #[test]
+    fn it_opens_at_the_edge_and_closes_after_the_pointer_left() {
+        let (_, mut host, mut face) = set();
+        let mut clock = Clock(0.);
+        clock.run(&mut host, &mut face, 1., &[E::Focus(true)]);
+        assert!(!face.open && face.used.is_some_and(|r| r.height() < 30.));
+        // Passing by is not enough.
+        clock.run(&mut host, &mut face, 0.03, &[E::PointerMoved(vec2(ROOM.x * 0.5, 20.))]);
+        clock.run(&mut host, &mut face, 0.2, &[E::PointerLeft]);
+        assert!(!face.open);
+        clock.run(&mut host, &mut face, 0.02, &[E::PointerMoved(vec2(ROOM.x * 0.5, 0.))]);
+        assert!(face.open);
+        clock.run(&mut host, &mut face, 0.2, &[E::PointerLeft]);
+        assert!(face.open);
+        clock.run(&mut host, &mut face, 1., &[]);
+        assert!(!face.open);
+    }
+
+    #[test]
+    fn controls_send_what_they_say() {
+        let (link, mut host, mut face) = set();
+        let mut clock = Clock(0.);
+        clock.run(&mut host, &mut face, 0.5, &[E::Focus(true), E::PointerMoved(vec2(ROOM.x * 0.5, 0.))]);
+        clock.run(&mut host, &mut face, 0.8, &[]);
+        let left = (ROOM.x - OPEN.x) * 0.5 + COVER + 34.;
+        let mut click = |x: f32, y: f32| {
+            clock.run(&mut host, &mut face, 0.03, &[E::PointerMoved(vec2(x, y))]);
+            clock.run(&mut host, &mut face, 0.03, &[E::PointerDown]);
+            clock.run(&mut host, &mut face, 0.03, &[E::PointerUp]);
+            link.queue.lock().unwrap().drain(..).collect::<Vec<_>>()
+        };
+        assert_eq!(click(left + 9., 84.), [Command::Previous]);
+        assert_eq!(click(left + 54., 84.), [Command::Toggle]);
+        assert_eq!(click(left + 99., 84.), [Command::Next]);
+        assert_eq!(click(left + 155., 84.), [Command::Mute]);
+        assert_eq!(click(ROOM.x * 0.5 + OPEN.x * 0.5 - 35., 36.), [Command::Like]);
+        assert!(matches!(click(ROOM.x * 0.5, 122.)[..], [Command::Seek(ms)] if ms.abs_diff(107_000) < 6_000));
+        assert_eq!(click((ROOM.x - OPEN.x) * 0.5 + 50., 60.), [Command::Show]);
+    }
+
+    #[test]
+    fn keys_open_it_until_the_pointer_has_come_and_gone() {
+        let (link, mut host, mut face) = set();
+        let mut clock = Clock(0.);
+        clock.run(&mut host, &mut face, 1., &[E::Focus(true)]);
+        face.tucked = true;
+        clock.run(&mut host, &mut face, 1., &[]);
+        assert!(face.used.is_none());
+        face.call();
+        clock.run(&mut host, &mut face, 3., &[]);
+        assert!(face.open && face.used.is_some());
+        face.key(Press::Volume(0.05), clock.0);
+        face.key(Press::Next, clock.0);
+        assert_eq!(link.queue.lock().unwrap().drain(..).collect::<Vec<_>>(), [Command::Volume(0.67), Command::Next]);
+        clock.run(&mut host, &mut face, 0.5, &[E::PointerMoved(vec2(ROOM.x * 0.5, 60.))]);
+        clock.run(&mut host, &mut face, 1., &[E::PointerLeft]);
+        assert!(!face.open && !face.called);
+        face.call();
+        clock.run(&mut host, &mut face, 0.5, &[]);
+        face.call();
+        clock.run(&mut host, &mut face, 1., &[]);
+        assert!(face.used.is_none());
+    }
+
+    #[test]
+    fn an_empty_dock_leaves_the_screen() {
+        let (link, mut host, mut face) = set();
+        let mut clock = Clock(0.);
+        clock.run(&mut host, &mut face, 1., &[]);
+        *link.state.lock().unwrap() = State::default();
+        clock.run(&mut host, &mut face, 1.2, &[]);
+        assert!(face.used.is_none());
+        assert!(host.pixels().iter().all(|v| *v == 0));
+        assert!(!host.ctx.wants_repaint());
+    }
+
+    #[test]
+    fn a_paused_dock_draws_nothing_new() {
+        let (link, mut host, mut face) = set();
+        link.state.lock().unwrap().playing = false;
+        let mut clock = Clock(0.);
+        clock.run(&mut host, &mut face, 2., &[]);
+        assert!(!host.ctx.wants_repaint() && host.ctx.repaint_deadline().is_none());
+        assert_eq!(host.step(&mut face, SIZE, PPP, 2.1, &[]), None);
+    }
+
+    /// A made up desktop with a browser and a picture on it.
+    fn desktop(x: u32, y: u32) -> [u8; 3] {
+        let (u, v) = (x as f32 / SIZE.0 as f32, y as f32 / SIZE.1 as f32);
+        if x > SIZE.0 as u32 / 2 {
+            let c = Color::from_hsv((0.55 + 0.35 * u + 0.2 * (v * 5.).sin()) % 1., 0.65, 0.35 + 0.6 * (1. - v));
+            let c = if (x / 34 + y / 34) % 5 == 0 { c.lerp(Color::WHITE, 0.6) } else { c };
+            return [c.r, c.g, c.b].map(|v| (v * 255.) as u8);
+        }
+        match (y, x / 6 % 7) {
+            (0..=54, _) => [222, 224, 230],
+            (y, w) if y % 24 < 9 && w != 3 && x > 60 => [52, 54, 62],
+            _ => [250, 250, 252],
+        }
+    }
+    /// Shows the desktop to the glass.
+    fn look_around(host: &mut Overlay, desktop: fn(u32, u32) -> [u8; 3]) {
+        let step = rust_glass::liquid::Backdrop::step_for(PPP);
+        let size = (SIZE.0.div_ceil(step), SIZE.1.div_ceil(step));
+        let cells: Vec<_> = (0..size.0 * size.1)
+            .map(|i| {
+                let mut sum = [0.; 3];
+                for k in 0..step * step {
+                    let c = desktop((i % size.0 * step + k % step) as u32, (i / size.0 * step + k / step) as u32);
+                    (0..3).for_each(|n| sum[n] += c[n] as f32 / 255. / (step * step) as f32);
+                }
+                sum
+            })
+            .collect();
+        host.backdrop.see(size, step, [0, 0, size.0, size.1], &cells, None);
+    }
+
+    /// Puts the picture over the desktop.
+    fn save(host: &Overlay, name: &str) {
+        let Some(dir) = std::env::var_os("RUSTIFY_DEMO_DIR") else { return };
+        let (w, h) = SIZE;
+        let mut out = image::RgbaImage::from_fn(w as u32, h as u32, |x, y| {
+            let [r, g, b] = desktop(x, y);
+            image::Rgba([r, g, b, 255])
+        });
+        for (p, q) in out.pixels_mut().zip(host.pixels().chunks_exact(4)) {
+            let left = 255 - q[3] as u32;
+            for k in 0..3 {
+                p.0[k] = (q[2 - k] as u32 + p.0[k] as u32 * left / 255).min(255) as u8;
+            }
+        }
+        out.save(PathBuf::from(dir).join(name)).unwrap();
+    }
+
+    #[test]
+    #[ignore = "films the dock into RUSTIFY_DEMO_DIR"]
+    fn dock_film() {
+        let (link, mut host, mut face) = set();
+        link.show_cover(Some(cover(0)));
+        face.sung = true;
+        look_around(&mut host, desktop);
+        let mut clock = Clock(0.);
+        let mut film = |host: &mut Overlay, face: &mut Face, seconds: f64, first: &[E], name: &str, every: usize| {
+            for n in 0..(seconds * 120.) as usize {
+                clock.0 += 1. / 120.;
+                host.step(face, SIZE, PPP, clock.0, if n == 0 { first } else { &[] });
+                if every > 0 && n % every == 0 {
+                    save(host, &format!("dock-{name}-{:02}.png", n / every));
+                }
+            }
+            if every == 0 {
+                save(host, &format!("dock-{name}.png"));
+            }
+        };
+        film(&mut host, &mut face, 0.9, &[E::Focus(true)], "in", 6);
+        film(&mut host, &mut face, 1., &[], "rest", 0);
+        film(&mut host, &mut face, 0.6, &[E::PointerMoved(vec2(234., 0.))], "open", 6);
+        film(&mut host, &mut face, 1., &[E::PointerMoved(vec2(334., 122.))], "opened", 0);
+        *link.state.lock().unwrap() = state(1);
+        link.show_cover(Some(cover(1)));
+        film(&mut host, &mut face, 0.6, &[], "turn", 8);
+        film(&mut host, &mut face, 1., &[E::PointerMoved(vec2(434., 84.))], "turned", 0);
+        film(&mut host, &mut face, 0.35, &[E::PointerLeft], "wait", 0);
+        film(&mut host, &mut face, 0.5, &[], "close", 6);
+        film(&mut host, &mut face, 1., &[], "long", 0);
+        link.state.lock().unwrap().playing = false;
+        film(&mut host, &mut face, 1., &[], "paused", 0);
+        let looks: [(&str, fn(&mut Options)); 5] = [
+            ("tinted", |o| o.color = Some(0x3b1d5c)),
+            ("clear", |o| o.clear = 1.),
+            ("artwork", |o| o.material = ARTWORK),
+            ("plain", |o| (o.material, o.color, o.flow) = (PLAIN, Some(0x12355b), 1.)),
+            ("waves", |o| (o.rest, o.flow) = (WAVES, 0.2)),
+        ];
+        for (name, choose) in looks {
+            *link.state.lock().unwrap() = state(0);
+            choose(&mut link.state.lock().unwrap().options);
+            film(&mut host, &mut face, 1.4, &[E::PointerLeft], &format!("{name}-rest"), 0);
+            film(&mut host, &mut face, 1., &[E::PointerMoved(vec2(234., 0.))], name, 0);
+        }
+    }
+
+    /// A calm picture in the colours of mother-of-pearl. The dock is in the
+    /// middle of its upper edge.
+    const WALL: (u32, u32) = (1240, 420);
+    fn wall(x: u32, y: u32) -> [u8; 3] {
+        let (u, v) = (x as f32 / WALL.0 as f32, y as f32 / WALL.1 as f32);
+        let mut c = Color::hex(0x101a3a).lerp(Color::hex(0x2a1540), u);
+        for (at, wide, color) in [(0.16, 0.30, 0x3f8cff), (0.46, 0.26, 0xff7fb0), (0.74, 0.24, 0x7de8c8), (0.97, 0.2, 0xffc27a)] {
+            let line = at + 0.10 * (v * 4.2 + at * 9.).sin() - 0.12 * v;
+            let near = (-((u - line) / wide * 2.6).powi(2)).exp();
+            let folds = 0.72 + 0.28 * ((u - line) * 46. + v * 5.).sin();
+            c = c.lerp(Color::hex(color), 0.85 * near * folds);
+        }
+        [c.r, c.g, c.b].map(|v| (v * 255.) as u8)
+    }
+
+    #[test]
+    #[ignore = "draws the dock of the README into RUSTIFY_DEMO_DIR"]
+    fn dock_showcase() {
+        let dir = PathBuf::from(std::env::var_os("RUSTIFY_DEMO_DIR").expect("RUSTIFY_DEMO_DIR")).join("dock");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        const LEFT: u32 = (WALL.0 - SIZE.0 as u32) / 2;
+        let (link, mut host, mut face) = set();
+        link.show_cover(Some(cover(0)));
+        face.sung = true;
+        look_around(&mut host, |x, y| wall(x + LEFT, y));
+        let (mut clock, mut count) = (Clock(0.), 0);
+        clock.run(&mut host, &mut face, 2., &[E::Focus(true)]);
+        let mut film = |host: &mut Overlay, face: &mut Face, seconds: f64, first: &[E]| {
+            for n in 0..(seconds * 30.) as usize {
+                clock.run(host, face, 4. / 120. - 1e-6, if n == 0 { first } else { &[] });
+                let mut out = image::RgbImage::from_fn(WALL.0, WALL.1, |x, y| image::Rgb(wall(x, y)));
+                for (i, q) in host.pixels().chunks_exact(4).enumerate() {
+                    let p = out.get_pixel_mut(LEFT + (i % SIZE.0) as u32, (i / SIZE.0) as u32);
+                    for k in 0..3 {
+                        p.0[k] = (q[2 - k] as u32 + p.0[k] as u32 * (255 - q[3] as u32) / 255).min(255) as u8;
+                    }
+                }
+                out.save(dir.join(format!("{count:03}.png"))).unwrap();
+                count += 1;
+            }
+        };
+        film(&mut host, &mut face, 0.8, &[]);
+        film(&mut host, &mut face, 1.6, &[E::PointerMoved(vec2(234., 0.))]);
+        *link.state.lock().unwrap() = state(1);
+        link.show_cover(Some(cover(1)));
+        film(&mut host, &mut face, 1.6, &[E::PointerMoved(vec2(334., 122.))]);
+        *link.state.lock().unwrap() = state(0);
+        link.show_cover(Some(cover(0)));
+        film(&mut host, &mut face, 1.2, &[E::PointerMoved(vec2(280., 84.))]);
+        film(&mut host, &mut face, 1.6, &[E::PointerLeft]);
+    }
+
+    #[test]
+    #[ignore = "measures the time of a frame in a release build"]
+    fn dock_cost() {
+        let (link, mut host, mut face) = set();
+        link.show_cover(Some(cover(0)));
+        look_around(&mut host, desktop);
+        let mut now = 0.;
+        let mut time = |host: &mut Overlay, face: &mut Face, n: usize, step: f64, first: &[E], name: &str| {
+            let start = Instant::now();
+            let mut area = 0;
+            let mut worst = 0;
+            for k in 0..n {
+                now += step;
+                let t = Instant::now();
+                if let Some(p) = host.step(face, SIZE, PPP, now, if k == 0 { first } else { &[] }) {
+                    area += (p[2] - p[0]) * (p[3] - p[1]);
+                }
+                worst = worst.max(t.elapsed().as_micros());
+            }
+            eprintln!("{name}: {:.0} us a frame, {worst} us at most, {} pixels", start.elapsed().as_micros() as f64 / n as f64, area / n);
+        };
+        time(&mut host, &mut face, 240, 1. / 240., &[E::Focus(true)], "coming in");
+        time(&mut host, &mut face, 300, 1. / 30., &[], "at rest");
+        time(&mut host, &mut face, 100, 1. / 240., &[E::PointerMoved(vec2(234., 0.))], "opening");
+        time(&mut host, &mut face, 300, 1. / 60., &[], "open");
+        let start = Instant::now();
+        (0..100).for_each(|_| look_around(&mut host, desktop));
+        eprintln!("a view with its blur: {:.0} us", start.elapsed().as_micros() as f64 / 100.);
+        time(&mut host, &mut face, 4, 1. / 60., &[], "open over something that moves");
+        link.state.lock().unwrap().playing = false;
+        time(&mut host, &mut face, 300, 1. / 60., &[], "paused");
+    }
+
+    /// `NACRE_GAME` is a script that fills the screen with a window and saves
+    /// what it sees at the top as the picture it is given.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "fills this screen for a few seconds"]
+    fn dock_over_a_game() {
+        use windows::Win32::{Foundation::{HWND, POINT}, UI::WindowsAndMessaging::*};
+        let script = std::env::var("NACRE_GAME").expect("NACRE_GAME");
+        for (full, there) in [(0, true), (super::super::HIDE, false)] {
+            let link = Arc::new(Link::new(Arc::new(EqShared::new()), None));
+            *link.state.lock().unwrap() = state(0);
+            {
+                let o = &mut link.state.lock().unwrap().options;
+                (o.captured, o.full) = (true, full);
+            }
+            super::super::window::spawn(link.clone(), false);
+            std::thread::sleep(Duration::from_millis(900));
+            let mut game = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &script, &format!("{script}.{full}.png")])
+                .spawn()
+                .unwrap();
+            let (begun, mut seen, mut through) = (Instant::now(), 0, 0);
+            while game.try_wait().unwrap().is_none() && begun.elapsed().as_secs() < 20 {
+                std::thread::sleep(Duration::from_millis(100));
+                let w = HWND(link.window.load(Ordering::Acquire) as *mut _);
+                let mut r = Default::default();
+                unsafe {
+                    let _ = GetWindowRect(w, &mut r);
+                    let class = |w| {
+                        let mut name = [0u16; 64];
+                        GetClassNameW(w, &mut name);
+                        String::from_utf16_lossy(&name)
+                    };
+                    if class(GetForegroundWindow()).contains("WindowsForms") {
+                        seen += IsWindowVisible(w).as_bool() as usize;
+                        through += (WindowFromPoint(POINT { x: (r.left + r.right) / 2, y: 12 }) != w) as usize;
+                    }
+                }
+            }
+            eprintln!("setting {full}: seen {seen} times over the game, {through} times the mouse went through");
+            link.quit.store(true, Ordering::Release);
+            link.nudge();
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(if there { seen > 20 && through > 20 } else { seen < 12 });
+        }
+    }
+
+    /// Opens the real window and says what it needs.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "shows the dock on this screen for a quarter of a minute"]
+    fn dock_window() {
+        use windows::Win32::{
+            Foundation::{HANDLE, HWND, LPARAM, WPARAM},
+            System::Threading::GetCurrentProcess,
+            UI::WindowsAndMessaging::{GetForegroundWindow, PostMessageW, WM_HOTKEY, WM_KEYDOWN, WM_MOUSEMOVE},
+        };
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn QueryProcessCycleTime(process: HANDLE, cycles: *mut u64) -> i32;
+        }
+        // Process times come in steps that are longer than what is measured.
+        let used = || unsafe {
+            let mut n = 0;
+            QueryProcessCycleTime(GetCurrentProcess(), &mut n);
+            n as f64
+        };
+        let (start, first) = (Instant::now(), used());
+        while start.elapsed().as_millis() < 300 {}
+        let second = (used() - first) / start.elapsed().as_secs_f64();
+        std::env::set_var("RUSTIFY_DOCK_SONG", "1");
+        let link = Arc::new(Link::new(Arc::new(EqShared::new()), None));
+        *link.state.lock().unwrap() = state(0);
+        link.show_cover(Some(cover(0)));
+        let begun = Instant::now();
+        super::window::spawn(link.clone(), true);
+        let phase = |name: &str, seconds: f64, hand: bool| {
+            let (start, cpu) = (Instant::now(), used());
+            while start.elapsed().as_secs_f64() < seconds {
+                std::thread::sleep(Duration::from_millis(100));
+                if hand {
+                    // Windows scales this for the window by itself.
+                    let w = HWND(link.window.load(Ordering::Acquire) as *mut _);
+                    unsafe { PostMessageW(Some(w), WM_MOUSEMOVE, WPARAM(0), LPARAM((ROOM.x * 0.5) as isize)).unwrap() };
+                }
+            }
+            let frames = super::window::FRAMES.lock().unwrap().iter().filter(|f| f.0[0] / 1e3 > (start - begun).as_secs_f64()).count();
+            eprintln!("{name}: {:.0} frames a second, {:.2} % of one core", frames as f64 / start.elapsed().as_secs_f64(), 100. * (used() - cpu) / second / start.elapsed().as_secs_f64());
+        };
+        let change = |f: &dyn Fn(&mut State)| {
+            f(&mut link.state.lock().unwrap());
+            link.nudge();
+        };
+        phase("coming in", 1.5, false);
+        phase("at rest, hidden from captures", 4., false);
+        change(&|s| s.options.captured = true);
+        phase("at rest, seen by captures", 3., false);
+        let before = super::window::FRAMES.lock().unwrap().len();
+        phase("opening", 0.8, true);
+        let frames = super::window::FRAMES.lock().unwrap()[before..].to_vec();
+        let mut gaps: Vec<f64> = frames.windows(2).filter(|w| w[0].1 && w[1].1).map(|w| w[1].0[0] - w[0].0[0]).collect();
+        for w in frames.windows(2).filter(|w| w[0].1 && w[1].0[0] - w[0].0[0] > 6.) {
+            let l = w[0].0;
+            eprintln!("late: at {:.0} ms, drawing {:.1}, window {:.1}, waiting {:.1}", l[0] - frames[0].0[0], l[1] - l[0], l[2] - l[1], w[1].0[0] - l[2]);
+        }
+        gaps.sort_by(f64::total_cmp);
+        let at = |k: f64| gaps[((gaps.len() - 1) as f64 * k) as usize];
+        eprintln!("{} frames while it opens, {:.1} ms apart, 95 % within {:.1} ms, at most {:.1} ms", gaps.len(), at(0.5), at(0.95), at(1.));
+        phase("open, touched", 1.5, true);
+        phase("open", 3., false);
+        change(&|s| s.playing = false);
+        let w = HWND(link.window.load(Ordering::Acquire) as *mut _);
+        // The pointer leaves.
+        unsafe { PostMessageW(Some(w), 0x02A3, WPARAM(0), LPARAM(0)).unwrap() };
+        phase("closing", 1.5, false);
+        phase("paused", 3., false);
+        // The keys bring it to the front, and Escape gives the front back.
+        let front = || unsafe { GetForegroundWindow() };
+        let before = front();
+        unsafe { PostMessageW(Some(w), WM_HOTKEY, WPARAM(1), LPARAM(0)).unwrap() };
+        phase("called", 0.7, false);
+        eprintln!("the dock is in front: {}", front() == w);
+        unsafe { PostMessageW(Some(w), WM_KEYDOWN, WPARAM(0x1B), LPARAM(0)).unwrap() };
+        phase("sent away", 0.7, false);
+        eprintln!("the front is as before: {}", front() == before);
+        change(&|s| *s = State::default());
+        phase("leaving", 1., false);
+        phase("gone", 2., false);
+        link.quit.store(true, Ordering::Release);
+        link.nudge();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(link.window.load(Ordering::Acquire), 0);
+    }
+}

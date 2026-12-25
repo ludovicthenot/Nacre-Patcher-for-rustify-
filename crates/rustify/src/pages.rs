@@ -122,6 +122,14 @@ impl Desk {
             self.settings(ui);
             return;
         }
+        if *route == Route::Nacre {
+            self.nacre(ui);
+            return;
+        }
+        if *route == Route::Bars {
+            self.bar_gallery(ui);
+            return;
+        }
         let Some(p) = p else {
             if let Some(err) = self.errors.get(route) {
                 empty(ui, Icon::Wifi, tr("Couldn’t open this page"), err);
@@ -868,7 +876,7 @@ impl Desk {
         });
     }
     fn media_mode(&mut self, ui: &mut Ui) {
-        ui.add(Segmented::new(&mut self.v.video, &[tr("Audio"), tr("Video")]).width(216.));
+        ui.add(choice(&mut self.v.video, &[tr("Audio"), tr("Video")]).width(216.));
         if self.v.video == 1 {
             empty(
                 ui,
@@ -951,12 +959,12 @@ impl Desk {
             &kind.to_uppercase(),
             12.,
             Weight::Bold,
-            ACCENT,
+            WHITE,
         );
         let fs = (b.width() / 13.)
             .clamp(26., 50.)
             .min((b.width() / ui.ctx.measure(name, 40., Weight::Bold).x * 40.).max(26.));
-        text(
+        look::rising_title(
             ui,
             sub(b, 0., 23., b.width(), 68.),
             name,
@@ -1153,7 +1161,7 @@ impl Desk {
         let a = row(ui, 52.);
         let titlew = ui.ctx.measure(&h.greeting, 35., Weight::Bold).x;
         let compact = titlew + 390. > a.width();
-        text(ui, a, &h.greeting, 35., Weight::Bold, WHITE);
+        look::rising_title(ui, a, &h.greeting, 35., Weight::Bold, WHITE);
         let b = if compact { row(ui, 36.) } else { a };
         let mut right = b.right();
         let active = match &self.route {
@@ -1600,9 +1608,9 @@ impl Desk {
             return 1.;
         }
         let age = (ui.ctx.time - self.v.entered) as f32;
-        let dx = ((a.center().x - ui.clip.center().x) / ui.clip.width().max(1.)).abs();
+        let dx = ((a.center().x - ui.clip.left()) / ui.clip.width().max(1.)).clamp(0., 1.);
         let dy = ((a.center().y - ui.clip.top()) / ui.clip.height().max(1.)).clamp(0., 1.);
-        let f = 1. - (1. - ((age - dx * 0.18 - dy * 0.10) / 0.31).clamp(0., 1.)).powi(3);
+        let f = look::ease_out((age - dx * 0.20 - dy * 0.14) / 0.52);
         if f < 1. {
             ui.ctx.request_repaint();
             ui.opacity *= f
@@ -1623,9 +1631,25 @@ impl Desk {
         if !busy && !on && !ui.ctx.shows_focus(ui.make_id(key)) {
             ui.opacity *= h
         }
+        // It comes up into place while the pointer is on the card.
+        let up = if busy || on || self.extra.reduce { 1. } else { h.clamp(0., 1.) };
+        let b = b.translate(vec2(0., 9. * (1. - up))).shrink(3. * (1. - up));
         let clicked = play(ui, key, b, on, busy);
         ui.opacity = old;
         clicked
+    }
+    /// Sends the cover of a card to the player, unless the click only pauses it.
+    fn launch_card(&mut self, ctx: &mut Context, from: Rect, c: &Card) {
+        let uri = if c.uri == LIKED_SONGS_URI { LIKED } else { &c.uri };
+        match &c.track {
+            Some(t) if !self.current(&t.uri) && !self.track_blocked(t) => {
+                self.launch(ctx, from, &c.art, Some(&t.uri))
+            }
+            None if !self.audio.is_context_active(uri) && Route::link(uri).is_some() => {
+                self.launch(ctx, from, &c.art, None)
+            }
+            _ => {}
+        }
     }
     fn card_target(&self, c: &Card) -> Menu {
         if let Some(t) = &c.track {
@@ -1648,8 +1672,8 @@ impl Desk {
         let d = press(ui, &r);
         let opacity = ui.opacity;
         let reveal = self.reveal(ui, a);
-        let b = a.translate(vec2(0., d - 2. * h + 8. * (1. - reveal)));
-        surface(ui, b, 17., h);
+        let b = a.translate(vec2(0., d - 2. * h + 16. * (1. - reveal)));
+        surface(ui, b, look::TILE, h);
         let z = b.height() - 10.;
         let fallback = if c.uri == COLLECTION_TRACKS_URI || c.uri == LIKED_SONGS_URI {
             Icon::Heart
@@ -1684,11 +1708,15 @@ impl Desk {
             r.id,
             sub(a, a.width() - 53., a.height() * 0.5 - 17., 34., 34.),
             c,
-            h.max(0.82),
+            h,
         ) {
+            self.launch_card(ui.ctx, sub(b, 5., 5., z, z), c);
             self.choose(ui.ctx, c, true)
         }
         ui.opacity = opacity;
+        if r.clicked() && c.track.is_some() {
+            self.launch_card(ui.ctx, sub(b, 5., 5., z, z), c);
+        }
         if r.clicked() && !self.morph_card(ui.ctx, c, sub(b, 5., 5., z, z), fallback) {
             self.choose(ui.ctx, c, false)
         }
@@ -1747,19 +1775,25 @@ impl Desk {
                 }
             }
         }
-        let scroll = ui
-            .ctx
-            .animate(id.with("swipe"), *index as f32, Tuning::new(0.42, 0.96))
-            .clamp(0., max as f32);
+        let target = *index as f32;
+        let mut slide = |key, tuning| {
+            ui.ctx
+                .animate(id.with(key), target, tuning)
+                .clamp(0., max as f32)
+        };
+        let lead = slide("swipe", Tuning::new(0.38, 1.));
+        let trail = slide("swipe-trail", Tuning::new(0.58, 0.94));
         let clip = ui.clip;
         ui.clip = clip.intersect(a.expand2(vec2(34., 30.)));
         for (i, c) in cards
             .iter()
             .enumerate()
-            .skip(scroll.floor() as usize)
-            .take(count + 1)
+            .skip(lead.min(trail).floor() as usize)
+            .take(count + 2 + (lead - trail).abs().ceil() as usize)
         {
             let c: &Card = c.borrow();
+            let column = (i as f32 - lead) / count.max(1) as f32;
+            let scroll = look::stretched(lead, trail, column);
             let b = sub(a, (i as f32 - scroll) * (w + gap), 0., w, a.height());
             if !b.intersects(&a.shrink(1.)) {
                 continue;
@@ -1857,13 +1891,25 @@ impl Desk {
         let d = press(ui, &r);
         let opacity = ui.opacity;
         let reveal = self.reveal(ui, b);
-        let cover = sub(b, 0., -4. * h, w, w).shrink(d * 2. + (1. - reveal) * w * 0.044);
+        let b = b.translate(vec2(0., 26. * (1. - reveal)));
+        let cover = sub(b, 0., -4. * h, w, w).shrink(d * 2. + (1. - reveal) * w * 0.03);
         let fallback = if c.uri == COLLECTION_TRACKS_URI || c.uri == LIKED_SONGS_URI {
             Icon::Heart
         } else {
             Icon::Music
         };
+        // The picture comes closer inside its frame and leans to the pointer.
+        if h > 0.001 && !self.extra.reduce {
+            let to = ui.ctx.input.pointer.map_or(vec2(0., 0.), |p| {
+                let v = (p - cover.center()) / (w * 0.5);
+                vec2(v.x.clamp(-1., 1.), v.y.clamp(-1., 1.))
+            });
+            let x = ui.ctx.animate(id.with("lean-x"), to.x, Tuning::new(0.32, 1.));
+            let y = ui.ctx.animate(id.with("lean-y"), to.y, Tuning::new(0.32, 1.));
+            self.art.lens = (0.09 * h, vec2(x, y));
+        }
         self.cover(ui, cover, &c.art, c.round, fallback);
+        self.art.lens = Default::default();
         text(
             ui,
             sub(b, 1., w + 9., w - 3., 23.),
@@ -1886,9 +1932,13 @@ impl Desk {
             MUTED,
         );
         if self.card_play(ui, r.id, sub(b, w - 55., w - 57., 42., 42.), c, h) {
+            self.launch_card(ui.ctx, cover, c);
             self.choose(ui.ctx, c, true)
         }
         ui.opacity = opacity;
+        if r.clicked() && c.track.is_some() {
+            self.launch_card(ui.ctx, cover, c);
+        }
         if r.clicked() && !self.morph_card(ui.ctx, c, cover, fallback) {
             self.choose(ui.ctx, c, false)
         }
