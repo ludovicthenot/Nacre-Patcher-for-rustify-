@@ -4,6 +4,10 @@ use super::*;
 
 const W: u32 = 1340;
 const H: u32 = 844;
+/// They are drawn larger than they are shown, so they stay sharp.
+const SHARP: f32 = 1.5;
+const BIG: (u32, u32) = (W * 3 / 2, H * 3 / 2);
+const FPS: usize = 30;
 
 /// Without the messages about a missing network.
 struct Quiet<A>(A);
@@ -31,10 +35,10 @@ impl Film {
         image.save(self.dir.join(format!("{:03}.png", self.count))).unwrap();
         self.count += 1;
     }
-    /// Runs at 120 frames a second and keeps 24 of them.
+    /// Runs at 120 frames a second and keeps 30 of them.
     fn run<A: App>(&mut self, host: &mut Headless, app: &mut A, seconds: f32) {
-        for _ in 0..(seconds * 24.).round() as usize {
-            skip(host, app, 5. / 120.);
+        for _ in 0..(seconds * FPS as f32).round() as usize {
+            skip(host, app, 4. / 120.);
             self.shot(host);
         }
     }
@@ -48,31 +52,30 @@ fn skip<A: App>(host: &mut Headless, app: &mut A, seconds: f32) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "draws the pictures of the README into RUSTIFY_DEMO_DIR"]
 async fn showcase() {
-    // The opening, into the player.
-    let (mut host, app, _, playing) = demo_set(W, H, 1.).await;
-    let mut open = Quiet(Opening(app, Some(Default::default()), false));
-    let mut film = Film::new("opening", (W, H));
+    // The opening. It starts and ends in the player, so the film has no seam.
+    let (mut host, app, _, playing) = demo_set(BIG.0, BIG.1, SHARP).await;
+    let mut open = Quiet(Opening(app, None, true));
     host.step(&mut open, 0.016, &[E::Focus(true), E::PointerMoved(vec2(900., 20.))]);
-    for step in 0..34 {
-        open.0 .2 = step > 30;
-        film.run(&mut host, &mut open, 1. / 24.);
-    }
-    film.run(&mut host, &mut open, 2.6);
+    skip(&mut host, &mut open, 2.);
+    let mut film = Film::new("opening", BIG);
+    film.run(&mut host, &mut open, 0.7);
+    open.0 .1 = Some(intro::Intro::replay());
+    film.run(&mut host, &mut open, 4.3);
 
     // The cover goes to full screen, then the lyrics.
     let mut app = Quiet(open.0 .0);
     app.0.state = playing(6, 20_000);
     app.0.desk.go(Route::home());
     skip(&mut host, &mut app, 1.5);
-    let mut film = Film::new("stage", (W, H));
+    let mut film = Film::new("stage", BIG);
     film.run(&mut host, &mut app, 0.4);
     app.0.desk.v.expanded = true;
     film.run(&mut host, &mut app, 1.7);
     demo_lyrics(&mut app.0);
     app.0.desk.show_mode(1);
-    for k in 0..84 {
-        app.0.state = playing(6, 20_000 + k * 1000 / 24);
-        film.run(&mut host, &mut app, 1. / 24.);
+    for k in 0..105 {
+        app.0.state = playing(6, 20_000 + k * 1000 / FPS as u64);
+        film.run(&mut host, &mut app, 1. / FPS as f32);
     }
 
     // Stills, sharp enough for a large screen.
@@ -93,13 +96,83 @@ async fn showcase() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "draws every design of the progress bar into RUSTIFY_DEMO_DIR"]
 async fn showcase_bars() {
-    const TALL: u32 = 2480;
-    let (mut host, app, ..) = demo_set(W, TALL, 1.).await;
+    const TALL: u32 = 2480 * 3 / 2;
+    let (mut host, app, ..) = demo_set(BIG.0, TALL, SHARP).await;
     let mut app = Quiet(app);
     host.step(&mut app, 0.016, &[E::Focus(true), E::PointerMoved(vec2(5., 5.))]);
     app.0.desk.go(Route::Bars);
     skip(&mut host, &mut app, 3.);
-    Film::new("bars", (W, TALL)).run(&mut host, &mut app, 4.);
+    Film::new("bars", (BIG.0, TALL)).run(&mut host, &mut app, 4.);
+}
+
+/// Shows where the pointer is.
+struct Pointed<A>(Quiet<A>, Vec2, f32);
+impl<A: App> App for Pointed<A> {
+    fn update(&mut self, ctx: &mut Context, info: &FrameInfo) {
+        self.0.update(ctx, info);
+        let screen = ctx.screen;
+        let layer = ctx.layer(Id::new("the pointer"), Order::Tooltip);
+        let mut ui = Ui::new(ctx, layer, Id::new("the pointer"), screen);
+        let b = Rect::from_center_size(self.1, Vec2::splat(20. - 5. * self.2));
+        let mut p = ui.painter();
+        p.shadow(b, Corner::Capsule, 10., Color::black(0.5));
+        p.fill(b, Corner::Capsule, Color::white(0.55 + 0.3 * self.2));
+        p.stroke(b, Corner::Capsule, 1.2, Color::white(0.9));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "films the bubble, the own profile and its dialog into RUSTIFY_DEMO_DIR"]
+async fn showcase_profile() {
+    let (mut host, mut app, _, _) = demo_set(BIG.0, BIG.1, SHARP).await;
+    let me = "spotify:user:demo";
+    let view = demo_me(&app, me);
+    app.desk.pages.insert(
+        Route::Profile,
+        Arc::new(Page::Profile(rustify_core::actions::UserProfile {
+            uri: me.into(),
+            display_name: view.display_name.clone(),
+            avatar: view.image.clone(),
+            ..Default::default()
+        })),
+    );
+    app.desk.pages.insert(Route::User(me.into()), Arc::new(Page::User(view)));
+    let mut app = Pointed(Quiet(app), vec2(840., 330.), 0.);
+    host.step(&mut app, 0.016, &[E::Focus(true), E::PointerMoved(vec2(840., 330.))]);
+    skip(&mut host, &mut app, 2.);
+    let mut film = Film::new("profile", BIG);
+    let go = |host: &mut Headless, app: &mut Pointed<Scripted>, film: &mut Film, to: Vec2, seconds: f32, click: bool| {
+        let from = app.1;
+        let count = (seconds * FPS as f32) as usize;
+        for n in 1..=count {
+            app.1 = from + (to - from) * look::smooth(n as f32 / count as f32);
+            let at = app.1;
+            host.step(app, 0., &[E::PointerMoved(at)]);
+            film.run(host, app, 1. / FPS as f32);
+        }
+        if click {
+            film.run(host, app, 0.25);
+            app.2 = 1.;
+            host.step(app, 0., &[E::PointerDown]);
+            film.run(host, app, 0.1);
+            app.2 = 0.;
+            host.step(app, 0., &[E::PointerUp]);
+        }
+    };
+    film.run(&mut host, &mut app, 0.4);
+    let bubble = app.0 .0.desk.v.me_at.expect("the bubble").center();
+    go(&mut host, &mut app, &mut film, bubble, 0.8, true);
+    film.run(&mut host, &mut app, 1.2);
+    go(&mut host, &mut app, &mut film, vec2(560., 184.), 0.8, true);
+    film.run(&mut host, &mut app, 1.);
+    let Some(menus::Menu::Me(_)) = &app.0 .0.desk.v.menu else { panic!("the dialog") };
+    for end in ["Ilse", "Ilse V", "Ilse V."] {
+        if let Some(menus::Menu::Me(draft)) = &mut app.0 .0.desk.v.menu {
+            draft.name = end.into();
+        }
+        film.run(&mut host, &mut app, 0.25);
+    }
+    film.run(&mut host, &mut app, 0.9);
 }
 
 #[tokio::test(flavor = "multi_thread")]

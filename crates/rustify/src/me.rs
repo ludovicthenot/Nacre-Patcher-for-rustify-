@@ -12,7 +12,7 @@ const REST: f32 = 0.36;
 const HEAD: f32 = -0.55;
 
 /// Mother-of-pearl once around a circle, without a seam.
-fn hue(turn: f32) -> Color {
+pub(crate) fn hue(turn: f32) -> Color {
     let x = turn.rem_euclid(1.) * 3.;
     let part = look::smooth(x.fract());
     match x as usize {

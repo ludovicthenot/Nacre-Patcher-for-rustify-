@@ -1476,6 +1476,19 @@ mod tests {
         [c.r, c.g, c.b].map(|v| (v * 255.) as u8)
     }
 
+    /// The covers of songs that do not exist, as in the other pictures.
+    fn sleeve(n: usize) -> Cover {
+        let hue = [0.58, 0.95][n];
+        let art = image::RgbImage::from_fn(300, 300, |x, y| {
+            let (u, v) = (x as f32 / 300., y as f32 / 300.);
+            let d = ((u - 0.4).powi(2) + (v - 0.52).powi(2)).sqrt();
+            let ring = ((d * 12.).sin() * 0.5 + 0.5).powi(3);
+            let c = Color::from_hsv((hue + 0.12 * v) % 1., 0.75 - 0.3 * ring, 0.25 + 0.65 * ring);
+            image::Rgb([c.r, c.g, c.b].map(|v| (v * 255.) as u8))
+        });
+        Cover::new(art.into(), 126)
+    }
+
     #[test]
     #[ignore = "draws the dock of the README into RUSTIFY_DEMO_DIR"]
     fn dock_showcase() {
@@ -1484,7 +1497,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         const LEFT: u32 = (WALL.0 - SIZE.0 as u32) / 2;
         let (link, mut host, mut face) = set();
-        link.show_cover(Some(cover(0)));
+        link.show_cover(Some(sleeve(0)));
         face.sung = true;
         look_around(&mut host, |x, y| wall(x + LEFT, y));
         let (mut clock, mut count) = (Clock(0.), 0);
@@ -1506,10 +1519,10 @@ mod tests {
         film(&mut host, &mut face, 0.8, &[]);
         film(&mut host, &mut face, 1.6, &[E::PointerMoved(vec2(234., 0.))]);
         *link.state.lock().unwrap() = state(1);
-        link.show_cover(Some(cover(1)));
+        link.show_cover(Some(sleeve(1)));
         film(&mut host, &mut face, 1.6, &[E::PointerMoved(vec2(334., 122.))]);
         *link.state.lock().unwrap() = state(0);
-        link.show_cover(Some(cover(0)));
+        link.show_cover(Some(sleeve(0)));
         film(&mut host, &mut face, 1.2, &[E::PointerMoved(vec2(280., 84.))]);
         film(&mut host, &mut face, 1.6, &[E::PointerLeft]);
     }

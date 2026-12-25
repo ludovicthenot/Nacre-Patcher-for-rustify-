@@ -2404,21 +2404,14 @@ async fn idle_cost() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "draws the bubble and the page of the own profile on a GPU into RUSTIFY_DEMO_DIR"]
-async fn own_profile() {
-    const S: f32 = 1.5;
-    const W: u32 = 2010;
-    const H: u32 = 1266;
-    let dir = PathBuf::from(std::env::var_os("RUSTIFY_DEMO_DIR").expect("RUSTIFY_DEMO_DIR"));
-    let (mut host, mut app, _, _) = demo_set(W, H, S).await;
-    let me = "spotify:user:demo";
+/// A profile of somebody who does not exist.
+fn demo_me(app: &Scripted, uri: &str) -> rustify_core::catalog::UserProfileView {
     let Some(Page::Home(home)) = app.desk.pages.get(&Route::home()).map(|p| p.as_ref().clone()) else { panic!() };
     let cards = |from: usize, round: bool| -> Vec<Card> {
         home.sections[1].cards.iter().skip(from).map(|c| Card { round, ..c.clone() }).collect()
     };
-    let view = rustify_core::catalog::UserProfileView {
-        uri: me.into(),
+    rustify_core::catalog::UserProfileView {
+        uri: uri.into(),
         display_name: "Ilse Varga".into(),
         image: cards(2, true)[0].art.clone(),
         followers: 38,
@@ -2433,7 +2426,19 @@ async fn own_profile() {
             None => panic!("the list of the demo"),
         },
         ..Default::default()
-    };
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "draws the bubble and the page of the own profile on a GPU into RUSTIFY_DEMO_DIR"]
+async fn own_profile() {
+    const S: f32 = 1.5;
+    const W: u32 = 2010;
+    const H: u32 = 1266;
+    let dir = PathBuf::from(std::env::var_os("RUSTIFY_DEMO_DIR").expect("RUSTIFY_DEMO_DIR"));
+    let (mut host, mut app, _, _) = demo_set(W, H, S).await;
+    let me = "spotify:user:demo";
+    let view = demo_me(&app, me);
     let user = |art: &ImageSet| rustify_core::actions::UserProfile {
         uri: me.into(),
         display_name: view.display_name.clone(),

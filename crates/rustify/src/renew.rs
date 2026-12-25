@@ -76,6 +76,11 @@ fn look(current: &str) -> Result<Option<UpdateRelease>, String> {
     offered(release, current)
 }
 
+/// The version of the newest release when it is newer than this one.
+pub fn newest() -> Result<Option<String>, String> {
+    Ok(look(nacre::VERSION)?.map(|r| r.version))
+}
+
 /// Copies the only program inside the archive to `out`.
 fn unzip(archive: &Path, out: impl Write) -> io::Result<()> {
     let odd = || io::Error::new(io::ErrorKind::InvalidData, "not an archive with one program");

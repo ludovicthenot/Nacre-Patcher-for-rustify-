@@ -125,6 +125,7 @@ impl Intro {
         // Everything of the opening lies outside the ring, which wipes it away.
         let half = 230f32.min(screen.width() * 0.36) * look::ease_out((hit + 0.02) / 0.55);
         let l = ui.layout_text(NAME, &TextStyle::new(38.).weight(Weight::Bold));
+        let small = ui.layout_text(nacre::NAME, &TextStyle::new(12.5).weight(Weight::Medium));
         let mut p = ui.painter();
         let mask = p.add_mask(hole, Corner::Capsule, true, Default::default());
         p.with_mask(mask, |p| {
@@ -153,6 +154,12 @@ impl Intro {
                     (smooth(t / 0.22), roll - 0.75 * (1. - come))
                 });
             });
+            // The patch signs below, as small as in the title bar.
+            let come = look::ease_out((hit - 0.34) / 0.6);
+            if come > 0. {
+                let pos = vec2((c.x - small.size.x * 0.5).round(), pos.y + l.size.y + 3. + 7. * (1. - come));
+                p.with_mask(mask, |p| p.text(pos, &small, look::FAINT.fade(come * (1. - leave))));
+            }
         }
 
         let flash = if hit < 0. { 0. } else { (-4.5 * hit).exp() };
@@ -185,7 +192,7 @@ impl Intro {
         if !ready && age > 2.4 {
             center(
                 &mut ui,
-                rect(c.x - 200., c.y + 92., 400., 26.),
+                rect(c.x - 200., c.y + 118., 400., 26.),
                 tr("Connecting to Spotify…"),
                 14.,
                 Weight::Medium,

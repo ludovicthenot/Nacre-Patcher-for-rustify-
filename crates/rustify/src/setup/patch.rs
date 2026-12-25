@@ -138,6 +138,24 @@ pub fn case(found: Option<&Found>) -> Case {
     }
 }
 
+/// The version of the patch that is there, against the one of this launcher.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mine {
+    None,
+    Older,
+    Same,
+    Newer,
+}
+
+pub fn mine(found: Option<&Found>) -> Mine {
+    match found.and_then(|f| f.nacre.as_deref()) {
+        None => Mine::None,
+        Some(v) if version_newer(nacre::VERSION, v) => Mine::Older,
+        Some(v) if version_newer(v, nacre::VERSION) => Mine::Newer,
+        Some(_) => Mine::Same,
+    }
+}
+
 /// How far the work is, for the window.
 #[derive(Default)]
 pub struct Progress {
