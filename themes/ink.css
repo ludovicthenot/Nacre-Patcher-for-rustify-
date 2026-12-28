@@ -1,0 +1,37 @@
+/**
+ * @name Ink
+ * @author ludovicthenot
+ * @description Like a magazine, in one deep tone of the cover. The page has the whole window, with large pictures, a thin line of icons on the right and the player as an island. The tone of the next song runs over the window like ink in water.
+ * @version 1.0.0
+ * @base glass
+ */
+:root {
+  --radius: 30px;
+  --button-radius: 24px;
+  --gap: 10px;
+  --library-width: 300px;
+  --row-height: 58px;
+  --cover-size: 208px;
+  --cover-space: 26px;
+
+  /* The page has the whole window, and the player floats below it. */
+  --layout: island;
+
+  /* The cover gives the background and the panels their color. */
+  --dye: 1;
+  --solid: #1d1c1d;
+
+  /* What is seen while no song plays, and the light words on it. */
+  --bg-top: #121112;
+  --bg-bottom: #121112;
+  --bg-glow: rgba(0, 0, 0, 0);
+  --surface-bg: rgba(255, 255, 255, 0.06);
+  --surface-border: rgba(255, 255, 255, 0);
+  --accent: #efe9df;
+  --text: #f8f5f0;
+  --muted: #b9b4ae;
+  --faint: #8c8782;
+  --ink: #151314;
+  --button-active-bg: #f8f5f0;
+  --button-active-color: #151314;
+}

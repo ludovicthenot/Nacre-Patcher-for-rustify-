@@ -45,10 +45,9 @@ pub fn can_go(ui: &mut Ui, snap: &connect::ConnectState, dev: &DeviceView) -> bo
     false
 }
 /// The round sign in front of a device. `on` fills it with the accent color.
-fn badge(ui: &mut Ui, mid: Vec2, size: f32, i: Icon, c: Color, on: f32) {
-    let mut p = ui.painter();
-    p.fill(Rect::from_center_size(mid, Vec2::splat(size)), Corner::Capsule, Color::white(0.10).lerp(accent_color(), on));
-    p.icon(mid, size * 0.55, i, c.lerp(ink_color(), on))
+fn badge(ui: &mut Ui, id: Id, over: bool, mid: Vec2, size: f32, i: Icon, c: Color, on: f32) {
+    ui.painter().fill(Rect::from_center_size(mid, Vec2::splat(size)), Corner::Capsule, Color::white(0.10).lerp(accent_color(), on));
+    touch::nav_icon(ui, id.with("sign"), over, mid, size * 0.55, i, c.lerp(ink_color(), on))
 }
 /// Room for `n` lines on one piece of glass, with their words `x` from its edge. The version of Spotify has them on the bare panel.
 fn lines(ui: &mut Ui, key: &str, n: usize, h: f32, x: f32) -> Rect {
@@ -83,7 +82,7 @@ impl Desk {
         }
         let a = row(ui, ACTIVE);
         card(ui, "this-computer", a, ROUND, 0.);
-        badge(ui, vec2(a.left() + 38., a.center().y), 46., Icon::Desktop, WHITE, 1.);
+        badge(ui, Id::new("connect-here"), false, vec2(a.left() + 38., a.center().y), 46., Icon::Desktop, WHITE, 1.);
         text_snug(ui, sub(a, 76., 0., a.width() - 128., ACTIVE), tr("This computer"), 16.5, Weight::Bold, WHITE);
         if icon(ui, "refresh-outputs", sub(a, a.width() - 50., 22., 38., 38.), Icon::Refresh, tr("Refresh outputs"), false) {
             self.v.outputs = None;
@@ -234,7 +233,7 @@ impl Desk {
         if self.audio.now_playing.is_some() && aside.shown > 0.001 {
             let opacity = ui.opacity;
             ui.opacity *= aside.shown;
-            bars(ui, vec2(a.right() - 27., a.center().y), 17., self.audio.is_playing());
+            self.v.beat.bars(&mut ui.painter(), vec2(a.right() - 27., a.center().y), 17., accent_color());
             ui.opacity = opacity
         }
     }
@@ -245,7 +244,7 @@ impl Desk {
         let opacity = ui.opacity;
         ui.opacity *= shown;
         let a = a.translate(vec2(0., dy));
-        badge(ui, vec2(a.left() + 38., a.center().y), 46., icon_of(dev.kind), WHITE, 1.);
+        badge(ui, Id::new("connect-active"), false, vec2(a.left() + 38., a.center().y), 46., icon_of(dev.kind), WHITE, 1.);
         // The bars need their room, and the pencil too.
         let w = (a.width() - 76. - if dev.is_self { 48. } else { 82. }).max(60.);
         text(ui, sub(a, 76., 18., w, 24.), self.extra.device_name(dev), 16.5, Weight::Bold, if css::spotify() { accent_color() } else { text_color() });
@@ -302,7 +301,7 @@ impl Desk {
             mark(ui, b, h, down, sel);
             aside.draw(ui, b, |ui, b| {
                 let c = if dev.is_offline { faint_color() } else { muted_color().lerp(text_color(), h) };
-                badge(ui, vec2(b.left() + 35., b.center().y), 38., icon_of(dev.kind), c, sel);
+                badge(ui, id, r.hovered && ready, vec2(b.left() + 35., b.center().y), 38., icon_of(dev.kind), c, sel);
                 let w = b.width() - WORDS - end - if dev.is_self { 0. } else { 36. };
                 let c = if dev.is_offline { muted_color() } else { text_color() };
                 text(ui, sub(b, WORDS, 9., w, 22.), &name, 15., Weight::Semibold, c.lerp(accent_color(), sel));
@@ -326,7 +325,7 @@ impl Desk {
         let opacity = ui.opacity;
         ui.opacity *= (1. - wait) * aside.shown;
         if hover > 0.05 {
-            ui.painter().icon(vec2(b.right() - 26., b.center().y), 16., Icon::ChevronRight, muted_color().lerp(text_color(), hover).fade(hover))
+            ui.painter().icon(vec2(b.right() - 29. + 3. * hover, b.center().y), 16., Icon::ChevronRight, muted_color().lerp(text_color(), hover).fade(hover))
         }
         ui.opacity = opacity
     }
@@ -335,7 +334,7 @@ impl Desk {
         let (r, h) = hit(ui, "connect-help", a, label);
         let c = muted_color().lerp(text_color(), h);
         text(ui, sub(a, 4., 0., a.width() - 34., a.height()), label, 13., Weight::Medium, c);
-        ui.painter().icon(vec2(a.right() - 13., a.center().y), 16., Icon::Link, c);
+        touch::nav_icon(ui, r.id, r.hovered, vec2(a.right() - 13., a.center().y), 16., Icon::Link, c);
         if r.clicked() {
             ui.ctx.host_commands.push(HostCommand::OpenUrl("https://support.spotify.com/us/article/spotify-connect/".into()))
         }

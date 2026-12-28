@@ -84,7 +84,7 @@ fn tool(ui: &mut Ui, key: impl Hash, a: Rect, i: Icon, label: &str, enabled: boo
     let (r, h) = hit(ui, key, a, label);
     let gel = PressEffect::update(ui.ctx, &r, 1.);
     ui.painter().fill(gel.rect, button_corner(gel.rect.height()), Color::white(0.1 * h));
-    ui.painter().icon(gel.rect.center(), 18. * gel.scale, i, MUTED.lerp(WHITE, h));
+    touch::nav_icon(ui, r.id, r.hovered, gel.rect.center(), 18. * gel.scale, i, MUTED.lerp(WHITE, h));
     if r.hovered {
         tooltip(ui.ctx, r.id, a, label);
     }

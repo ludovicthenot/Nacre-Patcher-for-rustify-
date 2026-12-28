@@ -30,12 +30,12 @@ struct ReleaseJson {
 }
 
 #[derive(Clone, Debug)]
-struct UpdateRelease {
-    version: String,
-    asset: String,
-    url: String,
-    size: u64,
-    sha256: String,
+pub(super) struct UpdateRelease {
+    pub version: String,
+    pub asset: String,
+    pub url: String,
+    pub size: u64,
+    pub sha256: String,
 }
 
 /// Compares like semantic versions do: a final version comes after its previews, and numbers in
@@ -199,10 +199,30 @@ fn dir_writable(dir: &Path) -> bool {
     }
 }
 
-struct DownloadProgress {
-    bytes: AtomicU64,
+#[derive(Default)]
+pub(super) struct DownloadProgress {
+    pub bytes: AtomicU64,
     paused: AtomicBool,
     cancel: AtomicBool,
+}
+impl DownloadProgress {
+    #[cfg(windows)]
+    pub fn stop(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Puts `stage` in the place of `target` and starts `spawn`. When that fails,
+/// the old app is back.
+#[cfg(windows)]
+pub(super) fn put_in_place(stage: PathBuf, target: &Path, spawn: &Path) -> Result<(), String> {
+    let install = StagedInstall::ReplaceExe {
+        stage,
+        target: target.into(),
+        spawn: spawn.into(),
+        user_desktop: false,
+    };
+    StagedUpdate { install, cleanup: false }.install()
 }
 
 #[allow(dead_code)]
@@ -246,7 +266,7 @@ impl Drop for StagedUpdate {
     }
 }
 
-fn download_to_part(
+pub(super) fn download_to_part(
     release: &UpdateRelease,
     part: &Path,
     progress: &DownloadProgress,
@@ -901,6 +921,23 @@ impl Updater {
         self.check_rx.is_some()
     }
 
+    /// Puts the original app back in place of this one and starts it.
+    #[cfg(windows)]
+    pub fn restore(&mut self, ctx: &mut Context, original: PathBuf) -> bool {
+        self.replace(ctx, original).is_ok()
+    }
+
+    /// Puts another app in the place of this one, starts it and closes.
+    #[cfg(windows)]
+    pub fn replace(&mut self, ctx: &mut Context, app: PathBuf) -> Result<(), String> {
+        let target = std::env::current_exe().map_err(|e| format!("current exe: {e}"))?;
+        put_in_place(app, &target, &target)?;
+        self.restarting = true;
+        ctx.host_commands
+            .push(rust_glass::context::HostCommand::Close);
+        Ok(())
+    }
+
     pub fn restarting(&self) -> bool {
         self.restarting
     }
@@ -988,15 +1025,15 @@ impl Updater {
                     self.check_rx = None;
                     match result {
                         Ok(Ok(Some(release))) => {
+                            // Its installation would replace this app and take
+                            // Nacre Patcher away, so it is only told about.
                             self.status = tf(
-                                "Update available: Rustify {version}",
+                                "Rustify {version} is out. It needs a new Nacre Patcher.",
                                 &[("version", &release.version)],
                             );
-                            self.offer = Some(release);
-                            self.opened = now;
-                            self.closing_at = None;
-                            self.failed = None;
-                            self.ready = None;
+                            if self.manual {
+                                ctx.toast(Some(Icon::Download), &self.status);
+                            }
                         }
                         Ok(Ok(None)) => {
                             self.status = tr("Rustify is up to date").into();
@@ -1415,6 +1452,13 @@ impl News {
 
     pub fn visible(&self) -> bool {
         self.opened.is_some()
+    }
+
+    /// The tour of Nacre Patcher has told what is new, so this need not come up again.
+    pub fn told() {
+        if !cfg!(test) {
+            remember_version(&user_data::data_dir(), CURRENT_VERSION)
+        }
     }
 
     pub fn show(&mut self, ctx: &mut Context) -> bool {

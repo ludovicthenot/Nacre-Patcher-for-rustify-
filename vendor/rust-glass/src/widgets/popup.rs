@@ -5,7 +5,7 @@ use crate::context::{Context, Id, Order, Response, Sense};
 use crate::geometry::{Rect, Vec2, lerp, smoothstep, vec2};
 use crate::input::Key;
 use crate::material::{Corner, Glass, Material};
-use crate::paint::{FLAT_RADIUS, Feather, Painter};
+use crate::paint::{Feather, Painter};
 use crate::text::{TextStyle, Weight};
 use crate::ui::Ui;
 
@@ -278,7 +278,7 @@ impl Bubble {
         let way = (home / all).min(1.0);
         let k = smoothstep(0.0, 1.0, way);
         let (radius, power) = from.corner().resolve(anchor.size());
-        let settled = Corner::Radius(if flat { FLAT_RADIUS } else { 22.0 });
+        let settled = Corner::Radius(if flat { ctx.theme.flat_corner.min(18.0) } else { 22.0 });
         let corner = Corner::Exact { radius, power }.blend(settled, k, shape.size());
         // Glass from a control covers it at once and leaves it only as it lands,
         // so control and popup never show as two pieces. A fill is lifted into

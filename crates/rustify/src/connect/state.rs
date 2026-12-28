@@ -245,6 +245,10 @@ impl Publisher {
     /// Spotify tells Discord nothing about a private session, not even that one has begun. So the
     /// song has to pause first, or it stays in Discord until it ends. The other way round Discord
     /// takes notice of a new playback only, and the song that plays becomes one.
+    /// The volume that Spotify was told last.
+    pub fn volume(&self) -> f32 {
+        self.previous.volume
+    }
     pub fn update(&mut self, s: Arc<PlayerState>) -> bool {
         let private = self.private.load(Ordering::Relaxed);
         if self.switching.is_some_and(|at| at.elapsed() < SWITCH_PAUSE) {

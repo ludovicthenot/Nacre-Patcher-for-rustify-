@@ -1,0 +1,34 @@
+/**
+ * @name ASCII
+ * @author ludovicthenot
+ * @description An eye made of nothing but letters watches from behind the pages. It follows the pointer, blinks and lives with the music, and every new song shows its cover in letters first. Choose between six eyes, each with a character of its own.
+ * @version 1.1.0
+ * @base glass
+ */
+:root {
+  --radius: 18px;
+  --button-radius: 24px;
+  --gap: 12px;
+  --library-width: 300px;
+  --row-height: 52px;
+  --cover-size: 160px;
+  --cover-space: 24px;
+
+  /* The places are words at the top, the player is at the bottom, and the eye is behind. */
+  --layout: letters;
+  --solid: #17171a;
+
+  /* An empty screen. */
+  --bg-top: #070709;
+  --bg-bottom: #070709;
+  --bg-glow: rgba(0, 0, 0, 0);
+  --surface-bg: rgba(226, 230, 240, 0.055);
+  --surface-border: rgba(255, 255, 255, 0);
+  --accent: #dcdfe4;
+  --text: #f2f3f5;
+  --muted: #a0a3aa;
+  --faint: #71747b;
+  --ink: #070709;
+  --button-active-bg: #f2f3f5;
+  --button-active-color: #070709;
+}

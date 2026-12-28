@@ -1,0 +1,35 @@
+/**
+ * @name Eclipse
+ * @author ludovicthenot
+ * @description The cover is a dark disc in front of the sun, whose edge burns in the color of the song and throws sparks on every kick. Clouds drift by below, lit by it. It rises between the shortcuts on Home and sets among the controls on every other page. A shadow passes over it with the next song.
+ * @version 1.0.0
+ * @base glass
+ */
+:root {
+  --radius: 22px;
+  --button-radius: 24px;
+  --gap: 12px;
+  --library-width: 300px;
+  --row-height: 52px;
+  --cover-size: 164px;
+  --cover-space: 24px;
+
+  /* The cover lies between the controls, the pages stand on an arc at the top. */
+  --layout: eclipse;
+  --orbit: 1;
+  --solid: #1a1715;
+
+  /* The sky while the sun is covered. */
+  --bg-top: #0b0908;
+  --bg-bottom: #0c0a09;
+  --bg-glow: rgba(0, 0, 0, 0);
+  --surface-bg: rgba(236, 232, 224, 0.055);
+  --surface-border: rgba(255, 255, 255, 0);
+  --accent: #f0dfc0;
+  --text: #f6f3ee;
+  --muted: #a9a5a0;
+  --faint: #7b7874;
+  --ink: #0c0b0d;
+  --button-active-bg: #f6f3ee;
+  --button-active-color: #0c0b0d;
+}

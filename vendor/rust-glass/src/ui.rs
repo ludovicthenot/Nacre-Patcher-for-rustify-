@@ -276,6 +276,14 @@ impl<'a> Ui<'a> {
         p
     }
 
+    /// Draws the icon of the widget `id`, by [`Context::icon_motion`] if there is one.
+    pub(crate) fn live_icon(&mut self, id: Id, over: bool, center: Vec2, size: f32, icon: crate::Icon, color: Color) {
+        match self.ctx.icon_motion {
+            Some(draw) => draw(self, id, over, center, size, icon, color),
+            None => self.painter().icon(center, size, icon, color),
+        }
+    }
+
     /// Lays out `text` in `style`. The result can be painted and measured.
     pub fn layout_text(&mut self, text: &str, style: &TextStyle) -> Rc<TextLayout> {
         self.ctx.text.layout(text, style)

@@ -123,7 +123,7 @@ impl Desk {
             plate(ui, b, h.max(sel).max(lit));
             aside.draw(ui, b, |ui, b| {
                 let c = if dev.is_offline { FAINT } else { muted_color().lerp(WHITE, h) };
-                ui.painter().icon(vec2(b.left() + 33., b.center().y), 28., icon_of(dev.kind), c.lerp(WHITE, sel));
+                touch::nav_icon(ui, r.id.with("sign"), r.hovered && ready, vec2(b.left() + 33., b.center().y), 28., icon_of(dev.kind), c.lerp(WHITE, sel));
                 let c = if dev.is_offline { MUTED } else { WHITE };
                 text(ui, sub(b, 64., 5., words, 24.), &name, 15.5, Weight::Semibold, c.lerp(WHITE, sel));
                 text(ui, sub(b, 64., 29., words, 20.), &dev.subtitle(), 12.5, Weight::Regular, muted_color().lerp(WHITE, sel * 0.75))

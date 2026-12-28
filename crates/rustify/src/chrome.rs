@@ -1,11 +1,11 @@
 use super::*;
-use rust_glass::{geometry::lerp, winit::window::ResizeDirection};
+use rust_glass::winit::window::ResizeDirection;
 use std::cell::{Cell, RefCell};
 
 /// Height of the strip that moves the window, in points.
 const STRIP: f32 = 36.;
 /// Width kept free for the window controls at the right end of the strip.
-const CONTROLS: f32 = 105.;
+pub const BUTTONS: f32 = 138.;
 pub const OWN_FRAME: bool = !cfg!(target_os = "macos");
 /// Size of a window button in the Apple Music version: as wide as in Windows 11, and as tall as the line with
 /// the buttons of the page, so that all of their signs are in one row. The Spotify version has them in the
@@ -59,6 +59,27 @@ pub fn show_minimized(w: &Window) {
 /// below learns it from here. On macOS the title bar does not.
 static ZOOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(100);
 
+/// Parts of the title strip that belong to the page, in pixels. Everywhere else it moves the window.
+#[cfg(windows)]
+static OURS: std::sync::Mutex<Vec<RECT>> = std::sync::Mutex::new(Vec::new());
+
+fn ours_id() -> Id {
+    Id::new("title-strip-ours")
+}
+/// Lets the page take the presses in `a`, although that is in the title strip. Call it in each frame.
+pub fn press_here(ctx: &mut Context, a: Rect) {
+    let (frame, mut all): (u64, Vec<Rect>) = ctx.try_get(ours_id()).unwrap_or_default();
+    if frame != ctx.frame {
+        all.clear()
+    }
+    all.push(a);
+    let frame = ctx.frame;
+    ctx.set(ours_id(), (frame, all))
+}
+fn pressed_by_page(ctx: &mut Context) -> Vec<Rect> {
+    let (frame, all): (u64, Vec<Rect>) = ctx.try_get(ours_id()).unwrap_or_default();
+    if frame + 1 >= ctx.frame { all } else { Vec::new() }
+}
 #[cfg(test)]
 thread_local! {
     /// Lets a Mac draw the window as it is on Windows and Linux.
@@ -727,7 +748,12 @@ unsafe extern "system" fn test_frame(
                 None => {}
             }
             let zoom = ZOOM.load(std::sync::atomic::Ordering::Relaxed) as f32 / 100.;
-            if y < STRIP * zoom && x < w - CONTROLS * zoom {
+            if y < STRIP * zoom && x < w - BUTTONS * zoom {
+                let mut p = POINT { x: lp.0 as i16 as i32, y: (lp.0 >> 16) as i16 as i32 };
+                let ours = OURS.lock().unwrap_or_else(|e| e.into_inner());
+                if ScreenToClient(hwnd, &mut p).as_bool() && ours.iter().any(|r| PtInRect(r, p).as_bool()) {
+                    return LRESULT(HTCLIENT as isize);
+                }
                 return LRESULT(HTCAPTION as isize);
             }
         }
@@ -779,7 +805,7 @@ fn zone(p: Vec2, size: Vec2, maximized: bool) -> Zone {
         });
     }
     match p.y < STRIP {
-        true if right > CONTROLS => Zone::Caption,
+        true if right > BUTTONS => Zone::Caption,
         true => Zone::Controls,
         false => Zone::Client,
     }
@@ -846,7 +872,8 @@ fn frame(ui: &mut Ui, maximized: bool, bar: Rect) -> Option<Action> {
 
 /// The place of a window button, from the left.
 fn button(screen: Rect, n: usize) -> Rect {
-    rect(screen.right() - 101. + n as f32 * 30., 8., 30., 26.)
+    let step = BUTTONS / 3.;
+    rect(screen.right() - BUTTONS + n as f32 * step, 0., step, 32.)
 }
 
 /// Title and window buttons. `native` leaves moving and resizing to the
@@ -860,110 +887,24 @@ pub fn strip(ctx: &mut Context, maximized: bool, native: bool) -> Option<Action>
     let mut action = if native {
         None
     } else {
-        frame(&mut ui, maximized, rect(0., 0., a.width() - CONTROLS, STRIP))
+        let given = pressed_by_page(ui.ctx);
+        let away = !ui.ctx.input.down && ui.ctx.input.pointer.is_some_and(|p| given.iter().any(|a| a.contains(p)));
+        frame(&mut ui, maximized, if away { Rect::default() } else { rect(0., 0., a.width() - BUTTONS, STRIP) })
     };
-    text(
-        &mut ui,
-        rect(24., 7., 100., 26.),
-        "Rustify",
-        13.,
-        Weight::Bold,
-        text_color(),
-    );
-    let bar = rect(a.right() - 102., 8., 92., 26.);
-    let over = ui.interact(ui.make_id("bar"), bar, Sense::Hover).hovered;
-    let theme = css::active();
-    let idle = theme.icon_color.unwrap_or_else(muted_color);
-    let mut cells = Vec::with_capacity(3);
-    for (n, (label, kind)) in [
-        (tr("Minimize window"), Action::Minimize),
-        (
-            if maximized {
-                tr("Restore window")
-            } else {
-                tr("Maximize window")
-            },
-            Action::Maximize,
-        ),
-        (tr("Close window"), Action::Close),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let b = button(a, n);
-        let (r, h) = hit(&mut ui, n, b, label);
-        let d = press(&mut ui, &r);
-        if r.hovered {
-            tooltip(ui.ctx, r.id, r.rect, label)
-        }
-        if r.clicked() {
-            action = Some(kind)
-        }
-        cells.push((b, h, d, kind, r.hovered));
-    }
-    let lit = over || cells.iter().any(|c| c.4);
-    let lit = ui
-        .ctx
-        .animate_bool(id.with("lit"), lit, Tuning::SNAP)
-        .clamp(0., 1.);
-    let square = ui
-        .ctx
-        .animate_bool(id.with("max"), maximized, Tuning::SNAP)
-        .clamp(0., 1.);
-    surface(&mut ui, bar, 13., lit);
-    for (b, h, d, kind, _) in cells {
-        let close = kind == Action::Close;
-        let back = if close {
-            Color::hex(0xff6b7d).fade(0.62)
-        } else {
-            theme
-                .icon_hover_bg
-                .unwrap_or_else(|| accent_color().fade(0.26))
-        };
-        let c = idle.lerp(text_color(), h.max(lit * 0.4));
-        let m = b.center();
-        ui.painter().fill(
-            b.shrink2(vec2(2., 3.)).shrink(1.5 * d),
-            Corner::Capsule,
-            back.fade((h * (1. + 0.3 * d)).min(1.)),
-        );
-        sign(&mut ui, kind, m, 4.5 - 0.5 * d, square, 1.4, c);
+    nacre::wordmark(&mut ui);
+    let buttons = rect(a.right() - BUTTONS, 0., BUTTONS, 32.);
+    match window_buttons(&mut ui, buttons, maximized) {
+        Some(0) => action = Some(Action::Minimize),
+        Some(1) => action = Some(Action::Maximize),
+        Some(_) => action = Some(Action::Close),
+        None => {}
     }
     action
 }
-/// The sign on a window button around `m`, `z` to each side. `square` is how far the window is maximized.
-fn sign(ui: &mut Ui, kind: Action, m: Vec2, z: f32, square: f32, line: f32, c: Color) {
-    let mut p = ui.painter();
-    match kind {
-        Action::Minimize => p.line(m - vec2(z, 0.), m + vec2(z, 0.), line, c),
-        Action::Maximize => {
-            // Restoring brings a second window out from behind.
-            let z = z + 0.5 * square;
-            let k = square * 1.3;
-            let front = Rect::from_center_size(m + vec2(-k, k), Vec2::splat((z - k) * 2.));
-            p.stroke(front, 2.4 - 0.6 * square, line, c);
-            if square > 0.01 {
-                let c = c.fade(square);
-                let (r, t) = (m.x + z, m.y - z);
-                let turn = std::f32::consts::FRAC_PI_2;
-                p.line(vec2(m.x - z + 3.4, t), vec2(r - 2.2, t), line, c);
-                p.arc(vec2(r - 2.2, t + 2.2), 2.2, line, -turn, turn, c, c);
-                p.line(vec2(r, t + 2.2), vec2(r, m.y + z - 3.4), line, c);
-            }
-        }
-        _ => {
-            let z = z - 0.4;
-            p.line(m - vec2(z, z), m + vec2(z, z), line, c);
-            p.line(m + vec2(-z, z), m + vec2(z, -z), line, c);
-        }
-    }
-}
 /// The window buttons of the Apple Music and the Spotify version, which look like those of Windows 11. They are in one line
-/// with the buttons of the page, and whatever that line has free moves the window. `active` is whether the
+/// with the buttons of the page, and whatever that line has free moves the window. `_active` is whether the
 /// window has the keyboard.
-pub fn strip_in_line(ctx: &mut Context, maximized: bool, native: bool, active: bool) -> Option<Action> {
-    /// Red below the pointer, as Windows has it.
-    const CLOSE: Color = Color::hex(0xc42b1c);
+pub fn strip_in_line(ctx: &mut Context, maximized: bool, native: bool, _active: bool) -> Option<Action> {
     let (a, id) = (ctx.screen, Id::new("chrome-apple"));
     let line = Line::of(ctx);
     let (place, tall) = (line.buttons, line.all.height());
@@ -984,32 +925,136 @@ pub fn strip_in_line(ctx: &mut Context, maximized: bool, native: bool, active: b
         let bar = if moves { rect(a.left(), a.top(), place.left() - a.left(), tall) } else { Rect::default() };
         action = frame(&mut ui, maximized, bar)
     }
-    let square = ui.ctx.animate_bool(id.with("max"), maximized, Tuning::SNAP).clamp(0., 1.);
-    let unit = place.width() / (3. * BUTTON.x);
-    let ink = if css::spotify() { text_color() } else { Color::WHITE }.fade(if active { 1. } else { 0.4 });
-    let lit = if css::spotify() { text_color() } else { Color::WHITE };
-    let largest = if maximized { tr("Restore window") } else { tr("Maximize window") };
-    for (n, (label, kind)) in [(tr("Minimize window"), Action::Minimize), (largest, Action::Maximize), (tr("Close window"), Action::Close)].into_iter().enumerate() {
-        let wide = place.width() / 3.;
-        let b = rect(place.left() + n as f32 * wide, place.top(), wide, place.height());
-        let (r, h) = hit(&mut ui, n, b, label);
-        let d = press(&mut ui, &r);
-        // Windows has no hand there.
-        if r.hovered {
-            ui.ctx.cursor = rust_glass::context::Cursor::Default
-        }
-        let (back, c) = if kind == Action::Close {
-            (CLOSE.fade(h * (1. - 0.1 * d)), ink.lerp(always_white(ui.ctx), h))
-        } else {
-            (lit.fade(lerp(0.075, 0.045, d) * h), ink.lerp(lit, h))
-        };
-        ui.painter().fill(b, 0., back);
-        sign(&mut ui, kind, b.center(), 5. * unit, square, unit, c);
-        if r.clicked() {
-            action = Some(kind)
-        }
+    match window_buttons(&mut ui, place, maximized) {
+        Some(0) => action = Some(Action::Minimize),
+        Some(1) => action = Some(Action::Maximize),
+        Some(_) => action = Some(Action::Close),
+        None => {}
     }
     action
+}
+
+/// Minimize, maximize and close in the places Windows has them. One highlight
+/// flows between the three and turns red on its way to the last one. Returns
+/// the button that was clicked.
+pub fn window_buttons(ui: &mut Ui, a: Rect, maximized: bool) -> Option<usize> {
+    use rust_glass::{animation::Spring, paint::Feather};
+    let step = a.width() / 3.;
+    let mut clicked = None;
+    let mut over = None;
+    let mut state = [(0., 0.); 3];
+    let names = [
+        tr("Minimize window"),
+        tr(if maximized { "Restore window" } else { "Maximize window" }),
+        tr("Close window"),
+    ];
+    for (n, label) in names.into_iter().enumerate() {
+        let b = rect(a.left() + n as f32 * step, a.top(), step, a.height());
+        let (r, _) = hit(ui, ("window-button", n), b, label);
+        let lively = Tuning::new(0.40, 0.68);
+        let h = ui.ctx.animate_bool(r.id.with("glyph"), r.hovered, lively);
+        state[n] = (h, press(ui, &r));
+        if r.hovered {
+            tooltip(ui.ctx, r.id, r.rect, label);
+            over = Some(n)
+        }
+        if r.clicked() {
+            clicked = Some(n)
+        }
+    }
+    let [lead, trail, last] = ["lead", "trail", "last"].map(|k| ui.make_id(("window-buttons", k)));
+    let glow = ui
+        .ctx
+        .animate_bool(last.with("glow"), over.is_some(), Tuning::SNAP)
+        .clamp(0., 1.);
+    let to = over.unwrap_or_else(|| ui.ctx.try_get(last).unwrap_or(0));
+    ui.ctx.set(last, to);
+    if glow < 0.05 {
+        // Appear where the pointer comes in instead of flying there.
+        for id in [lead, trail] {
+            let mut at = Spring::default();
+            at.value = to as f32;
+            ui.ctx.set(id, at);
+        }
+    }
+    let x = ui.ctx.animate(lead, to as f32, look::LEAD);
+    let y = ui.ctx.animate(trail, to as f32, look::TRAIL);
+    let awake = ui.ctx.input.focused || over.is_some();
+    let awake = ui.ctx.animate_bool(last.with("awake"), awake, Tuning::SNAP);
+    let maxed = ui
+        .ctx
+        .animate_bool(last.with("maxed"), maximized, Tuning::new(0.38, 0.8));
+    let color = Color::white(0.42 + 0.48 * awake);
+
+    let mut p = ui.painter();
+    if glow > 0.01 {
+        let slim = ((x - y).abs() * 5.).min(5.);
+        // In a line that is taller than a title bar the highlight stays as large as in one.
+        let tall = a.height().min(38.);
+        let mark = rect(
+            a.left() + x.min(y) * step + 3.,
+            a.center().y - tall * 0.5 + 4. + slim * 0.5,
+            (x - y).abs() * step + step - 6.,
+            tall - 6. - slim,
+        );
+        let red = (x.min(y) - 1.).clamp(0., 1.);
+        let c = Color::white(0.13).lerp(CLOSE, red);
+        p.fill(mark, 9., c.fade(glow));
+    }
+    let middle = |n: usize| vec2(a.left() + (n as f32 + 0.5) * step, a.center().y + 1.);
+
+    // The line drops towards the taskbar.
+    let (h, d) = state[0];
+    let c = middle(0) + vec2(0., 3. * h + 1.5 * d);
+    let half = 5. - 2. * d;
+    p.line(c - vec2(half, 0.), c + vec2(half, 0.), 1.2, color.lerp(WHITE, h));
+
+    // The frame grows. Maximized, a second one slides out from behind it.
+    let (h, d) = state[1];
+    let c = middle(1);
+    let ink = color.lerp(WHITE, h);
+    let half = 4.7 - 0.9 * maxed + h * (1.1 - 0.5 * maxed) - 1.4 * d;
+    let gap = maxed * (1.3 + 0.7 * h);
+    let square = |at: Vec2| Rect::from_center_size(at, vec2(half * 2., half * 2.));
+    let front = square(c + vec2(-gap, gap));
+    if maxed > 0.02 {
+        let mask = p.add_mask(front.expand(0.6), 2.4, true, Feather::default());
+        p.with_mask(mask, |p| {
+            p.stroke(square(c + vec2(gap, -gap)), 2.4, 1.2, ink.fade(maxed.min(1.)))
+        });
+    }
+    p.stroke(front, 2.4, 1.2, ink);
+
+    let (h, d) = state[2];
+    cross(&mut p, middle(2), 4.9 - 1.2 * d, h, color.lerp(WHITE, h));
+    clicked
+}
+
+/// Red of a close button under the pointer.
+pub const CLOSE: Color = Color::hex(0xe5383b);
+
+/// A close cross that makes a quarter turn while `h` goes from 0 to 1.
+fn cross(p: &mut rust_glass::Painter, c: Vec2, half: f32, h: f32, color: Color) {
+    let turn = std::f32::consts::FRAC_PI_2;
+    for arm in 0..2 {
+        let angle = turn * (0.5 + arm as f32 + h);
+        let v = vec2(angle.cos(), angle.sin()) * half * std::f32::consts::SQRT_2;
+        p.line(c - v, c + v, 1.2, color);
+    }
+}
+
+/// Closes a sheet inside the window, in the style of the window buttons.
+pub fn close_button(ui: &mut Ui, key: &str, b: Rect, label: &str) -> bool {
+    let (r, h) = hit(ui, key, b, label);
+    let d = press(ui, &r);
+    let turn = ui
+        .ctx
+        .animate_bool(r.id.with("glyph"), r.hovered, Tuning::new(0.40, 0.68));
+    let mut p = ui.painter();
+    let fill = Color::white(0.10).lerp(CLOSE, h);
+    p.fill(b.shrink(2. - h + 1.5 * d), Corner::Capsule, fill);
+    cross(&mut p, b.center(), 4.9 - 1.2 * d, turn, Color::white(0.85).lerp(WHITE, h));
+    r.clicked()
 }
 
 /// The page has the place of the window controls to itself, as in the mini player.
@@ -1017,6 +1062,7 @@ pub fn no_controls() {
     #[cfg(windows)]
     {
         *MAXIMIZE.lock().unwrap_or_else(|e| e.into_inner()) = RECT::default();
+        OURS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
     LINE.set(None)
 }
@@ -1045,6 +1091,10 @@ pub fn controls(ctx: &mut Context, w: &Window) {
         let px = |v: f32| (v * k).round() as i32;
         *MAXIMIZE.lock().unwrap_or_else(|e| e.into_inner()) =
             RECT { left: px(b.left()), top: px(b.top()), right: px(b.right()), bottom: px(b.bottom()) };
+        *OURS.lock().unwrap_or_else(|e| e.into_inner()) = pressed_by_page(ctx)
+            .iter()
+            .map(|a| RECT { left: px(a.left()), top: px(a.top()), right: px(a.right()), bottom: px(a.bottom()) })
+            .collect();
     }
     let action = if in_line() {
         strip_in_line(ctx, w.is_maximized(), cfg!(windows), w.has_focus())
@@ -1084,6 +1134,8 @@ pub fn controls(ctx: &mut Context, w: &Window) {
     }
 }
 
+pub use badge::icon as app_icon;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1112,8 +1164,8 @@ mod tests {
             assert_eq!(at(x, y), Zone::Edge(d), "{x} {y}");
         }
         assert_eq!(at(400., 20.), Zone::Caption);
-        assert_eq!(at(694., 20.), Zone::Caption);
-        assert_eq!(at(696., 20.), Zone::Controls);
+        assert_eq!(at(661., 20.), Zone::Caption);
+        assert_eq!(at(663., 20.), Zone::Controls);
         assert_eq!(at(785., 20.), Zone::Controls);
         assert_eq!(at(400., 36.), Zone::Client);
         assert_eq!(at(8., 300.), Zone::Client);
@@ -1152,7 +1204,7 @@ mod tests {
         frame_at(&mut c, 1.4, false, &[E::PointerLeft]);
         assert!(c.input.pointer.is_none());
         // The next click works as usual.
-        frame_at(&mut c, 2., false, &[at(713., 20.)]);
+        frame_at(&mut c, 2., false, &[at(685., 20.)]);
         frame_at(&mut c, 2.1, false, &[E::PointerDown]);
         assert_eq!(frame_at(&mut c, 2.2, false, &[E::PointerUp]), Some(Action::Minimize));
     }

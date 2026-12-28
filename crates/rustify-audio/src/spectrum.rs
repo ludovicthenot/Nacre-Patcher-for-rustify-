@@ -4,12 +4,12 @@ use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use symphonia::core::dsp::{complex::Complex, fft::Fft};
 
 const N: usize = 4096;
-const CAP: usize = N * 2;
+pub(crate) const CAP: usize = N * 2;
 #[derive(Debug)]
 pub(crate) struct Tap {
-    ring: Box<[AtomicU64]>,
-    head: AtomicUsize,
-    lease: AtomicU32,
+    pub(crate) ring: Box<[AtomicU64]>,
+    pub(crate) head: AtomicUsize,
+    pub(crate) lease: AtomicU32,
 }
 impl Default for Tap {
     fn default() -> Self {
@@ -38,6 +38,8 @@ pub struct Spectrum {
     fft: Fft,
     bins: Vec<Complex>,
     window: Vec<f32>,
+    /// Part of the way towards a louder and a quieter sound in one reading.
+    ease: (f32, f32),
     last: usize,
 }
 impl Default for Spectrum {
@@ -48,11 +50,34 @@ impl Default for Spectrum {
             window: (0..N)
                 .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / N as f32).cos())
                 .collect(),
+            ease: (0.72, 0.21),
             last: 0,
         }
     }
 }
 impl Spectrum {
+    /// For pictures that move with the music. Looks mostly at the last few
+    /// milliseconds and leaves smoothing to the caller. It tells low tones
+    /// apart less well than the default.
+    pub fn quick() -> Self {
+        const LONG: usize = 2000;
+        const NEW: usize = 420;
+        let window = (0..N)
+            .map(|i| {
+                let age = (N - 1 - i) as f32;
+                let part = if i >= N - NEW {
+                    (age + 0.5) / NEW as f32
+                } else {
+                    (1. - (age - NEW as f32) / (LONG - NEW) as f32).max(0.)
+                };
+                let v = 0.5 - 0.5 * (part * std::f32::consts::PI).cos();
+                // As loud as the longer window would show it.
+                v * N as f32 / LONG as f32
+            })
+            .collect();
+        Self { window, ease: (1., 1.), ..Self::default() }
+    }
+
     /// Hann window. Pack L and R into a single complex transform and sum
     /// power in conjugate bins, so out-of-phase stereo stays visible.
     pub fn read(&mut self, eq: &EqShared, edges: &[f32], levels: &mut [f32]) {
@@ -86,7 +111,7 @@ impl Spectrum {
                 .fold(0., f32::max);
             let db = 10. * (p * 4. / (N * N) as f32).max(1e-10).log10();
             let t = ((db + 78.) / 78.).clamp(0., 1.);
-            *v += (t - *v) * if t > *v { 0.72 } else { 0.21 };
+            *v += (t - *v) * if t > *v { self.ease.0 } else { self.ease.1 };
         }
     }
 }
@@ -94,6 +119,31 @@ impl Spectrum {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_quick_one_keeps_up_with_a_bass() {
+        let eq = EqShared::new();
+        let per_ms = eq.sample_rate() as usize / 1000;
+        let mut fft = Spectrum::quick();
+        let mut level = [0.; 1];
+        let mut at = |on: bool, ms: usize, n: &mut usize| {
+            for _ in 0..ms * per_ms {
+                let x = (*n as f32 * std::f32::consts::TAU * 60. / eq.sample_rate() as f32).sin() * 0.5;
+                eq.tap.push(&[if on { x } else { 0. }; 2]);
+                *n += 1;
+            }
+            fft.read(&eq, &[40., 100.], &mut level);
+            level[0]
+        };
+        let mut n = 0;
+        at(false, 100, &mut n);
+        let soon = at(true, 25, &mut n);
+        let full = at(true, 200, &mut n);
+        assert!(full > 0.75 && soon > full - 0.17, "{soon} of {full}");
+        // 31 dB down is the whole height of the bar.
+        let after = at(false, 50, &mut n);
+        assert!(after < full - 0.4, "{after} of {full}");
+    }
+
     #[test]
     fn locates_antiphase_tone_and_sleeps_when_hidden() {
         let eq = EqShared::new();

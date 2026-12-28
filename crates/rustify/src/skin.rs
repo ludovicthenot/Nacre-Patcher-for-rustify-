@@ -1,83 +1,8 @@
 //! The choice between the two versions of the interface, on the first start and in Settings.
 use super::*;
+use crate::css::CustomTheme;
 use rust_glass::accessibility::Role;
 
-/// A version in a few strokes.
-fn preview(ui: &mut Ui, a: Rect, skin: Skin) {
-    on_color(ui, |ui| preview_dark(ui, a, skin))
-}
-fn preview_dark(ui: &mut Ui, a: Rect, skin: Skin) {
-    let k = a.width() / 100.;
-    let at = |x: f32, y: f32, w: f32, h: f32| sub(a, x * k, y * k, w * k, h * k);
-    let line = Color::white(0.32);
-    let mut p = ui.painter();
-    match skin {
-        Skin::Spotify => {
-            let panel = Color::hex(0x121212);
-            p.fill(a, 6., Color::hex(0));
-            p.fill(at(40., 2.5, 26., 4.), Corner::Capsule, Color::hex(0x2a2a2a));
-            p.fill(at(34., 2.5, 4., 4.), Corner::Capsule, Color::hex(0x2a2a2a));
-            p.fill(at(2., 9., 20., 40.), 3., panel);
-            p.fill(at(24., 9., 74., 40.), 3., panel);
-            p.gradient(at(24., 9., 74., 22.), 3., Color::hex(0x3f6db5), panel, vec2(0., 1.));
-            p.fill(at(28., 13., 13., 13.), 2., Color::hex(0x8fb4e8));
-            p.fill(at(44., 19., 30., 5.), 2., Color::WHITE);
-            p.fill(at(28., 29., 5., 5.), Corner::Capsule, Color::hex(0x1ed760));
-            for n in 0..3 {
-                p.fill(at(28., 37. + n as f32 * 4., 40., 1.4), 1., line);
-            }
-            for n in 0..5 {
-                p.fill(at(4., 12. + n as f32 * 7., 5., 5.), 1.5, Color::hex(0x3a3a3a));
-                p.fill(at(11., 13.8 + n as f32 * 7., 8., 1.4), 1., line);
-            }
-            p.fill(at(36., 55.5, 28., 1.), 1., line);
-            p.fill(at(48., 50.7, 3.6, 3.6), Corner::Capsule, Color::WHITE);
-            p.fill(at(3., 51., 6., 6.), 1.5, Color::hex(0x8fb4e8));
-        }
-        Skin::Apple => {
-            p.fill(a, 6., Color::hex(0x1c2a3a));
-            p.fill(at(0., 0., 22., 60.), 6., Color::white(0.07));
-            for n in 0..6 {
-                p.fill(at(4., 11. + n as f32 * 5.6, 2.6, 2.6), 1., apple::BLUE);
-                p.fill(at(8.5, 11.6 + n as f32 * 5.6, 9., 1.4), 1., line);
-            }
-            // Whoever is signed in, at the bottom.
-            p.fill(at(3.4, 52.4, 3.8, 3.8), Corner::Capsule, Color::hex(0x568ae0));
-            p.fill(at(8.5, 53.6, 9., 1.4), 1., line);
-            p.fill(at(27., 7., 18., 18.), 2., Color::hex(0x568ae0));
-            p.fill(at(49., 10., 26., 3.), 1., Color::WHITE);
-            p.fill(at(49., 15., 18., 2.), 1., line);
-            p.fill(at(49., 20., 13., 4.4), Corner::Capsule, Color::WHITE);
-            for n in 0..4 {
-                p.fill(at(27., 30. + n as f32 * 5., 66., 0.4), 0., line);
-                p.fill(at(27., 31.8 + n as f32 * 5., 28., 1.4), 1., line);
-            }
-            p.fill(at(36., 50., 50., 6.4), Corner::Capsule, Color::hex(0x4a586d));
-            p.fill(at(40., 51.8, 2.6, 2.6), Corner::Capsule, Color::WHITE);
-        }
-        Skin::Glass => {
-            let glass = Color::white(0.15);
-            p.gradient(a, 6., Color::hex(0x6d55b8), Color::hex(0x1b1a3a), vec2(0.4, 1.));
-            p.fill(at(3., 3., 22., 42.), 5., glass);
-            p.fill(at(28., 3., 8., 4.), Corner::Capsule, glass);
-            p.fill(at(44., 3., 36., 4.), Corner::Capsule, Color::white(0.24));
-            p.fill(at(93., 3., 4., 4.), Corner::Capsule, Color::hex(0xe7beff));
-            p.fill(at(28., 12., 13., 13.), 3., Color::hex(0xe7beff));
-            p.fill(at(44., 14., 28., 4.), 2., Color::WHITE);
-            for n in 0..5 {
-                if n < 4 {
-                    p.fill(at(28., 29. + n as f32 * 4.4, 52., 1.4), 1., line);
-                }
-                p.fill(at(6., 6. + n as f32 * 7.6, 5., 5.), 1.5, Color::white(0.24));
-                p.fill(at(13., 7.8 + n as f32 * 7.6, 9., 1.4), 1., line);
-            }
-            p.fill(at(3., 48., 94., 9.), 5., Color::white(0.24));
-            p.fill(at(4.5, 49.5, 6., 6.), 2., Color::hex(0xe7beff));
-            p.fill(at(47.3, 49.8, 5.4, 5.4), Corner::Capsule, Color::WHITE);
-            p.fill(at(78., 51.8, 15., 1.4), 1., line);
-        }
-    }
-}
 /// Width of one of the versions in `w`.
 fn card_width(w: f32) -> f32 {
     let n = Skin::ALL.len() as f32;
@@ -91,6 +16,8 @@ pub fn cards_height(w: f32) -> f32 {
 pub fn cards(ui: &mut Ui, a: Rect, on: Option<Skin>) -> Option<Skin> {
     let w = card_width(a.width());
     let mut picked = None;
+    let came = ui.make_id("came");
+    let came = motion::since(ui.ctx, came, ());
     for (n, (skin, name)) in Skin::ALL.into_iter().enumerate() {
         let b = sub(a, n as f32 * (w + 16.), 0., w, a.height());
         let what = match skin {
@@ -108,34 +35,58 @@ pub fn cards(ui: &mut Ui, a: Rect, on: Option<Skin>) -> Option<Skin> {
             }
         }
         let t = ui.ctx.animate_bool(r.id.with("on"), on == Some(skin), Tuning::SNAP);
+        // One after the other, from a little below. What takes the press is there from the start.
+        let up = motion::arrived(ui.ctx, came + 0.1, n * 3);
+        let opacity = ui.opacity;
+        ui.opacity *= up;
+        let song = motion::plays(ui, r.id, h);
+        let lift = h * 3. - 2. * press(ui, &r);
+        let b = b.translate(vec2(0., 26. * (1. - up) - lift));
         ui.painter().fill(b, 12., Color::white(0.06 + 0.05 * h));
         ui.painter().stroke(b, 12., 2., accent_color().fade(t.max(h * 0.5)));
         let pic = sub(b, 12., 12., w - 24., (w - 24.) * 0.6);
-        preview(ui, pic, skin);
+        miniature::draw(ui, pic, CustomTheme::default(), skin, song, h);
         text(ui, sub(b, 14., pic.height() + 20., w - 28., 24.), name, 16., Weight::Bold, WHITE);
         let l = clamp(ui, what, 13., Weight::Regular, w - 28., 3);
         ui.painter().text(vec2(b.left() + 14., pic.bottom() + 34.), &l, muted_color());
+        ui.opacity = opacity;
         if r.clicked() {
-            picked = Some(skin)
+            picked = Some(skin);
+            motion::load(ui.ctx, name, Color::hex(0x131316), ACCENT)
         }
     }
     picked
 }
-/// The first thing a new listener sees.
+/// The first thing a new listener sees. What was chosen comes back once the loading covers the window.
 pub fn choose(ctx: &mut Context) -> Option<Skin> {
+    let id = Id::new("chosen-skin");
+    let mut chosen: Option<Skin> = ctx.try_get(id).flatten();
+    let picked = ask(ctx);
+    chosen = chosen.or(picked);
+    let done = chosen.filter(|_| motion::covered(ctx));
+    ctx.set(id, chosen.filter(|_| done.is_none()));
+    done
+}
+fn ask(ctx: &mut Context) -> Option<Skin> {
     let s = ctx.screen;
     let w = (s.width() - 64.).min(1040.);
     let h = cards_height(w);
     let area = Rect::from_center_size(s.center(), vec2(w, h + 104.));
     region(ctx, "choose-skin", area, |ui| {
         let (title, note) = (tr("How should Rustify look?"), tr("You can switch at any time on the Themes page."));
-        let (a, b) = (sub(area, 0., 0., w, 44.), sub(area, 0., 48., w, 24.));
+        let came = ui.make_id("came");
+        let came = motion::since(ui.ctx, came, ());
+        let up = motion::arrived(ui.ctx, came, 0);
+        let opacity = ui.opacity;
+        ui.opacity *= up;
+        let (a, b) = (sub(area, 0., 14. * (1. - up), w, 44.), sub(area, 0., 48. + 14. * (1. - up), w, 24.));
         mark_heading(ui, a, title);
         center_snug(ui, a, title, 32., Weight::Bold, WHITE);
         if let Some(n) = ui.access(ui.make_id("note"), Role::Label, b) {
             n.label(note);
         }
         center_snug(ui, b, note, 15., Weight::Regular, MUTED);
+        ui.opacity = opacity;
         cards(ui, sub(area, 0., 104., w, h), None)
     })
 }
@@ -161,6 +112,28 @@ impl Desk {
     pub fn set_skin(&mut self, ctx: &mut Context, skin: Skin) {
         self.use_theme_named(ctx, themes::official(skin))
     }
+    /// Switches everything of [`Extras::themes`] on or off.
+    pub fn allow_themes(&mut self, ctx: &mut Context, on: bool) {
+        let skin = self.extra.skin;
+        if on {
+            self.extra.with_themes()
+        } else {
+            self.extra.themes = false;
+            self.extra.without_themes()
+        }
+        if !on {
+            for way in [&mut self.v.past, &mut self.v.forward] {
+                way.retain(|r| !matches!(r, Route::Theme(_)))
+            }
+        }
+        css::set_colors(self.extra.palette().copied().unwrap_or_default());
+        css::set_backdrop(self.extra.theme_choice("background") == "From the theme", true);
+        if self.extra.skin != skin {
+            self.show_skin(ctx, self.extra.skin.unwrap_or_default())
+        }
+        self.dress(ctx);
+        self.save()
+    }
     pub fn show_skin(&mut self, ctx: &mut Context, skin: Skin) {
         self.extra.skin = Some(skin);
         css::set_skin(skin);
@@ -184,23 +157,21 @@ impl Desk {
 }
 
 #[test]
-fn a_choice_before_signing_in_keeps_the_other_settings() {
-    let dir = std::env::temp_dir().join(format!("rustify-skin-test-{}", std::process::id()));
-    let path = dir.join("interface.json");
-    let _ = std::fs::remove_dir_all(&dir);
-    let read = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
-
-    store_to(&path, Skin::Glass);
-    assert_eq!(read(), serde_json::json!({ "skin": Skin::Glass }));
-    std::fs::write(&path, r#"{ "zoom": 1, "of a later version": [2] }"#).unwrap();
-    store_to(&path, Skin::Spotify);
-    assert_eq!(read(), serde_json::json!({ "skin": Skin::Spotify, "zoom": 1, "of a later version": [2] }));
-    let extra: Extras = serde_json::from_value(read()).unwrap();
-    assert_eq!((extra.skin, extra.zoom, extra.lyric_size), (Some(Skin::Spotify), 1, 1));
-    assert_eq!(serde_json::from_str::<Extras>("{}").unwrap().skin, None, "older settings ask once");
-
-    std::fs::write(&path, "{ damaged").unwrap();
-    store_to(&path, Skin::Glass);
-    assert_eq!(std::fs::read(path.with_extension("json.bak")).unwrap(), b"{ damaged");
-    let _ = std::fs::remove_dir_all(&dir);
+fn themes_that_are_switched_off_come_back_as_they_were() {
+    let mut e = Extras { skin: Some(Skin::Glass), custom: Some("orbit".into()), ..Default::default() };
+    e.set_color_theme(Some("nord"));
+    let red = css::ThemeColors { accent: Some(0xff0000), ..Default::default() };
+    e.palettes.insert("orbit".into(), red);
+    e.without_themes();
+    assert!(e.skin == Some(Skin::Glass) && e.custom.is_none() && e.theme_colors.is_empty() && e.palettes.is_empty());
+    // The next start finds nothing to put away and keeps what there is.
+    e.without_themes();
+    e.with_themes();
+    assert!(e.themes && e.worn() == "orbit" && e.color_theme() == Some("nord") && e.palettes.get("orbit") == Some(&red));
+    e.without_themes();
+    assert_eq!(e.worn(), "orbit", "they are wanted now");
+    // The look of Nacre itself is nothing to put away.
+    let mut e = Extras { skin: Some(Skin::Glass), ..Default::default() };
+    e.without_themes();
+    assert!(e.worn_before.is_none());
 }

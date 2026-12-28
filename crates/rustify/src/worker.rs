@@ -44,12 +44,22 @@ pub enum Event {
     Canvas(String, u64, Result<Option<canvas::CanvasInfo>, ()>),
     Movie(String, u64, Vec<Arc<Vec<u8>>>),
     History(Option<Vec<RecentItem>>),
+    Changed(Result<Option<String>, String>),
+    /// A photo for the profile, or none when the person picked none.
+    Portrait(Option<Result<portrait::Import, &'static str>>),
+    /// Spotify shows the new name and photo of the profile now.
+    Settled(String),
     /// The chips above the liked songs, and the tags of some of those songs.
     Moods(Vec<rustify_core::moods::Mood>),
     Tags(HashMap<String, Vec<String>>),
     Suggestions(rustify_core::catalog::Suggestions),
-    Changed(Result<Option<String>, &'static str>),
     Picked(Option<String>),
+    /// A new picture for the cursor, or none when the file was not readable.
+    Cursor(Option<cursor::Import>),
+    /// Whether the picture for the dock could be read.
+    DockPicture(bool),
+    /// The name of a font that was added.
+    DockFont(Option<String>),
     Scanned(bool),
     /// The songs of these folders and files are off the list.
     Forgotten(Vec<String>),
@@ -74,7 +84,6 @@ pub enum Event {
     DownloadDone(String, DownloadOutcome),
     ExportProgress(u64, String, usize, usize),
     ExportDone(u64, ExportOutcome),
-    ProfileSaved(String, String, Result<(), ()>),
     Person(String, Person),
     /// The name to show, and whether it worked.
     PersonChanged(String, String, PersonChange, bool),
@@ -90,6 +99,29 @@ pub enum Event {
         Result<Vec<rustify_core::friends::FriendActivity>, rustify_core::friends::FriendsError>,
     ),
 }
+/// Width, height, pixels, average colour and the blurred picture.
+pub type Cover = (u32, u32, Vec<u8>, u32, Vec<u8>);
+
+pub fn cover(img: image::DynamicImage) -> Cover {
+    let avg = img.thumbnail_exact(1, 1).to_rgb8().get_pixel(0, 0).0;
+    let mut backdrop = img.thumbnail_exact(80, 80).blur(3.2).to_rgba8().into_raw();
+    // Lift dark covers and preserve the original hue under the contrast scrim.
+    for px in backdrop.chunks_exact_mut(4) {
+        let l = (px[0] as f32 + px[1] as f32 + px[2] as f32) / 3.;
+        for c in &mut px[..3] {
+            *c = (l * 1.12 + (*c as f32 - l) * 1.62).clamp(0., 255.) as u8
+        }
+    }
+    let (w, h, rgba) = if img.width().max(img.height()) > 600 {
+        let thumb = img.thumbnail(600, 600);
+        drop(img);
+        (thumb.width(), thumb.height(), thumb.into_rgba8().into_raw())
+    } else {
+        (img.width(), img.height(), img.into_rgba8().into_raw())
+    };
+    (w, h, rgba, u32::from_be_bytes([0, avg[0], avg[1], avg[2]]), backdrop)
+}
+
 #[derive(Clone)]
 pub struct Jobs {
     pub api: ApiClient,
@@ -102,15 +134,6 @@ pub struct Jobs {
 impl Jobs {
     pub fn send(&self, event: Event) {
         let _ = self.tx.send(event);
-    }
-    /// Changes the display name of the signed-in listener.
-    pub fn set_profile_name(&self, username: String, name: String) {
-        let j = self.clone();
-        tokio::spawn(async move {
-            let sp = SpClient::new(j.api.clone());
-            let res = sp.edit_profile_name(&username, &name).await.map_err(|_| ());
-            j.send(Event::ProfileSaved(username, name, res));
-        });
     }
     pub fn person(&self, username: String) {
         let j = self.clone();
@@ -215,6 +238,25 @@ impl Jobs {
             j.send(Event::Page(r, id, data));
         });
     }
+    /// Lyrics from Spotify, or from the `others` when it has no good ones.
+    pub fn lyrics(&self, uri: String, id: u64, song: Option<lyrics_more::Song>, others: bool) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            #[cfg(feature = "lab")]
+            if let Some(page) = lab::fixture::page(&Route::Lyrics(uri.clone())).await {
+                let data = page.map(Arc::new).map_err(|e| friendly(&e.to_string()));
+                return j.send(Event::Page(Route::Lyrics(uri), id, data));
+            }
+            let load = lyrics_more::load(&j.api, &uri, song, others);
+            let data = tokio::time::timeout(Duration::from_secs(40), load)
+                .await
+                .map_err(|_| tr("Request timed out. Try again."))
+                .and_then(|x| {
+                    x.map(|l| Arc::new(Page::Lyrics(l))).map_err(|e| friendly(&e.to_string()))
+                });
+            j.send(Event::Page(Route::Lyrics(uri), id, data));
+        });
+    }
     pub fn search_more(&self, r: Route, query: String, group: SearchGroup, offset: u64) {
         let j = self.clone();
         tokio::spawn(async move {
@@ -313,25 +355,34 @@ impl Jobs {
                 _ => Page::List(load_playlist_for(&sp, api, u, user).await?),
             },
             Route::User(u) => {
-                let (profile, follow) = tokio::join!(
+                let mine = u.strip_prefix("spotify:user:").is_some_and(|name| name == self.user);
+                let top = async {
+                    if mine { load_top_content(api).await.ok() } else { None }
+                };
+                let (profile, follow, top) = tokio::join!(
                     load_user_profile(&sp, u),
-                    actions::is_following_users(api, std::slice::from_ref(u))
+                    actions::is_following_users(api, std::slice::from_ref(u)),
+                    top
                 );
                 let mut profile = profile?;
+                // The page is worth showing without them, too.
+                let top = match top {
+                    None if profile.is_current_user && !mine => load_top_content(api).await.ok(),
+                    top => top,
+                };
+                if let Some((artists, tracks)) = top {
+                    profile.top_artists = artists;
+                    profile.top_tracks = tracks;
+                }
                 if let Ok(f) = follow {
                     if let Some((_, on)) = f.first() {
                         profile.is_following = *on;
                     }
                 }
-                if profile.is_current_user {
-                    if let Ok(top) = load_user_top_artists(&pf, 10).await {
-                        profile.top_artists = top;
-                    }
-                }
                 Page::User(profile)
             }
             Route::Recents(n) => Page::Recent(load_recents(&pf, *n, 50).await?),
-            Route::Profile | Route::Settings => Page::Profile(actions::load_profile(api).await?),
+            Route::Profile | Route::Settings | Route::Nacre | Route::Bars | Route::Studio => Page::Profile(actions::load_profile(api).await?),
             Route::Files => Page::Files(
                 tokio::task::spawn_blocking(local_files::all_tracks)
                     .await
@@ -339,7 +390,6 @@ impl Jobs {
             ),
             Route::Lyrics(u) => Page::Lyrics(lyrics::load_lyrics(api, u).await?),
             Route::Records(u) => Page::Records(load_artist_records(&pf, u).await?),
-            Route::Genre(u) => Page::Genre(load_genre(&pf, u).await?),
             Route::Author(u) => Page::Genre(load_author(&sp, &pf, u).await?),
             Route::Section(u) => {
                 let s = load_home_section(&pf, u).await?;
@@ -355,6 +405,25 @@ impl Jobs {
                     body: "card pages are local".into(),
                 });
             }
+        })
+    }
+    /// Loads the cover of the song that plays for the dock.
+    pub fn dock_cover(&self, url: String, link: Arc<dock::Link>) -> tokio::task::JoinHandle<()> {
+        let api = self.api.clone();
+        tokio::spawn(async move {
+            for wait in [0, 2, 6] {
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+                let load = api.get_public_bytes(&url, &[("User-Agent", "Spotify/1.3.14.3042")]);
+                let Ok(Ok(data)) = tokio::time::timeout(Duration::from_secs(14), load).await else { continue };
+                let small = link.clone();
+                let cover = tokio::task::spawn_blocking(move || {
+                    let picture = image::load_from_memory(&data).ok()?;
+                    Some(dock::Cover::new(picture, small.side()))
+                });
+                link.show_cover(cover.await.ok().flatten());
+                return;
+            }
+            link.show_cover(None);
         })
     }
     /// `full` keeps up to 1280 pixels instead of [`COVER_PX`].
@@ -525,6 +594,60 @@ impl Jobs {
         tokio::spawn(async move {
             let result = export_tracks_job(&j, id, tracks, &folder, &cancel, quality).await;
             j.send(Event::ExportDone(id, result));
+        });
+    }
+    pub fn pick_portrait(&self, path: Option<PathBuf>) {
+        let j = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let path = path.or_else(|| native::pick_photo().map(PathBuf::from));
+            j.send(Event::Portrait(path.map(|p| portrait::import(&p))))
+        });
+    }
+    /// Waits until Spotify gives out the new `name`, and another photo than
+    /// `old`. Asked right away it often still answers with the former ones.
+    pub fn settle_profile(&self, uri: String, name: Option<String>, old: Option<ImageSet>) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let urls = |set: &ImageSet| set.sources.iter().map(|s| s.url.clone()).collect::<Vec<_>>();
+            for _ in 0..8 {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                let Ok(now) = actions::load_profile(&j.api).await else { continue };
+                if name.as_ref().is_none_or(|n| *n == now.display_name)
+                    && old.as_ref().is_none_or(|o| urls(o) != urls(&now.avatar))
+                {
+                    break;
+                }
+            }
+            j.send(Event::Settled(uri));
+        });
+    }
+    pub fn pick_cursor(&self) {
+        let j = self.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Some(path) = native::pick_picture() {
+                j.send(Event::Cursor(cursor::import(std::path::Path::new(&path))))
+            }
+        });
+    }
+    pub fn take_cursor(&self, path: PathBuf) {
+        let j = self.clone();
+        tokio::task::spawn_blocking(move || j.send(Event::Cursor(cursor::import(&path))));
+    }
+    /// Without a path the person is asked for one.
+    pub fn take_dock_picture(&self, path: Option<PathBuf>) {
+        let j = self.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Some(path) = path.or_else(|| native::pick_picture().map(PathBuf::from)) {
+                j.send(Event::DockPicture(dock::skin::import(&path)))
+            }
+        });
+    }
+    pub fn take_dock_font(&self, path: Option<PathBuf>) {
+        let j = self.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Some(path) = path.or_else(|| native::pick_font().map(PathBuf::from)) {
+                j.send(Event::DockFont(dock::skin::import_font(&path)))
+            }
         });
     }
     pub fn cache(&self, clear: bool) {

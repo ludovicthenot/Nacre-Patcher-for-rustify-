@@ -173,6 +173,8 @@ pub struct TextStyle {
     pub weight: Weight,
     /// Use the monospace font.
     pub mono: bool,
+    /// Another font: a number from [`TextEngine::face`]. 0 is the usual one.
+    pub face: u16,
     /// Wrap lines at this width in points. `None` keeps one line.
     pub wrap: Option<f32>,
     /// Alignment of wrapped lines.
@@ -184,11 +186,16 @@ pub struct TextStyle {
 impl TextStyle {
     /// Creates a regular, unwrapped style of `size` points.
     pub fn new(size: f32) -> Self {
-        Self { size, weight: Weight::Regular, mono: false, wrap: None, align: TextAlign::Left, leading: 1.0 }
+        Self { size, weight: Weight::Regular, mono: false, wrap: None, align: TextAlign::Left, leading: 1.0, face: 0 }
     }
     /// Sets the weight.
     pub fn weight(mut self, weight: Weight) -> Self {
         self.weight = weight;
+        self
+    }
+    /// Uses the font with this number, from [`TextEngine::face`].
+    pub fn face(mut self, face: u16) -> Self {
+        self.face = face;
         self
     }
     /// Uses the monospace font.
@@ -443,6 +450,13 @@ pub struct TextEngine {
     pub title_cyrillic: String,
     /// Family name of the monospace font.
     pub mono: String,
+    /// The interface font of the platform.
+    own: String,
+    faces: Vec<String>,
+    /// Whether [`Self::use_font`] put another font in the place of the usual one.
+    chosen: bool,
+    /// The weight a family really has for one that was asked for.
+    weights: HashMap<(String, u16), u16>,
     /// The interface font has every weight, as the system font of macOS does. Otherwise it is
     /// taken to have only a regular and a bold one.
     all_weights: bool,
@@ -470,6 +484,23 @@ impl TextEngine {
     pub fn new() -> Self {
         let mut db = fontdb::Database::new();
         db.load_system_fonts();
+        Self::with(db)
+    }
+
+    /// A second engine with the fonts of this one. Nothing is read again.
+    pub fn beside(&self) -> Self {
+        Self::with(self.fonts.db().clone())
+    }
+
+    /// The name of the font in a file, if it is one.
+    pub fn name_of(file: &[u8]) -> Option<String> {
+        let mut db = fontdb::Database::new();
+        db.load_font_data(file.to_vec());
+        let name = db.faces().next()?.families.first()?.0.clone();
+        Some(name)
+    }
+
+    fn with(db: fontdb::Database) -> Self {
         let has =
             |db: &fontdb::Database, name: &str| db.faces().any(|f| f.families.iter().any(|x| x.0 == name));
         let pick =
@@ -501,6 +532,10 @@ impl TextEngine {
             fonts,
             swash: SwashCache::new(),
             buffer,
+            own: sans.clone(),
+            chosen: false,
+            faces: Vec::new(),
+            weights: HashMap::new(),
             layouts: HashMap::new(),
             atlas: HashMap::new(),
             shelf: Shelf::new(ATLAS_SIZE),
@@ -524,11 +559,100 @@ impl TextEngine {
         }
     }
 
+    /// Starts with a smaller glyph atlas, for a window with little text.
+    pub(crate) fn start_small(&mut self, size: u32) {
+        self.atlas_size = size;
+        self.shelf = Shelf::new(size);
+    }
+
     /// Adds a font file. Its family becomes available by name.
     pub fn add_font(&mut self, bytes: Vec<u8>) {
         self.fonts.db_mut().load_font_data(bytes);
         self.others.clear();
         self.layouts.clear();
+        self.weights.clear();
+    }
+
+    /// Sets everything in the font `name`, or in the one of the platform when
+    /// it is empty or not there.
+    pub fn use_font(&mut self, name: &str) {
+        let name = if !name.is_empty() && self.has(name) { name } else { &self.own };
+        if self.sans != name {
+            self.chosen = *name != *self.own;
+            self.sans = name.to_string();
+            self.layouts.clear();
+        }
+    }
+
+    /// Whether there is a font of this name.
+    pub fn has(&self, name: &str) -> bool {
+        self.fonts.db().faces().any(|f| f.families.iter().any(|x| x.0 == name))
+    }
+
+    /// A number for the font `name`, to use it for a single text.
+    pub fn face(&mut self, name: &str) -> u16 {
+        let at = self.faces.iter().position(|f| f == name).unwrap_or_else(|| {
+            self.faces.push(name.to_string());
+            self.faces.len() - 1
+        });
+        at as u16 + 1
+    }
+
+    /// The names of all fonts that can show the letters of `sample`, in order.
+    pub fn families(&self, sample: &str) -> Vec<String> {
+        self.search()(sample)
+    }
+
+    /// Does the work of [`Self::families`] on any thread. It opens every font.
+    pub fn search(&self) -> impl Fn(&str) -> Vec<String> + Send + 'static {
+        let db = self.fonts.db().clone();
+        move |sample| Self::names(&db, sample)
+    }
+
+    fn names(db: &fontdb::Database, sample: &str) -> Vec<String> {
+        let mut all = std::collections::BTreeMap::new();
+        for f in db.faces() {
+            let Some((name, _)) = f.families.first() else { continue };
+            // Names with @ are for vertical text.
+            if f.style != fontdb::Style::Normal || name.starts_with(['@', '.']) || all.contains_key(&name.to_lowercase()) {
+                continue;
+            }
+            all.insert(name.to_lowercase(), (name.clone(), f.id));
+        }
+        let shows = |id| {
+            db.with_face_data(id, |data, index| {
+                swash::FontRef::from_index(data, index as usize).is_some_and(|f| {
+                    let letters = f.charmap();
+                    sample.chars().all(|c| letters.map(c) != 0)
+                })
+            })
+        };
+        all.into_values().filter(|(_, id)| shows(*id) == Some(true)).map(|(name, _)| name).collect()
+    }
+
+    /// The closest weight `family` has. Another font would step in otherwise.
+    fn weight_in(&mut self, family: &str, asked: u16) -> u16 {
+        let key = (family.to_string(), asked);
+        if let Some(w) = self.weights.get(&key) {
+            return *w;
+        }
+        let db = self.fonts.db();
+        let own: Vec<_> = db
+            .faces()
+            .filter(|f| f.style == fontdb::Style::Normal && f.families.iter().any(|x| x.0 == family))
+            .map(|f| (f.weight.0, f.id))
+            .collect();
+        // A variable font has all weights in one file.
+        let varies = |id| {
+            let found = db.with_face_data(id, |data, index| {
+                swash::FontRef::from_index(data, index as usize).is_some_and(|f| f.variations().next().is_some())
+            });
+            found == Some(true)
+        };
+        let near = own.iter().map(|f| f.0).min_by_key(|w| (w.abs_diff(asked), u16::MAX - w));
+        let w = if own.iter().any(|f| varies(f.1)) { asked } else { near.unwrap_or(asked) };
+        self.weights.insert(key, w);
+        w
     }
 
     /// Sets the language of the interface, such as `ja`, `ko` or `zh-TW`. It
@@ -643,6 +767,7 @@ impl TextEngine {
         st.size.to_bits().hash(&mut h);
         st.weight.hash(&mut h);
         st.mono.hash(&mut h);
+        st.face.hash(&mut h);
         st.wrap.map(f32::to_bits).hash(&mut h);
         st.align.hash(&mut h);
         st.leading.to_bits().hash(&mut h);
@@ -692,19 +817,24 @@ impl TextEngine {
     fn shape(&mut self, text: &str, st: &TextStyle) -> TextLayout {
         let ppp = self.ppp;
         let px = st.size * ppp;
+        let own_face = st.face.checked_sub(1).and_then(|n| self.faces.get(n as usize)).cloned();
         let line_h = (px * 1.28 * st.leading).round();
         let display = !st.mono
+            && own_face.is_none()
+            && !self.chosen
             && st.size >= 19.0
             && matches!(st.weight, Weight::Bold | Weight::Black)
             && !self.title.is_empty();
-        let family = if st.mono {
+        let family = if let Some(name) = own_face.clone() {
+            name
+        } else if st.mono {
             self.mono.clone()
         } else if display {
             self.title.clone()
         } else {
             self.sans.clone()
         };
-        let weight = match st.weight {
+        let mut weight = match st.weight {
             Weight::Black if self.all_weights => 800,
             w if self.all_weights => w.value(),
             Weight::Medium => 400,
@@ -713,12 +843,16 @@ impl TextEngine {
             Weight::Black => 700,
             w => w.value(),
         };
+        // Not every font has these weights.
+        if own_face.is_some() || self.chosen && !st.mono {
+            weight = self.weight_in(&family, st.weight.value());
+        }
         let mut attrs = Attrs::new().family(Family::Name(&family)).weight(CtWeight(weight));
         if display && st.weight == Weight::Black && !self.all_weights {
             // Spotify's large display headings use tighter tracking.
             attrs = attrs.letter_spacing(-0.04);
         }
-        let cyrillic = if st.mono {
+        let cyrillic = if st.mono || own_face.is_some() || self.chosen {
             ""
         } else if display {
             &self.title_cyrillic
@@ -895,6 +1029,39 @@ impl TextEngine {
         });
         self.atlas.insert(k, entry);
         entry.map(|e| (e, origin))
+    }
+
+    /// The letters of `set` in the monospace font, each in a cell of the same size: the size in pixels,
+    /// and the coverage of one cell after the other. For [`Painter::letters`](crate::Painter::letters).
+    pub fn cells(&mut self, set: &str, size: f32, weight: Weight) -> ((u32, u32), Vec<u8>) {
+        let style = TextStyle::new(size).weight(weight).mono();
+        let px = size * self.ppp;
+        let w = (self.layout("M", &style).size.x * self.ppp).round().max(1.0) as i32;
+        let h = (px * 1.13).round().max(1.0) as i32;
+        let above = ((px * 1.28).round() - h as f32) * 0.5;
+        let mut all = vec![0; (w * h) as usize * set.chars().count()];
+        for (n, c) in set.chars().enumerate() {
+            let l = self.layout(c.encode_utf8(&mut [0; 4]), &style);
+            let Some(g) = l.glyphs.first() else { continue };
+            let (key, ..) = CacheKey::new(g.font, g.glyph, px, (0.0, 0.0), g.weight, g.flags);
+            let Some(img) = self.swash.get_image_uncached(&mut self.fonts, key) else { continue };
+            let p = img.placement;
+            let step = match img.content {
+                SwashContent::Mask => 1,
+                _ => 4,
+            };
+            let (left, top) = ((g.pos.x * self.ppp).round() as i32 + p.left, (g.pos.y * self.ppp - above).round() as i32 - p.top);
+            for y in 0..p.height as i32 {
+                for x in 0..p.width as i32 {
+                    let (to_x, to_y) = (left + x, top + y);
+                    if (0..w).contains(&to_x) && (0..h).contains(&to_y) {
+                        let from = ((y * p.width as i32 + x) * step + (step - 1).min(1)) as usize;
+                        all[n * (w * h) as usize + (to_y * w + to_x) as usize] = img.data[from]
+                    }
+                }
+            }
+        }
+        ((w as u32, h as u32), all)
     }
 
     /// Icon rasterized at `px` by `px` pixels.

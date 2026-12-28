@@ -89,6 +89,7 @@ impl Peaks {
     }
 }
 
+
 /// Your application. [`run`] calls it to draw each frame.
 pub trait App {
     /// Use native window frames unless the application draws its own.
@@ -112,8 +113,11 @@ pub trait App {
     fn zoom(&self) -> f32 { 1.0 }
     /// Opt in to servicing background work without drawing a minimized window.
     fn minimized_interval(&self) -> Option<Duration> { None }
+    /// Whether nobody can see the window although it is on the screen, as behind another one. It
+    /// is treated like a minimized one then. Asked before every wait.
+    fn resting(&self) -> bool { false }
     /// Service non-visual work at the interval requested above.
-    fn minimized_update(&mut self) {}
+    fn minimized_update(&mut self, _ctx: &mut Context) {}
     /// The window has been out of sight for a while. Drop images and pages that the
     /// frame it comes back with does not need. Needs [`Self::minimized_interval`].
     fn rest(&mut self, _ctx: &mut Context) {}
@@ -353,7 +357,7 @@ fn a_press_does_not_outlive_its_window() {
 }
 
 /// How long a window has to be out of sight before its memory is given back.
-const REST_AFTER: Duration = Duration::from_secs(20);
+const REST_AFTER: Duration = Duration::from_secs(8);
 /// How long the app has to be without a window before all that draws goes.
 const SLEEP_AFTER: Duration = Duration::from_secs(4);
 /// How long a window that comes back waits for its images at most.
@@ -395,6 +399,47 @@ fn frame_interval(limit: Option<Duration>, paced: Paced, refresh_hz: f32) -> Opt
         Paced::Same if refresh_hz > 0.0 => limit.max(Some(Duration::from_secs_f32(1.0 / refresh_hz))),
         _ => limit.or(Some(UNPACED_INTERVAL)),
     }
+}
+
+/// The time that motion takes for the frame that begins at `now`, when the one before had `last`.
+///
+/// The display shows frames at even steps, but the moment one begins wanders by a few milliseconds.
+/// Motion that followed it would go now a longer and now a shorter way between two pictures, which
+/// looks rough although no frame is missing. So time goes on by whole steps of the display, and only
+/// slowly drifts to where the clock is.
+fn even_time(now: f64, last: f64, refresh_hz: f32) -> f64 {
+    let step = 1.0 / f64::from(refresh_hz);
+    let gone = now - last;
+    // After a break, and on a display that is not known, there is nothing to even out.
+    if !step.is_finite() || !(0.0..0.1).contains(&gone) {
+        return now.max(last);
+    }
+    let even = last + (gone / step).round().max(1.0) * step;
+    even + (now - even).clamp(-step, step) * 0.06
+}
+
+#[test]
+fn motion_goes_on_in_even_steps() {
+    for (hz, every) in [(60.0, 1), (144.0, 1), (240.0, 1), (240.0, 2), (240.0, 3)] {
+        let step = 1.0 / f64::from(hz);
+        let (mut last, mut most, mut raw) = (10.0, 0.0f64, 0.0f64);
+        let mut before = 10.0;
+        for n in 1..600 {
+            // Begins up to a third of a step early or late.
+            let late = ((n * 7919) % 101) as f64 / 101.0 * 0.66 - 0.33;
+            let now = 10.0 + (n * every) as f64 * step + late * step;
+            let time = even_time(now, last, hz);
+            assert!(time > last && (time - now).abs() < step, "{hz} Hz: {now} became {time}");
+            if n > 100 {
+                most = most.max(((time - last) / (step * f64::from(every)) - 1.0).abs());
+                raw = raw.max(((now - before) / (step * f64::from(every)) - 1.0).abs());
+            }
+            (last, before) = (time, now);
+        }
+        assert!(most < 0.05 && raw > 0.1, "{hz} Hz: {most} of a step, and {raw} without it");
+    }
+    assert_eq!(even_time(12.0, 10.0, 60.0), 12.0);
+    assert_eq!(even_time(10.004, 10.0, 0.0), 10.004);
 }
 
 #[test]
@@ -461,6 +506,8 @@ struct Host<A: App> {
     asleep: bool,
     /// When the app asked for a frame with `request_repaint_after`.
     wake_at: Option<Instant>,
+    /// Another thread asked for attention, which a hidden window gives at once.
+    woken: bool,
     peaks: Peaks,
     trace: Option<Trace>,
     window_dark: Option<bool>,
@@ -497,6 +544,7 @@ pub fn run(options: Options, app: impl App + 'static) -> Result<(), String> {
         error: None,
         asleep: false,
         wake_at: None,
+        woken: false,
         peaks: Peaks::default(),
         trace: Trace::open(),
         window_dark: None,
@@ -629,10 +677,9 @@ impl<A: App> Host<A> {
         let cpu = cfg!(windows) && self.ctx.paint.software;
         config.present_mode =
             if o.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
-        // With a third buffer the CPU prepares the next frame while the GPU finishes the current one, so
-        // high-refresh displays (120/180 Hz) do not halve to 60/90 fps on minor overlap. It shows every
-        // frame one refresh later, so only the Mac, where two buffers are too few, has it.
-        config.desired_maximum_frame_latency = if cfg!(target_os = "macos") { 2 } else { 1 };
+        // With one, the processor waits for the card and then the card for the processor. A motion over a
+        // whole large window lost a quarter of its frames that way, and paused now and then.
+        config.desired_maximum_frame_latency = 2;
         let corner = round_corners(window, &caps, &mut config, self.app.corner_radius(), self.app.see_through());
         #[cfg(target_os = "macos")]
         let (split, scene_alpha) = {
@@ -857,7 +904,7 @@ impl<A: App> Host<A> {
         }
         self.last = now;
         self.wake_at = None;
-        self.paced = Paced::No;
+        let paced = std::mem::replace(&mut self.paced, Paced::No);
 
         if let Some(renderer) = &mut live.renderer { self.ctx.apply_stats(renderer.poll_stats()); }
         if live.gpu.lost() {
@@ -875,7 +922,10 @@ impl<A: App> Host<A> {
         {
             events.insert(0, Event::PointerMoved(p * (old / ppp)));
         }
-        let time = (now - self.start).as_secs_f64();
+        let mut time = (now - self.start).as_secs_f64();
+        if self.was_animating && paced != Paced::No {
+            time = even_time(time, self.ctx.time, self.info.refresh_hz)
+        }
         run_ui(&mut self.ctx, &mut self.app, &self.info, size, ppp, time, &events);
         if self.ctx.accessibility() {
             let (ctx, title) = (&self.ctx, &self.options.title);
@@ -1350,6 +1400,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
                 self.redraw = true;
                 self.app.woken(&mut self.ctx);
                 self.run_commands(el);
+                self.woken = true;
                 return;
             }
         };
@@ -1554,21 +1605,36 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             Some(l) => l.window.is_minimized() == Some(true) || l.window.is_visible() == Some(false),
             None => self.parked.is_some(),
         };
+        let covered = !hidden && self.app.resting();
         if !hidden {
-            self.away = None;
+            if !covered {
+                self.away = None;
+            }
             // Something else than this program may have shown the window.
             self.wake();
         }
         // Closed, and not only minimized.
         let closed = hidden && self.live.as_ref().is_none_or(|l| l.window.is_visible() == Some(false));
+        let woken = std::mem::take(&mut self.woken);
         if let Some(dt) = self.app.minimized_interval()
-            && hidden
+            && (hidden || covered)
         {
-            if now.duration_since(self.last) >= dt {
-                self.last = now;
-                self.app.minimized_update();
-            }
             let (since, rested) = *self.away.get_or_insert((now, false));
+            if woken || now.duration_since(self.last) >= dt {
+                self.last = now;
+                self.app.minimized_update(&mut self.ctx);
+                let gone = !self.ctx.removed_images.is_empty();
+                if let Some(renderer) = self.live.as_mut().and_then(|l| l.renderer.as_mut())
+                    && (gone || rested && now.duration_since(since) < 3 * REST_AFTER)
+                {
+                    if gone {
+                        send_images(renderer, &mut self.ctx);
+                    }
+                    // The driver gives memory back some seconds later, and only while it is still
+                    // asked for something.
+                    renderer.tidy()
+                }
+            }
             if !rested && now.duration_since(since) >= REST_AFTER {
                 self.away = Some((since, true));
                 self.rest();

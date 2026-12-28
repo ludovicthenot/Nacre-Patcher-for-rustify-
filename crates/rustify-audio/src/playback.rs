@@ -1384,6 +1384,7 @@ impl Player {
                 fade = 0.;
             }
             let count = mix.fill(&mut output[..wanted * out_ch], &mut blender);
+            fx.loudness = mix.shown().queue.lock().map_or(1., |q| q.level.max(0.05));
             let mut join = std::mem::replace(&mut edits, mix.edits) != mix.edits;
             // A handover publishes the incoming position and overlap together.
             if let Ok(mut heard) = sh.heard.try_lock() {

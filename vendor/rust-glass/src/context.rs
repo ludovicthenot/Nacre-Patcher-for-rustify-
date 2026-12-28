@@ -191,6 +191,8 @@ struct Adapt {
     theme_dark: bool,
     mean: f32,
     dev: f32,
+    /// The contrast the shadow answers to. It stays while [`Self::dev`] is near.
+    busy: f32,
     known: bool,
     is_dark: bool,
     dark: Spring,
@@ -257,6 +259,9 @@ pub(crate) struct ImageUpload {
     pub nv12: Option<std::sync::Arc<Vec<u8>>>,
 }
 
+/// See [`Context::icon_motion`].
+pub type IconMotion = fn(&mut crate::Ui, Id, bool, Vec2, f32, crate::Icon, crate::Color);
+
 /// The state of one window. Every widget reads and writes it.
 ///
 /// [`App::update`](crate::App::update) gets it each frame. Most code reaches
@@ -266,6 +271,9 @@ pub struct Context {
     pub input: Input,
     /// Appearance and accessibility settings.
     pub theme: Theme,
+    /// Draws the icons of buttons and menu entries in place of [`Painter::icon`](crate::Painter::icon),
+    /// for an app whose icons move. It gets the id of the widget and whether the pointer is on it.
+    pub icon_motion: Option<IconMotion>,
     pub(crate) paint: Paint,
     /// Name, kind, API and driver of the GPU behind the window, for bug
     /// reports. Empty without a window.
@@ -329,7 +337,8 @@ pub struct Context {
     light: Spring,
     tilt: Vec2,
     scroll_energy: f32,
-    toasts: Vec<crate::widgets::toast::ToastState>,
+    pub(crate) toasts: Vec<crate::widgets::toast::ToastState>,
+    hold_toasts: bool,
     open_popups: HashMap<Id, bool>,
     /// The popup that the press going on now has closed.
     dismissed: Option<Id>,
@@ -373,12 +382,16 @@ impl Default for Context {
 impl Context {
     /// Creates the state of a window with the default theme.
     pub fn new() -> Self {
+        Self::with_text(TextEngine::new())
+    }
+    pub(crate) fn with_text(text: TextEngine) -> Self {
         Self {
             input: Input::new(),
             theme: Theme::default(),
+            icon_motion: None,
             paint: Paint::default(),
             graphics: String::new(),
-            text: TextEngine::new(),
+            text,
             time: 0.0,
             dt: 0.0,
             frame: 0,
@@ -417,6 +430,7 @@ impl Context {
             tilt: Vec2::ZERO,
             scroll_energy: 0.0,
             toasts: Vec::new(),
+            hold_toasts: false,
             open_popups: HashMap::new(),
             dismissed: None,
             access: Access::default(),
@@ -458,6 +472,7 @@ impl Context {
         self.paint.glass_tint = self.theme.glass_tint;
         self.paint.reduce_transparency = self.theme.reduce_transparency;
         self.paint.flat = self.theme.flat;
+        self.paint.flat_corner = self.theme.flat_corner;
         self.paint.increase_contrast = self.theme.increase_contrast;
         self.paint.negative = false;
         self.text.begin_frame(ppp, time);
@@ -603,6 +618,17 @@ impl Context {
     /// something animates. An idle window draws nothing.
     pub fn request_repaint(&mut self) {
         self.repaint = true;
+    }
+    /// Cuts the letters of `text` ahead of time, so the first frame that shows
+    /// them is not slower than others. `scale` is for text that grows.
+    pub fn warm_text(&mut self, text: &str, size: f32, weight: crate::text::Weight, scale: f32) {
+        let l = self.text.layout(text, &crate::text::TextStyle::new(size).weight(weight));
+        let px = size * self.pixels_per_point * scale;
+        for g in &l.glyphs {
+            for part in 0..4 {
+                self.text.glyph(g, px, crate::geometry::vec2(part as f32 * 0.25, 0.));
+            }
+        }
     }
     /// Returns `true` if another frame was asked for.
     pub fn wants_repaint(&self) -> bool {
@@ -1116,9 +1142,16 @@ impl Context {
             }
         }
         let mut moving = a.dark.step(a.is_dark as u32 as f32, Tuning::new(0.32, 1.0), dt);
-        moving |= a.boost.step((a.dev * 4.0).min(1.0), Tuning::new(0.4, 1.0), dt);
-        let out =
-            Backdrop { darkness: self.theme.transition_darkness.unwrap_or(a.dark.value.clamp(0.0, 1.0)), shadow_boost: a.boost.value.clamp(0.0, 1.0) };
+        // A backdrop that drifts is measured a little differently each time. A
+        // shadow that followed every bit of it would have the glass, and all
+        // that it reads, drawn once more after each step.
+        if (a.dev - a.busy).abs() > 0.02 {
+            a.busy = a.dev;
+        }
+        moving |= a.boost.step((a.busy * 4.0).min(1.0), Tuning::new(0.4, 1.0), dt);
+        // In steps too small to see, for the same reason.
+        let boost = (a.boost.value.clamp(0.0, 1.0) * 64.0).round() / 64.0;
+        let out = Backdrop { darkness: self.theme.transition_darkness.unwrap_or(a.dark.value.clamp(0.0, 1.0)), shadow_boost: boost };
         if moving {
             self.repaint = true;
         }
@@ -1441,6 +1474,20 @@ impl Context {
         Some(id)
     }
 
+    /// Sends a plane of `width` by `height` bytes to the renderer, in the place of the one before when
+    /// `reuse` is its number. For pictures that change many times in a second.
+    pub fn stream_plane(&mut self, reuse: Option<ImageId>, width: u32, height: u32, data: std::sync::Arc<Vec<u8>>) -> Option<ImageId> {
+        if self.paint.software || width == 0 || height == 0 || width > 8192 || height > 8192 || data.len() < (width * height) as usize {
+            return None;
+        }
+        let id = reuse.unwrap_or_else(|| {
+            self.next_image += 1;
+            ImageId(self.next_image - 1)
+        });
+        self.uploads.push(ImageUpload { id, w: width, h: height, rgba: Vec::new(), nv12: Some(data) });
+        Some(id)
+    }
+
     /// Drops what was made to draw the last frames: laid out text, glyphs, images on their way to the
     /// renderer and the drawing itself.
     pub(crate) fn forget_drawing(&mut self) {
@@ -1484,6 +1531,13 @@ impl Context {
     /// Shows a short message at the top of the window for a few seconds.
     pub fn toast(&mut self, icon: Option<crate::icon::Icon>, text: impl Into<String>) {
         self.toasts.push(crate::widgets::toast::ToastState::new(icon, text.into()));
+    }
+    /// Keeps messages that are not on screen yet waiting for this frame.
+    pub fn hold_toasts(&mut self) {
+        self.hold_toasts = true;
+    }
+    pub(crate) fn toasts_held(&mut self) -> bool {
+        std::mem::take(&mut self.hold_toasts)
     }
     pub(crate) fn take_toasts(&mut self) -> Vec<crate::widgets::toast::ToastState> {
         std::mem::take(&mut self.toasts)
@@ -1705,6 +1759,25 @@ mod tests {
         assert_eq!(settle(&mut c, 0.1), 1.0);
         assert_eq!(settle(&mut c, 0.36), 1.0);
         assert_eq!(settle(&mut c, 0.6), 0.0);
+    }
+
+    #[test]
+    fn a_backdrop_that_drifts_leaves_the_shadow_alone() {
+        let mut c = Context::new();
+        let id = Id::new("g");
+        let mut settle = |dev: f32| {
+            let mut b = 0.0;
+            for _ in 0..120 {
+                c.apply_stats(&[(id.0, 0.1, dev)]);
+                frame(&mut c, &[], |c| b = c.backdrop(id, true).shadow_boost);
+            }
+            b
+        };
+        let rest = settle(0.1);
+        assert!((rest - 0.4).abs() < 0.01, "{rest}");
+        assert_eq!(settle(0.115), rest);
+        assert_eq!(settle(0.085), rest);
+        assert!(settle(0.2) > rest + 0.3, "content that is really busier still counts");
     }
 
     #[test]

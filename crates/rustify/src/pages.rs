@@ -158,9 +158,27 @@ pub fn day(stamp: &str, year: bool) -> String {
     let month = MONTHS[m - 1];
     if year { format!("{month} {d}, {y}") } else { format!("{month} {d}") }
 }
+/// How a day is called next to what was played on it, and a second line about it.
+fn day_name(stamp: &str) -> (String, String) {
+    let date = day(stamp, false);
+    if date.is_empty() {
+        return (tr("Earlier").into(), String::new());
+    }
+    let name = match days_ago(stamp) {
+        Some(0) => "Today",
+        Some(1) => "Yesterday",
+        _ => return (date, format_added_at(stamp)),
+    };
+    // Not every language has these two.
+    if tr(name) == name && i18n::current() != Language::English { (date, format_added_at(stamp)) } else { (tr(name).into(), date) }
+}
+fn recent_card(i: &RecentItem) -> Card {
+    let round = i.kind == EntityKind::Artist;
+    Card { uri: i.uri.clone(), kind: i.kind, title: i.title.clone(), subtitle: i.subtitle.clone(), art: i.art.clone(), color: i.color, round, track: None }
+}
 /// Compact cards next to each other.
-fn columns(ui: &Ui) -> usize {
-    (ui.available_width() / 310.).floor().clamp(2., 4.) as usize
+fn columns(width: f32) -> usize {
+    (width / 310.).floor().clamp(2., 4.) as usize
 }
 pub fn is_liked(uri: &str) -> bool {
     uri == LIKED || uri == LIKED_SONGS_URI
@@ -169,7 +187,7 @@ pub fn is_liked(uri: &str) -> bool {
 fn inside(ui: &Ui, a: Rect) -> bool {
     ui.ctx.input.pointer.is_some_and(|p| a.contains(p) && ui.clip.contains(p))
 }
-fn fallback(c: &Card) -> Icon {
+pub fn fallback(c: &Card) -> Icon {
     if is_liked(&c.uri) { Icon::Heart } else { Icon::Music }
 }
 /// How a card rises below the pointer in Liquid Glass. The other themes only light it up or darken it.
@@ -206,11 +224,11 @@ pub fn card_library_item(c: &Card) -> Option<LibraryItem> {
         ..Default::default()
     })
 }
-/// The one entry that is playing now: the last play of the song, or else of the list it comes
-/// from. An evening with one record leaves both in the history many times over.
-fn playing_now(items: &[RecentItem], song: &str, list: &str) -> Option<usize> {
-    let last = |uri: &str| items.iter().position(|i| !uri.is_empty() && (i.uri == uri || is_liked(&i.uri) && is_liked(uri)));
-    last(song).or_else(|| last(list))
+/// How many covers `wish` wide are in a row of a page with them. As close to their size on the shelf as
+/// whole columns allow, and in the Music version never smaller.
+fn columns_of(w: f32, wish: f32, gap: f32) -> usize {
+    let fit = (w + gap) / (wish + gap);
+    if css::apple() { fit.floor() } else { fit.round() }.max(2.) as usize
 }
 
 /// The buttons at the ends of a shelf in the Apple Music version, and how far they are from its edge.
@@ -273,6 +291,9 @@ impl Desk {
             (Route::Settings, _) => self.settings(ui),
             (Route::Themes, _) => self.themes_page(ui),
             (Route::Theme(id), _) => self.theme_page(ui, id),
+            (Route::Nacre, _) => self.nacre(ui),
+            (Route::Bars, _) => self.bar_gallery(ui),
+            (Route::Studio, _) => self.dock_studio(ui),
             (Route::Home(id), _) => self.home(ui, route, id, p),
             (_, None) => self.pending(ui, route),
             (Route::Recents(from), Some(Page::Recent(r))) => self.recents(ui, *from, r),
@@ -290,7 +311,7 @@ impl Desk {
                 _ => (),
             },
         };
-        if *route == Route::Settings {
+        if matches!(route, Route::Settings | Route::Nacre) {
             return ui.with_max_width(TEXT, draw);
         }
         let most = if covers { f32::MAX } else if matches!(p, Some(Page::Episode(_))) { TEXT } else { PAGE };
@@ -440,7 +461,8 @@ impl Desk {
                 .id("page")
                 .height(ui.available_height())
                 .fade(fade.0, fade.1)
-                .insets(insets.0, insets.1);
+                .insets(insets.0, insets.1)
+                .overhang(self.v.cut.map_or(0., |c| c.top - c.bottom));
             if column > 0. {
                 scroll = scroll.content_width(column);
             }
@@ -458,6 +480,12 @@ impl Desk {
                 self.page(ui, route, p)
             });
             position = scroll_position(ui, "page").y;
+            let moved = take_page_moved(ui.ctx);
+            if moved != 0. && !search && !self.v.rendering_old {
+                let y = scroll_offset(ui, "page").y;
+                restore_scroll_offset(ui, "page", vec2(0., y + moved));
+                ui.ctx.request_repaint()
+            }
             if search && p.is_some() && !self.v.rendering_old {
                 let y = scroll_offset(ui, "page").y;
                 if y > 0.5 {
@@ -773,6 +801,10 @@ impl Desk {
             self.art.picture(ui.ctx, &self.jobs, art, a.width().max(a.height()), self.extra.artwork);
             return;
         }
+        // Your own photo can be changed right here.
+        if let Some(me) = self.my_page() {
+            return self.my_photo(ui, a, &me);
+        }
         let stand = self.v.hero_stand.as_ref().filter(|s| s.0 == self.route && !self.v.rendering_old).map(|s| (s.1, s.2));
         self.cover_over(ui, a, art, round, fallback, stand);
         // Pressed it opens large, as in Spotify. A listener has no cover.
@@ -835,7 +867,10 @@ impl Desk {
     fn head_title(&mut self, ui: &mut Ui, a: Rect, title: &str, size: f32, verified: bool) {
         let name = sub(a, 0., 0., a.width() - if verified { 32. } else { 0. }, a.height());
         mark_heading(ui, name, title);
-        text(ui, name, title, size, Weight::Bold, WHITE);
+        if let Some(me) = self.my_page() {
+            self.my_name(ui, name, title, size, &me)
+        }
+        look::rising_title(ui, name, title, size, Weight::Bold, WHITE);
         let full = ui.ctx.measure(title, size, Weight::Bold).x;
         if verified {
             verified_badge(ui, vec2(a.left() + full.min(name.width()) + 18., a.center().y + 1.), size * 0.74)
@@ -1189,14 +1224,23 @@ impl Desk {
             self.v.chips = h.chips.clone();
         }
         ui.spacing = 0.;
+        let line = self.greeting(ui, h);
         let mut chips: Vec<_> = self.v.chips.iter().map(|c| (c.id.clone(), tr(&c.label).to_string())).collect();
         if !chips.iter().any(|c| c.0.is_empty()) {
             chips.insert(0, (String::new(), tr("All").into()))
         }
         let labels: Vec<_> = chips.iter().map(|c| c.1.as_str()).collect();
         let active = chips.iter().position(|c| c.0 == id).unwrap_or(0);
-        let picked = self.choices(ui, "facets", &labels, active);
-        ui.space(16.);
+        // An arrangement with a wide page has them in the line of the greeting.
+        let long: f32 = labels.iter().map(|l| ui.ctx.measure(l, 13.5, Weight::Semibold).x + 36.).sum();
+        let picked = if self.plan(ui.ctx).is_some() && line.width() + long + 40. <= ui.available_width() {
+            let b = rect(ui.next_pos().x + ui.available_width() - long, line.center().y - 14., long + 1., 32.);
+            ui.in_rect("facets-line", b, |ui| self.choices(ui, "facets", &labels, active))
+        } else {
+            let picked = self.choices(ui, "facets", &labels, active);
+            ui.space(16.);
+            picked
+        };
         self.home_cards(ui, route, h);
         if let Some(n) = picked {
             if let Some(h) = h {
@@ -1208,6 +1252,41 @@ impl Desk {
             self.v.next_transition = Some(Transition::None);
             self.go(Route::Home(chips[n].0.clone()));
         }
+    }
+    /// "Good evening" and the name of the listener, by the clock of this computer. Returns where it is.
+    fn greeting(&mut self, ui: &mut Ui, h: Option<&HomeData>) -> Rect {
+        let hello = tr(match native::hour() {
+            Some(5..=11) => "Good morning",
+            Some(12..=17) => "Good afternoon",
+            Some(_) => "Good evening",
+            // Spotify knows the time zone too, but its page may be a few hours old.
+            None => match h.map_or("", |h| h.greeting.as_str()) {
+                "Good morning" => "Good morning",
+                "Good afternoon" => "Good afternoon",
+                _ => "Good evening",
+            },
+        });
+        let name = match self.pages.get(&Route::Profile).map(AsRef::as_ref) {
+            Some(Page::Profile(p)) => p.display_name.trim(),
+            _ => "",
+        };
+        let hello = if name.is_empty() { hello.to_owned() } else { format!("{hello}, {name}") };
+        let size = homes::greeting_size(self.plan(ui.ctx), ui.available_width());
+        let a = row(ui, size + 12.);
+        mark_heading(ui, a, &hello);
+        if self.plan(ui.ctx) == Some(css::Layout::Letters) {
+            let w = self.typed_greeting(ui, a, &hello, size);
+            ui.space(14.);
+            return sub(a, 0., 0., w, a.height());
+        }
+        // The page that leaves already has its words.
+        if self.v.rendering_old {
+            text(ui, a, &hello, size, Weight::Bold, WHITE)
+        } else {
+            look::rising_title(ui, a, &hello, size, Weight::Bold, WHITE)
+        }
+        ui.space(14.);
+        sub(a, 0., 0., ui.ctx.measure(&hello, size, Weight::Bold).x, a.height())
     }
     fn home_cards(&mut self, ui: &mut Ui, route: &Route, h: Option<&HomeData>) {
         let w = ui.available_width();
@@ -1257,11 +1336,29 @@ impl Desk {
         let Some(first) = h.sections.first() else {
             return;
         };
-        let cols = columns(ui);
-        for (i, b) in cells(ui, first.cards.len(), cols, vec2(12., 8.), ENTRY) {
+        match self.plan(ui.ctx) {
+            Some(css::Layout::Island) => return self.magazine(ui, h),
+            Some(css::Layout::Eclipse) => return self.wings(ui, h),
+            Some(css::Layout::Horizon) => return self.shores(ui, h),
+            Some(css::Layout::Pane) => return self.casements(ui, h),
+            Some(css::Layout::Blade) => return self.ranks(ui, h),
+            Some(css::Layout::Letters) => return self.script(ui, h),
+            Some(css::Layout::Dial) => {
+                self.constellation(ui, &first.cards);
+                for s in &h.sections[1..] {
+                    self.shelf_strip(ui, &s.title, &s.cards);
+                }
+                return;
+            }
+            None => (),
+        }
+        let opacity = ui.opacity;
+        for (i, b, there) in cells(ui, "entries", first.cards.len(), columns, vec2(12., 8.), |_| ENTRY) {
             let c = &first.cards[i];
+            ui.opacity = opacity * there;
             self.entry(ui, i, b, c, self.audio.is_context_active(&c.uri))
         }
+        ui.opacity = opacity;
         for s in &h.sections[1..] {
             self.home_strip(ui, &s.title, &s.cards, Route::whole(s).map(|r| (r, s.total)));
         }
@@ -1398,7 +1495,7 @@ impl Desk {
                     let full = ui.opacity;
                     ui.opacity *= near[(key == "moods-next") as usize];
                     let (gel, c) = bezel(ui, &r, Tone::Main, 0.);
-                    ui.painter().icon(gel.rect.center(), 15. * gel.scale, i, c);
+                    touch::nav_icon(ui, r.id, r.hovered, gel.rect.center(), 15. * gel.scale, i, c);
                     ui.opacity = full;
                     if r.clicked() {
                         scroll_to(ui, "strip", vec2(to.clamp(0., max), 0.))
@@ -1407,7 +1504,7 @@ impl Desk {
                 }
                 let d = press(ui, &r);
                 ui.painter().fill(b.shrink(d * 1.2), Corner::Capsule, Color::white(1. - 0.12 * h));
-                ui.painter().icon(b.center(), 15., i, Color::BLACK);
+                touch::nav_icon(ui, r.id, r.hovered, b.center(), 15., i, Color::BLACK);
                 if r.clicked() {
                     scroll_to(ui, "strip", vec2(to.clamp(0., max), 0.))
                 }
@@ -1424,7 +1521,8 @@ impl Desk {
         let twin = self.v.rendering_old && matches!(self.route, Route::Home(_));
         choose(&mut steady(ui, Id::new((key, twin)), a), Choices::Chips, &items, 13.5, Some(on)).filter(|n| *n != on)
     }
-    /// What was played, day by day.
+    /// What was played: the last of it on a stage of its own, and below that the covers of each day
+    /// next to its date.
     fn recents(&mut self, ui: &mut Ui, from: u64, r: &RecentsPage) {
         ui.spacing = 0.;
         page_title(ui, tr("Recents"));
@@ -1432,25 +1530,97 @@ impl Desk {
             state(ui, Icon::Clock, tr("Nothing played yet"), tr("What you play shows up here"), None);
             return;
         }
-        let cols = columns(ui);
-        let song = self.audio.now_playing.as_ref().map_or("", |t| &t.uri);
-        let now = playing_now(&r.items, song, &self.audio.context_uri);
-        let mut before = 0;
-        for group in r.items.chunk_by(|a, b| day(&a.added_at, false) == day(&b.added_at, false)) {
-            let title = day(&group[0].added_at, false);
-            ui.space(20.);
-            section_title(ui, if title.is_empty() { tr("Earlier") } else { &title });
-            ui.space(8.);
-            let w = self.grid_width(ui);
-            for (n, b) in self.grid_cells(ui, group.len(), w, cols, vec2(12., 8.), |_| ENTRY) {
-                let i = &group[n];
-                let round = i.kind == EntityKind::Artist;
-                let c = Card { uri: i.uri.clone(), kind: i.kind, title: i.title.clone(), subtitle: i.subtitle.clone(), art: i.art.clone(), color: i.color, round, track: None };
-                self.entry(ui, before + n, b, &c, now == Some(before + n))
+        // Only kinds that are there can be asked for.
+        const KINDS: [(EntityKind, &str); 4] =
+            [(EntityKind::Playlist, "Playlists"), (EntityKind::Album, "Albums"), (EntityKind::Artist, "Artists"), (EntityKind::Track, "Songs")];
+        let kinds: Vec<_> = KINDS.iter().filter(|k| r.items.iter().any(|i| i.kind == k.0)).collect();
+        let taken = self.v.recents_kind.and_then(|k| kinds.iter().position(|x| x.0 == k));
+        if kinds.len() > 1 {
+            ui.space(12.);
+            let labels: Vec<&str> = std::iter::once(tr("All")).chain(kinds.iter().map(|k| tr(k.1))).collect();
+            if let Some(n) = self.choices(ui, "recents-kinds", &labels, taken.map_or(0, |n| n + 1)) {
+                self.v.recents_kind = n.checked_sub(1).map(|n| kinds[n].0)
             }
-            before += group.len();
+        }
+        let kind = taken.map(|n| kinds[n].0);
+        let came = motion::since(ui.ctx, Id::new("recents-came"), (from, taken));
+        let mut shown: Vec<&RecentItem> = r.items.iter().filter(|i| kind.is_none_or(|k| i.kind == k)).collect();
+        if from == 0 && kind.is_none() {
+            ui.space(18.);
+            self.last_played(ui, shown.remove(0));
+        }
+        // The date stands beside its covers and stays in sight as long as they are.
+        let wide = ui.available_width() > 720.;
+        let left = if wide { 152. } else { 0. };
+        let mut n = 0;
+        for group in shown.chunk_by(|a, b| day(&a.added_at, false) == day(&b.added_at, false)) {
+            ui.space(28.);
+            let (title, note) = day_name(&group[0].added_at);
+            let top = ui.next_pos();
+            if !wide {
+                let a = row(ui, 40.);
+                mark_heading(ui, a, &title);
+                let w = ui.ctx.measure(&title, 20., Weight::Bold).x;
+                text(ui, sub(a, 0., 0., a.width(), 28.), &title, 20., Weight::Bold, WHITE);
+                text(ui, sub(a, w + 10., 2., a.width() - w - 10., 28.), &note, 13., Weight::Regular, MUTED)
+            }
+            let gap = self.look.space.max(16.);
+            let w = ui.available_width() - left;
+            let cols = ((w + gap) / (self.look.card * 0.94 + gap)).round().max(2.) as usize;
+            let z = (w - gap * (cols - 1) as f32) / cols as f32;
+            let lines = group.len().div_ceil(cols);
+            let tall = lines as f32 * (z + 46. + gap) - gap;
+            let area = row(ui, tall);
+            if wide && area.intersects(&ui.clip) {
+                let y = (ui.clip.top() + self.v.floating[2].height() + 34.).clamp(top.y, (area.bottom() - 50.).max(top.y));
+                let a = rect(area.left(), y, left - 16., 50.);
+                mark_heading(ui, a, &title);
+                text(ui, sub(a, 0., 0., a.width(), 26.), &title, 18.5, Weight::Bold, WHITE);
+                text(ui, sub(a, 0., 26., a.width(), 18.), &note, 13., Weight::Regular, MUTED)
+            }
+            for (k, i) in group.iter().enumerate() {
+                let b = sub(area, left + (k % cols) as f32 * (z + gap), (k / cols) as f32 * (z + 46. + gap), z, z + 46.);
+                if !b.intersects(&ui.clip) {
+                    continue;
+                }
+                let opacity = ui.opacity;
+                let up = motion::arrived(ui.ctx, came, n + k);
+                ui.opacity *= up;
+                let c = recent_card(i);
+                self.tile(ui, ("recent", n + k, &i.uri), b.translate(vec2(0., 14. * (1. - up))), &c, self.card_target(&c));
+                ui.opacity = opacity
+            }
+            n += group.len()
         }
         self.paging(ui, r.next_offset, 50)
+    }
+    /// The last thing that was played, in the light of its cover.
+    fn last_played(&mut self, ui: &mut Ui, i: &RecentItem) {
+        let c = recent_card(i);
+        let b = row(ui, 188.);
+        let art = sub(b, 20., 20., 148., 148.);
+        self.card(ui, "last-played", b, &c, self.card_target(&c), (art, c.round), |d, ui, r, h| {
+            let light = c.color.or_else(|| d.art.color(&c.art)).map_or(accent_color(), |c| look::from_cover(Color::hex(c)));
+            let down = press(ui, r);
+            let b = b.shrink(2. * down);
+            let mut p = ui.painter();
+            p.gradient(b, 26., light.fade(0.34 + 0.08 * h), light.fade(0.07 + 0.03 * h), vec2(1., 0.25));
+            p.stroke(b, 26., 1., Color::white(0.10 + 0.06 * h));
+            p.shadow(art.shrink(8.).translate(vec2(0., 12.)), Corner::Radius(cover_radius(art.width())), 28., Color::black(0.42));
+            d.art.lens = (0.05 * h, Vec2::ZERO);
+            d.cover(ui, art, &c.art, c.round, fallback(&c));
+            d.art.lens = Default::default();
+            let t = sub(b, 192., 0., b.width() - 192. - 100., b.height());
+            let when = format_added_at(&i.added_at);
+            let on = d.plays(&c) > 0.;
+            let label = if on { tr("Now playing") } else { tr("Last played") };
+            text(ui, sub(t, 0., 48., t.width(), 18.), label, 13., Weight::Semibold, light.lerp(WHITE, 0.35));
+            text(ui, sub(t, 0., 69., t.width(), 40.), item_title(&c.uri, &c.title), 30., Weight::Bold, WHITE);
+            let line = i18n::subtitle(&strip_html(&c.subtitle));
+            let line = if when.is_empty() || on { line } else { format!("{line} · {when}") };
+            text(ui, sub(t, 0., 113., t.width(), 20.), line.trim_start_matches(" · "), 14., Weight::Regular, WHITE.fade(0.7));
+            d.card_play(ui, r.id, sub(b, b.width() - 80., b.height() * 0.5 - 28., 56., 56.), &c, 1.)
+        })
     }
     fn user(&mut self, ui: &mut Ui, route: &Route, p: &UserProfileView) {
         if css::spotify() {
@@ -1477,30 +1647,8 @@ impl Desk {
         } else {
             route.uri().strip_prefix("spotify:user:").unwrap_or(route.uri()).to_string()
         };
-        let mut x = 0.;
-        if !p.is_current_user {
-            x = 138.;
-            self.know_person(&uname);
-            let on = p.is_following;
-            let label = if on { tr("Following|done") } else { tr("Follow") };
-            let size = button_width(ui, label, 14., 51., 126.);
-            if pill(ui, "follow", sub(b, 0., z - 40., size, 36.), label, Some(if on { Icon::Check } else { Icon::Plus }), false) {
-                let uri = match route {
-                    Route::User(u) if p.uri.is_empty() => u.clone(),
-                    _ => p.uri.clone(),
-                };
-                self.change(ui.ctx, Change::Follow(uri, !on))
-            }
-        }
-        let more = sub(b, x, z - 40., 36., 36.);
-        let open = if css::apple() {
-            apple::round(ui, "profile-more", more.center(), 36., Icon::Ellipsis, tr("More options"), false)
-        } else {
-            icon(ui, "profile-more", more, Icon::Ellipsis, tr("More options"), false)
-        };
-        if open {
-            self.popup(ui.ctx, Menu::Profile { username: uname, own: p.is_current_user })
-        }
+        self.user_buttons(ui, vec2(b.left(), b.top() + z - 42.), route, p);
+        let _ = uname;
         let bio = strip_html(&p.bio);
         if !bio.is_empty() {
             ui.space(12.);
@@ -1514,6 +1662,7 @@ impl Desk {
                 &p.top_artists,
             );
         }
+        self.top_songs(ui, &p.top_tracks);
         for (label, cards) in [("Public Playlists", &p.public_playlists), ("Recently played artists", &p.recent_artists), ("Followers", &p.followers_list), ("Following", &p.following_list)] {
             if !cards.is_empty() {
                 self.shelf_strip_with(ui, tr(label), None, cards);
@@ -1521,6 +1670,67 @@ impl Desk {
         }
         if [&p.top_artists, &p.public_playlists, &p.recent_artists, &p.followers_list, &p.following_list].iter().all(|l| l.is_empty()) {
             state(ui, Icon::User, tr("Nothing shared"), tr("This listener has no public playlists"), None);
+        }
+    }
+
+    /// What can be done with a listener: change it if it is one's own page, or follow it.
+    fn user_buttons(&mut self, ui: &mut Ui, at: Vec2, route: &Route, p: &UserProfileView) {
+        if self.my_page().is_some() {
+            self.my_buttons(ui, at, p)
+        } else if !p.is_current_user {
+            let on = p.is_following;
+            let label = if on { tr("Following|done") } else { tr("Follow") };
+            let size = button_width(ui, label, 14., 51., 126.);
+            if pill(ui, "follow", rect(at.x, at.y + 2., size, 36.), label, Some(if on { Icon::Check } else { Icon::Plus }), false) {
+                let uri = match route {
+                    Route::User(u) if p.uri.is_empty() => u.clone(),
+                    _ => p.uri.clone(),
+                };
+                self.change(ui.ctx, Change::Follow(uri, !on))
+            }
+            // Blocking and the rest are behind this one.
+            let name = if p.username.is_empty() { route.uri().trim_start_matches("spotify:user:").to_owned() } else { p.username.clone() };
+            self.know_person(&name);
+            let more = rect(at.x + size + 10., at.y + 2., 36., 36.);
+            let open = if css::apple() {
+                apple::round(ui, "profile-more", more.center(), 36., Icon::Ellipsis, tr("More options"), false)
+            } else {
+                icon(ui, "profile-more", more, Icon::Ellipsis, tr("More options"), false)
+            };
+            if open {
+                self.popup(ui.ctx, Menu::Profile { username: name, own: false })
+            }
+        }
+    }
+
+    /// The page of the person who is signed in, while it is the one on screen.
+    fn my_page(&self) -> Option<UserProfileView> {
+        let Route::User(uri) = &self.route else { return None };
+        match self.pages.get(&self.route)?.as_ref() {
+            Page::User(p) if !self.v.rendering_old && (p.is_current_user || self.my_uri() == Some(uri)) => Some(p.clone()),
+            _ => None,
+        }
+    }
+    /// What you played most this month. Only you see it.
+    fn top_songs(&mut self, ui: &mut Ui, tracks: &[Track]) {
+        if tracks.is_empty() {
+            return;
+        }
+        let name = tr("Top tracks this month");
+        ui.space(20.);
+        section_title(ui, name);
+        let a = row(ui, 20.);
+        text(ui, a, tr("Only visible to you"), 11.5, Weight::Regular, MUTED);
+        ui.space(6.);
+        self.some_rows(ui, Rows { name, uri: "", tracks, order: None, own: None, limit: 5, art: true }, 5);
+    }
+    /// Sends the cover of a card to the player, unless the click only pauses it.
+    fn launch_card(&mut self, ctx: &mut Context, from: Rect, c: &Card) {
+        let uri = if is_liked(&c.uri) { LIKED } else { &c.uri };
+        match &c.track {
+            Some(t) if !self.current(&t.uri) && !self.track_blocked(t) => self.launch(ctx, from, &c.art, Some(&t.uri)),
+            None if !self.audio.is_context_active(uri) && Route::link(uri).is_some() => self.launch(ctx, from, &c.art, None),
+            _ => {}
         }
     }
 
@@ -1616,6 +1826,11 @@ impl Desk {
             ) {
                 self.popup(ui.ctx, Menu::Profile { username: uname.clone(), own: true })
             }
+            let label = tr("Edit profile");
+            let w = ui.ctx.measure(label, 14., Weight::Semibold).x + 51.;
+            if !(p.name_locked && p.image_locked) && pill(ui, "my-edit", sub(bar, 84., 4., w, 36.), label, Some(Icon::Pencil), false) {
+                self.edit_me(ui.ctx, false)
+            }
         } else {
             self.know_person(&uname);
             let on = p.is_following;
@@ -1651,6 +1866,7 @@ impl Desk {
                 &p.top_artists,
             );
         }
+        self.top_songs(ui, &p.top_tracks);
         for (label, cards) in [("Public Playlists", &p.public_playlists), ("Recently played artists", &p.recent_artists), ("Followers", &p.followers_list), ("Following", &p.following_list)] {
             if !cards.is_empty() {
                 self.shelf_strip_with(ui, tr(label), None, cards);
@@ -1742,9 +1958,10 @@ impl Desk {
         if css::apple() {
             return self.genre_tiles_apple(ui, cards);
         }
-        let cols = (ui.available_width() / 236.).floor().max(2.) as usize;
-        for (i, b) in cells(ui, cards.len(), cols, vec2(12., 12.), 96.) {
+        let opacity = ui.opacity;
+        for (i, b, there) in cells(ui, "browse", cards.len(), |w| (w / 236.).floor().max(2.) as usize, vec2(12., 12.), |_| 96.) {
             let c = &cards[i];
+            ui.opacity = opacity * there;
             let title = i18n::label(&c.title);
             let (r, h) = hit(ui, (&c.uri, &c.title), b, title);
             let col = Color::hex(c.color);
@@ -1757,6 +1974,7 @@ impl Desk {
                 self.open_genre(&c.uri, &c.title)
             }
         }
+        ui.opacity = opacity
     }
     /// The title at the top and the cover in the lower right corner, as in Spotify. The cover is in the same
     /// place on every tile, and the title goes around it.
@@ -1815,10 +2033,13 @@ impl Desk {
             ui.space(8.);
         }
         let (wish, gap) = (self.look.card, self.look.space);
-        self.v.search_list = Some((ListKind::Cards { wish, gap }, ui.next_pos().y));
+        let wide = ui.available_width();
+        let cols = model::tiles(card_room(ui.ctx, wide), wish, gap).0;
+        self.v.search_list = Some((ListKind::Cards { wish, gap, cols }, ui.next_pos().y));
+        let opacity = ui.opacity;
         let w = self.grid_width(ui);
-        let cols = model::tiles(w, wish, gap).0;
-        for (i, b) in self.grid_cells(ui, cards.len(), w, cols, vec2(gap, gap + 2.), |z| z + 46.) {
+        for (i, b, there) in self.grid_cells(ui, key, cards.len(), w, |w| model::tiles(w, wish, gap).0, vec2(gap, gap + 2.), |z| z + 46.) {
+            ui.opacity = opacity * there;
             self.tile(
                 ui,
                 (key, "tile", i),
@@ -1827,6 +2048,7 @@ impl Desk {
                 self.card_target(&cards[i]),
             )
         }
+        ui.opacity = opacity
     }
     fn results(&mut self, ui: &mut Ui, s: &SearchData) {
         ui.spacing = 0.;
@@ -2092,8 +2314,12 @@ impl Desk {
         if dragging {
             ui.opacity *= 0.5;
         }
+        ui.opacity *= self.arrived(ui, b);
         let played = draw(self, ui, &r, h);
         ui.opacity = old;
+        if played || c.track.is_some() && r.clicked() && !dragging {
+            self.launch_card(ui.ctx, art.0, c)
+        }
         if played {
             self.choose(ui.ctx, c, true)
         } else if r.clicked() && !dragging {
@@ -2104,9 +2330,24 @@ impl Desk {
             self.popup(ui.ctx, menu)
         }
     }
+    /// How far a card has come in on a new page, 0 to 1. They follow each other from the top left.
+    pub fn arrived(&self, ui: &mut Ui, a: Rect) -> f32 {
+        if self.extra.reduce || self.v.rendering_old || self.v.entered < 0. {
+            return 1.;
+        }
+        let age = (ui.ctx.time - self.v.entered) as f32;
+        let dx = ((a.center().x - ui.clip.left()) / ui.clip.width().max(1.)).clamp(0., 1.);
+        let dy = ((a.center().y - ui.clip.top()) / ui.clip.height().max(1.)).clamp(0., 1.);
+        let f = look::ease_out((age - dx * 0.20 - dy * 0.14) / 0.52);
+        if f < 1. {
+            ui.ctx.request_repaint();
+        }
+        f
+    }
     /// Cover, title and subtitle. `b` is as wide as the cover and 46 taller.
     pub fn tile(&mut self, ui: &mut Ui, key: impl Hash, b: Rect, c: &Card, menu: Menu) {
         let w = b.width();
+        let b = b.translate(vec2(0., 22. * (1. - self.arrived(ui, b))));
         let art = sub(b, 0., 0., w, w);
         self.card(ui, key, b, c, menu, (art, c.round), |d, ui, r, h| {
             let (down, flat) = (press(ui, r), css::spotify());
@@ -2128,31 +2369,53 @@ impl Desk {
                 return on_color(ui, |ui| d.card_play(ui, r.id, sub(b, at, w - 41., 32., 32.), c, h.max(d.plays(c))));
             }
             if flat {
-                ui.painter().fill(b.expand(12.), 6., Color::white(0.08 * h))
+                ui.painter().fill(b.expand(12.), if c.round { 16. } else { (cover_radius(w) + 12.).min(34.) }, Color::white(0.08 * h))
+            }
+            let glassy = d.extra.glass_cards && ui.ctx.theme.flat.is_none();
+            if glassy {
+                cover_glass(ui, r.id, b.expand2(vec2(6., 6.)), if c.round { 26. } else { cover_radius(w) + 6. }, h)
             }
             let (size, weight, small) = if flat { (14.5, Weight::Regular, 12.5) } else { (14.5, Weight::Semibold, 13.) };
-            let up = raised(ui, h);
-            d.cover(ui, art.translate(up).shrink(down * 2.), &c.art, c.round, fallback(c));
+            // The cover rises a little and throws light of its own color on what is below it. It does
+            // not follow the pointer: what is looked at stays still.
+            let still = d.extra.reduce || ui.ctx.theme.reduce_motion;
+            let lift = if still || flat { 0. } else { h * (1. - down) };
+            let art = art.translate(vec2(0., -4. * lift));
+            if lift > 0.001 {
+                let light = c.color.or_else(|| d.art.color(&c.art)).map_or(Color::black(0.5), |c| look::wearable(Color::hex(c)).fade(0.42));
+                let corner = if c.round { Corner::Capsule } else { Corner::Radius(cover_radius(w)) };
+                ui.painter().shadow(art.shrink(w * 0.06).translate(vec2(0., w * 0.07)), corner, 26., light.fade(lift));
+                d.art.lens = (0.05 * lift, Vec2::ZERO)
+            }
+            d.cover(ui, art.shrink(down * 2.), &c.art, c.round, fallback(c));
+            d.art.lens = Default::default();
             let on = d.audio.is_context_active(&c.uri);
-            text(ui, sub(b, 1., w + 7., w - 2., 21.), item_title(&c.uri, &c.title), size, weight, if on { accent_color() } else { WHITE });
-            text(ui, sub(b, 1., w + 27., w - 2., 19.), &i18n::subtitle(&strip_html(&c.subtitle)), small, Weight::Regular, MUTED);
+            let (x, room) = if glassy { (4., w - 8.) } else { (1., w - 2.) };
+            text(ui, sub(b, x, w + 7., room, 21.), item_title(&c.uri, &c.title), size, weight, if on { accent_color() } else { WHITE });
+            text(ui, sub(b, x, w + 27., room, 19.), &i18n::subtitle(&strip_html(&c.subtitle)), small, Weight::Regular, MUTED);
             let z = (w * 0.26).clamp(36., 48.);
             let shown = h.max(d.plays(c));
-            // It rises into its place there.
-            let rise = if flat { 8. * (1. - shown) } else { 0. };
-            d.card_play(ui, r.id, sub(b, w - z - 9., w - z - 9. + rise, z, z).translate(up), c, shown)
+            let rise = if still { 0. } else { 8. * (1. - shown) };
+            d.card_play(ui, r.id, sub(b, w - z - 9., w - z - 9. + rise - 4. * lift, z, z), c, shown)
         })
     }
     /// A compact card: cover, name, one grey line. It is the `n`-th on its page, where the same
     /// one may come again, and `on` marks what is playing.
     fn entry(&mut self, ui: &mut Ui, n: usize, b: Rect, c: &Card, on: bool) {
         let flat = css::spotify();
-        let art = if flat { sub(b, 0., 0., b.height(), b.height()) } else { sub(b, 4., 4., ENTRY - 8., ENTRY - 8.) };
-        self.card(ui, ("entry", n, &c.uri), b, c, self.card_target(c), (art, false), |d, ui, r, h| {
-            let (b, art) = (b.translate(raised(ui, h)), art.translate(raised(ui, h)));
-            ui.painter().fill(b, if flat { 4. } else { 10. }, Color::white(if flat { 0.1 + 0.1 * h } else { 0.07 + 0.06 * h }));
-            // Square for artists too, so a grid of these keeps one left edge.
-            d.cover(ui, art, &c.art, false, fallback(c));
+        let b = b.translate(vec2(0., 14. * (1. - self.arrived(ui, b))));
+        // A round one would touch the edge in the version where the others fill the card.
+        let inset = if !flat { 4. } else if c.round { 5. } else { 0. };
+        let z = if flat { b.height() } else { ENTRY } - 2. * inset;
+        let art = sub(b, inset, inset, z, z);
+        self.card(ui, ("entry", n, &c.uri), b, c, self.card_target(c), (art, c.round), |d, ui, r, h| {
+            let round = cover_radius(z) + if flat { 0. } else { inset };
+            if d.extra.glass_cards && ui.ctx.theme.flat.is_none() {
+                cover_glass(ui, r.id, b, round, h)
+            } else {
+                ui.painter().fill(b, round, Color::white(if flat { 0.1 + 0.1 * h } else { 0.07 + 0.06 * h }))
+            }
+            d.cover(ui, art, &c.art, c.round, fallback(c));
             let w = b.width() - 82. - 44. * h.max(on as u8 as f32);
             // In the history a song and its album may lie side by side.
             let line = !flat || matches!(d.route, Route::Recents(_));
@@ -2169,7 +2432,7 @@ impl Desk {
             if on && h < 0.99 {
                 let old = ui.opacity;
                 ui.opacity *= 1. - h;
-                bars(ui, a.center(), 15., d.audio.is_on());
+                d.v.beat.bars(&mut ui.painter(), a.center(), 15., accent_color());
                 ui.opacity = old;
             }
             d.card_play(ui, r.id, a, c, h)
@@ -2195,7 +2458,7 @@ impl Desk {
         if cards.is_empty() {
             return false;
         }
-        ui.space(if css::apple() { 22. } else { 17. });
+        ui.space(if css::apple() { 22. } else if css::spotify() { 17. } else { 11. });
         // Up to the glass on both sides, where the scroll area of the page ends.
         let (x, clip) = (ui.next_pos().x, ui.clip);
         let rest = if css::spotify() || css::apple() { 0. } else { 6. };
@@ -2207,7 +2470,7 @@ impl Desk {
     }
     /// Opens all cards of a shelf on their own page, and those in view fly there from their places in
     /// `shelf`. Where Spotify has more of them than these, these are there until its answer comes.
-    fn open_cards_page(&mut self, ctx: &mut Context, title: &str, subtitle: Option<&str>, cards: &[Card], all: Option<Route>, shelf: Option<Shelf>) {
+    pub fn open_cards_page(&mut self, ctx: &mut Context, title: &str, subtitle: Option<&str>, cards: &[Card], all: Option<Route>, shelf: Option<Shelf>) {
         // Pages of the Music version all change in the same way.
         let shelf = shelf.filter(|_| !css::apple());
         let from = shelf.clone().map(|s| (self.route.clone(), s));
@@ -2280,17 +2543,17 @@ impl Desk {
         };
         let gap = self.look.space.max(16.);
         let w = ui.available_width();
-        let cols = self.card_columns(w, gap);
+        let cols = columns_of(w, self.look.card, gap);
         let cell_w = ((w - gap * (cols.saturating_sub(1)) as f32) / cols as f32).max(80.);
         let tile_h = cell_w + 46.;
         let first = ui.next_pos();
-        let mut tiles = cells(ui, p.cards.len(), cols, vec2(gap, gap + 10.), tile_h);
+        let mut tiles = cells(ui, "page", p.cards.len(), |_| cols, vec2(gap, gap + 10.), |w| w + 46.);
         // Those the shelf does not show come up from below, and they are below the others.
         let shelf = &f.shelf.tiles;
-        tiles.retain(|(i, _)| shelf.iter().all(|s| s.0 != *i));
-        for (n, (i, b)) in tiles.into_iter().enumerate() {
+        tiles.retain(|(i, ..)| shelf.iter().all(|s| s.0 != *i));
+        for (n, (i, b, there)) in tiles.into_iter().enumerate() {
             let t = if f.back { way(0., 0.2) } else { way((0.07 + n as f64 * 0.014).min(UNFOLD - FLIGHT), FLIGHT) };
-            ui.opacity = opacity * t;
+            ui.opacity = opacity * t * there;
             let c = &p.cards[i];
             self.tile(ui, ("cards-page", i, &c.uri), b.translate(vec2(0., 56. * (1. - t))), c, self.card_target(c))
         }
@@ -2303,12 +2566,6 @@ impl Desk {
         }
         ui.space(28.);
     }
-    /// How many covers are in a row of a page with them. As close to their size on the shelf as whole
-    /// columns allow, and in the Music version never smaller.
-    fn card_columns(&self, w: f32, gap: f32) -> usize {
-        let fit = (w + gap) / (self.look.card + gap);
-        if css::apple() { fit.floor() } else { fit.round() }.max(2.) as usize
-    }
     /// Cards in as many columns as fit.
     pub fn card_grid(&mut self, ui: &mut Ui, cards: &[Card]) {
         if cards.is_empty() {
@@ -2316,11 +2573,14 @@ impl Desk {
         }
         let gap = self.look.space.max(16.);
         let w = self.grid_width(ui);
-        let cols = self.card_columns(w, gap);
-        for (i, b) in self.grid_cells(ui, cards.len(), w, cols, vec2(gap, gap + 10.), |z| z + 46.) {
+        let wish = self.look.card;
+        let opacity = ui.opacity;
+        for (i, b, there) in self.grid_cells(ui, "cards-page", cards.len(), w, move |w| columns_of(w, wish, gap), vec2(gap, gap + 10.), |z| z + 46.) {
             let c = &cards[i];
+            ui.opacity = opacity * there;
             self.tile(ui, ("cards-page", i, &c.uri), b, c, self.card_target(c));
         }
+        ui.opacity = opacity;
         ui.space(28.);
     }
     /// Keeps the same card at the start of a shelf when the cards, which are `pitch` apart, change their
@@ -2363,7 +2623,8 @@ impl Desk {
     #[allow(clippy::too_many_arguments)]
     fn strip(&mut self, ui: &mut Ui, title: &str, subtitle: Option<&str>, cards: &[Card], w: f32, bleed: (f32, f32), all: Option<(Route, usize)>) -> bool {
         let gap = self.look.space;
-        let pad = if css::spotify() { 9. } else { 0. };
+        // Tiles light up a little past their edge, or rise over it.
+        let pad = if css::spotify() { 9. } else if css::apple() { 0. } else { 6. };
         let head_h = if subtitle.is_some() { 48. } else { 34. };
         let head = row(ui, head_h);
         let a = row(ui, w + 50. + pad * 2.);
@@ -2416,13 +2677,23 @@ impl Desk {
         // The last cover can be pulled out from below the sheet.
         let under = self.below_sheet(a.right());
         let max = (content - a.width() + under).max(0.);
+        let id = ui.make_id(("strip-lag", title));
         ui.in_rect(("strip", title), view, |ui| {
             self.strip_keeps(ui, w + gap, max);
-            ScrollArea::horizontal().id("strip").speed(motion::speed(Move::Shelves)).height(view.height()).show(ui, |ui| {
+            // The glass beside the page has round corners. A cover that ends at a straight line shows there.
+            let soft = if css::spotify() || css::apple() { (0., 0.) } else { (bleed.0.clamp(0., 40.), bleed.1.clamp(0., 40.)) };
+            ScrollArea::horizontal().id("strip").speed(motion::speed(Move::Shelves)).height(view.height()).fade_sides(soft.0, soft.1).show(ui, |ui| {
                 ui.spacing = 0.;
                 let area = ui.allocate(vec2(max + view.width(), view.height()));
+                // The tiles are not one stiff board: those behind follow a little later, so the
+                // row opens up as it slides and closes again where it stops.
+                let x = view.left() - area.left();
+                let late = ui.ctx.animate(id.with("late"), x, Tuning::new(0.26, 1.));
+                let lag = if self.extra.reduce { 0. } else { (x - late).clamp(-90., 90.) * 0.4 };
                 for (i, c) in cards.iter().enumerate() {
                     let b = sub(area, bleed.0 + i as f32 * (w + gap), pad, w, w + 46.);
+                    let column = ((b.center().x - view.left()) / view.width().max(1.)).clamp(0., 1.);
+                    let b = b.translate(vec2(lag * if lag > 0. { column } else { 1. - column }, 0.));
                     if css::apple() && view.left() < apple::SIDE + 1. && b.left() < apple::SIDE {
                         self.below_side(ui, sub(b, 0., 0., w, w), c, None)
                     }
@@ -2534,7 +2805,7 @@ impl Desk {
         let c = if on { accent_color() } else { muted_color().lerp(text_color(), h).fade(shown.max(h)) };
         let i = if on { Icon::CheckCircle } else { Icon::PlusCircle };
         if !sparks::draw(ui, r.id, a.center(), 18., i, c, accent_color()) {
-            ui.painter().icon(a.center(), 18., i, c)
+            touch::nav_icon(ui, r.id, r.hovered, a.center(), 18., i, c)
         }
         if r.clicked() {
             // The player at the bottom stays quiet. This one is in the panel.
@@ -2556,9 +2827,18 @@ impl Desk {
         }
         let on = self.saved(&t.uri);
         let (r, h) = hit(ui, key, a, if on { tr("Remove from Liked Songs") } else { tr("Add to Liked Songs") });
-        let c = if on { PINK.fade(0.86 + 0.14 * h) } else { muted_color().lerp(WHITE, h).fade(shown.max(h)) };
+        let click = look::since_click(ui.ctx, &r);
+        let flip = look::since_flip(ui.ctx, r.id, on, click);
         let d = press(ui, &r);
-        ui.painter().icon(a.center(), 17. + h * 1.5 - d * 3., Icon::Heart, c);
+        let size = 17. + h * 1.5 - d * 3.;
+        let lit = ui.ctx.animate_bool(r.id.with("on"), on, Tuning::SMOOTH);
+        if flip < 1. {
+            // It fills from inside when it is liked, and breaks when it is not any more, as in the player.
+            touch::heart(ui, a.center(), size, lit, h, muted_color().lerp(WHITE, h).fade(shown.max(h).max(lit)), PINK, flip, on)
+        } else {
+            let c = if on { PINK.fade(0.86 + 0.14 * h) } else { muted_color().lerp(WHITE, h).fade(shown.max(h)) };
+            touch::nav_icon(ui, r.id, r.hovered, a.center(), size, Icon::Heart, c)
+        }
         if r.clicked() {
             self.like(ui.ctx, t)
         }
@@ -2620,7 +2900,7 @@ impl Desk {
     ) -> bool {
         self.morph_open(route, art, round, fallback, from, false)
     }
-    fn morph_open(
+    pub(crate) fn morph_open(
         &mut self,
         route: Route,
         art: ImageSet,
@@ -2931,16 +3211,6 @@ fn play_target_survives_hover_and_press() {
     assert_eq!(clicks, 1)
 }
 
-#[test]
-fn what_plays_is_marked_once_in_the_history() {
-    let items: Vec<_> = ["spotify:track:a", LIKED_SONGS_URI, "spotify:track:b", LIKED_SONGS_URI, "spotify:track:a", "spotify:album:x"]
-        .map(|uri| RecentItem { uri: uri.into(), ..Default::default() })
-        .into();
-    assert_eq!(playing_now(&items, "spotify:track:a", LIKED), Some(0), "the last play of the song");
-    assert_eq!(playing_now(&items, "spotify:track:new", LIKED), Some(1), "the list when the song is not there");
-    assert_eq!(playing_now(&items, "spotify:track:new", ""), None);
-    assert_eq!(playing_now(&items, "", ""), None);
-}
 #[test]
 fn a_page_with_missing_fields_shows_only_what_is_known() {
     let tracks = vec![Track { uri: "spotify:track:x".into(), ..Default::default() }];

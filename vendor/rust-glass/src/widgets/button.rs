@@ -229,11 +229,11 @@ impl Widget for Button<'_> {
         let c = gel.rect.center();
         let total = (tw + gap + iw) * gel.scale;
         let mut x = c.x - total * 0.5;
-        let mut p = ui.painter();
         if let Some(i) = self.icon {
-            p.icon(vec2(x + iw * gel.scale * 0.5, c.y), icon_size * gel.scale, i, color);
+            ui.live_icon(id, r.hovered, vec2(x + iw * gel.scale * 0.5, c.y), icon_size * gel.scale, i, color);
             x += (iw + gap) * gel.scale;
         }
+        let mut p = ui.painter();
         if let Some(t) = &text {
             let tr = Rect::from_center_size(vec2(x + tw * gel.scale * 0.5, c.y), t.size);
             p.text_centered(tr, t, color, gel.scale);

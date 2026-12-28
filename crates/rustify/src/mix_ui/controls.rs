@@ -496,8 +496,9 @@ impl Desk {
             }
             let (r, h) = hit(ui, ("mix-preset", key), b, tr(key));
             let active = shown == key;
-            let bg = if active { WHITE } else { field_color(1.2 * h) };
-            let fg = if active { Color::BLACK } else { WHITE };
+            let on = ui.ctx.animate_bool(r.id.with("on"), active, Tuning::SNAP).clamp(0., 1.);
+            let bg = field_color(1.2 * h).lerp(WHITE, on);
+            let fg = WHITE.lerp(Color::BLACK, on);
             let b = b.shrink(press(ui, &r) * 1.5);
             ui.painter().fill(b, corner(8.), bg);
             let l = ui.layout_text(tr(key), &TextStyle::new(14.).weight(Weight::Medium));

@@ -28,6 +28,7 @@ pub struct ScrollArea {
     inset_top: f32,
     inset_bottom: f32,
     bar_inset: f32,
+    overhang: f32,
     bars: bool,
     follow: Option<(f32, bool)>,
     speed: f32,
@@ -76,6 +77,7 @@ impl ScrollArea {
             inset_top: 0.0,
             inset_bottom: 0.0,
             bar_inset: 0.0,
+            overhang: 0.0,
             bars: true,
             follow: None,
             speed: 1.0,
@@ -138,6 +140,12 @@ impl ScrollArea {
     /// Whether the area has scroll bars at all.
     pub fn bars(mut self, on: bool) -> Self {
         self.bars = on;
+        self
+    }
+    /// How far content may stand out over the left edge of a vertical area
+    /// before it is cut, in points.
+    pub fn overhang(mut self, left: f32) -> Self {
+        self.overhang = left.max(0.0);
         self
     }
     /// Dissolve content over this distance at the top and bottom.
@@ -296,7 +304,10 @@ impl ScrollArea {
         // Room for shadows and for glass that swells under a press, on the
         // sides that do not scroll.
         let room = vec2(if self.x { 0.0 } else { 30.0 }, if self.y { 0.0 } else { 30.0 });
-        let sides = view.expand2(room);
+        let mut sides = view.expand2(room);
+        if !self.x {
+            sides.min.x -= self.overhang;
+        }
         ui.clip = ui.clip.intersect(sides);
         let edge = |o: f32, m: f32| (o / 24.0).clamp(0.0, 1.0) * (m > 0.5) as u32 as f32;
         let feather = Feather {

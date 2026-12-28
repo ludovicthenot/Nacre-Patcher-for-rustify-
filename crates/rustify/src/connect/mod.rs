@@ -42,7 +42,7 @@ fn timestamp() -> u64 {
 pub(crate) fn ab_clock_ms() -> u64 { timestamp() }
 
 // Only labels, `commands::shape` and numbers. Transport errors may contain the access token.
-fn diagnostic(event: &str, detail: u64) {
+pub(super) fn diagnostic(event: &str, detail: u64) {
     use std::io::Write;
     if cfg!(test) {
         return;
@@ -1233,6 +1233,7 @@ impl Link {
         let mut ping = None::<Instant>;
         let mut last_state = None;
         let mut last_key = String::new();
+        let mut turned = (player.snapshot().volume, None::<Instant>);
         let mut tracker = event_sender::PlayTracker::new();
         loop {
             let v = tokio::select! {
@@ -1254,6 +1255,16 @@ impl Link {
                     if let Some(report) = tracker.observe(&snapshot, Instant::now(), timestamp()) {
                         self.client.sender.report(report);
                     }
+                    // A volume is told once it rests, and not while the slider moves.
+                    if snapshot.volume != turned.0 {
+                        turned = (snapshot.volume, Some(Instant::now()))
+                    }
+                    let turns = turned.1.is_some_and(|at| at.elapsed() < Duration::from_millis(450));
+                    let snapshot = if turns && snapshot.volume != state.volume() {
+                        Arc::new(PlayerState { volume: state.volume(), ..(*snapshot).clone() })
+                    } else {
+                        snapshot
+                    };
                     if state.update(snapshot) {
                         if state.request.put_state_reason.enum_value_or_default() == PutStateReason::BECAME_INACTIVE {
                             self.client.request(reqwest::Method::PUT, &format!("devices/{}/inactive?notify=false",id), vec![]).await?;

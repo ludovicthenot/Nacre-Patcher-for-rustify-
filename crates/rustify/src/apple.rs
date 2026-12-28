@@ -673,7 +673,7 @@ pub fn glyph(ui: &mut Ui, key: impl Hash, at: Vec2, size: f32, i: Icon, label: &
     }
     let c = Color::white(lerp(rest, 1., h)).lerp(accent_color(), t).fade(stays);
     if !sparks::draw(ui, r.id, at, size * (1. - 0.1 * d), i, c, c) {
-        ui.painter().icon(at, size * (1. - 0.1 * d), i, c)
+        touch::nav_icon(ui, r.id, r.hovered, at, size * (1. - 0.1 * d), i, c)
     }
     if r.hovered && stays >= 1. && !label.is_empty() {
         tooltip(ui.ctx, r.id, a, label)
@@ -707,7 +707,7 @@ pub fn round(ui: &mut Ui, key: impl Hash, at: Vec2, z: f32, i: Icon, label: &str
         };
     let c = text_color().lerp(accent_color(), t).fade(stays);
     if !sparks::draw(ui, r.id, at, size, i, c, accent_color()) {
-        ui.painter().icon(at, size, i, c)
+        touch::nav_icon(ui, r.id, r.hovered, at, size, i, c)
     }
     if r.hovered && stays >= 1. {
         tooltip(ui.ctx, r.id, a, label)
@@ -725,7 +725,7 @@ fn tool(ui: &mut Ui, key: &str, a: Rect, z: f32, i: Icon, label: &str) -> bool {
     let lit = ui.ctx.animate_bool(r.id.with("lit"), r.held, Tuning::SNAP).clamp(0., 1.);
     ui.painter().fill(Rect::from_center_size(a.center(), Vec2::splat(z)), Corner::Capsule, Color::white((0.115 * h).max(0.14 * lit) * stays));
     let size = if i == Icon::Share { 22. } else { 21. };
-    ui.painter().icon(a.center(), size, i, Color::white(lerp(0.9, 1., h.max(lit)) * stays));
+    touch::nav_icon(ui, r.id, r.hovered, a.center(), size, i, Color::white(lerp(0.9, 1., h.max(lit)) * stays));
     if r.hovered && stays >= 1. {
         tooltip(ui.ctx, r.id, a, label)
     }
@@ -750,7 +750,7 @@ fn capsule(ui: &mut Ui, key: impl Hash, a: Rect, label: &str, i: Icon) -> bool {
     // Without room for the word there is only the symbol, in the middle.
     let t = ((a.width() - a.height()) / (w + 34. - a.height()).max(1.)).clamp(0., 1.);
     let x = a.center().x - (w + 17.) * 0.5;
-    ui.painter().icon(vec2(lerp(a.center().x, x + 6., t), a.center().y), 16., i, Color::BLACK);
+    touch::nav_icon(ui, r.id, r.hovered, vec2(lerp(a.center().x, x + 6., t), a.center().y), 16., i, Color::BLACK);
     if t > 0.5 {
         text(ui, rect(x + 17., a.top(), w + 2., a.height()), label, 14.5, Weight::Semibold, Color::BLACK.fade(t * 2. - 1.))
     }
@@ -1311,7 +1311,14 @@ impl Desk {
         let at = vec2(a.left() + 38., a.center().y);
         match face {
             Some(art) => self.cover(ui, Rect::from_center_size(at, Vec2::splat(22.)), art, true, i),
-            None => ui.painter().icon(at, side_icon(i), i, accent_color()),
+            None if i == Icon::Shell => {
+                // The mark of Nacre Patcher is its own drawing, and a wave goes through its ribs.
+                let sweep = ui.ctx.animate_bool(r.id.with("sweep"), r.hovered, Tuning::new(0.62, 1.));
+                let mut shell = std::mem::take(&mut self.v.mark);
+                shell.mark(ui, at, 19., sweep, accent_color());
+                self.v.mark = shell
+            }
+            None => touch::nav_icon(ui, r.id, r.hovered, at, side_icon(i), i, accent_color()),
         }
         // A song that plays on its own comes from no list, and neither do the entries that are pages.
         let plays = list.is_some_and(|l| !l.is_empty() && self.audio.is_context_active(l));
@@ -1452,7 +1459,11 @@ impl Desk {
         let mut to = None;
         for (n, (e, r)) in items.into_iter().zip(all).enumerate() {
             if r.rect.intersects(&ui.clip) {
-                self.side_menu(ui, (group, &e.key, &e.label), e.menu(), r.rect.shrink2(vec2(10., 0.)), r.secondary_clicked)
+                let b = r.rect.shrink2(vec2(10., 0.));
+                self.side_menu(ui, (group, &e.key, &e.label), e.menu(), b, r.secondary_clicked);
+                if matches!(group, "top" | "library") {
+                    self.v.marks.place(&e.route, b, 1.)
+                }
             }
             if !moved && (r.clicked() || clicked.as_ref() == Some(&e.key)) {
                 to = Some((e.route, n))
@@ -1501,7 +1512,9 @@ impl Desk {
             at(Icon::GridOutline, "New", Place::New),
             at(Icon::Broadcast, "Radio", Place::Radio),
             entry(Icon::Palette, "Themes", Route::Themes, matches!(here, Route::Themes | Route::Theme(_))),
+            entry(Icon::Shell, nacre::NAME, Route::Nacre, here == Route::Nacre),
         ];
+        let top = top.into_iter().filter(|e| e.route != Route::Themes || self.extra.themes || e.on).collect();
         open(1, self.side_group(ui, "top", top, false));
 
         // The entries above have no title of their own, so what is hidden there is found here too.
@@ -1903,11 +1916,6 @@ impl Desk {
         }
     }
     /// The seek line in `a`. Returns where it stands, from 0 to 1.
-    fn seek_apple(&mut self, ui: &mut Ui, a: Rect, thick: f32) -> f32 {
-        let now = self.seek_at();
-        let (to, done) = slim(ui, "seek", a, now, thick, tr("Seek"));
-        self.seek_to(to, done, now)
-    }
     fn seek_at(&self) -> f32 {
         self.v.seek.unwrap_or_else(|| (self.audio.position_ms / 125 * 125) as f32 / self.audio.duration_ms.max(1) as f32)
     }
@@ -2025,6 +2033,7 @@ impl Desk {
                     self.flip(pane)
                 }
             }
+            self.v.marks.panes = Some(rect(a.left() + w - 156., mid - 17., 72., 34.));
             ui.opacity = opacity
         }
         self.loud_apple(ui, a, loud);
@@ -2042,6 +2051,7 @@ impl Desk {
         ui.enabled &= was < 0.5;
         let art = rect(a.left() + left, a.top() + 10., 34., 34.);
         self.now_cover(ui, art);
+        self.v.bar_cover = art;
         let (r, h) = hit(ui, "expand", art, tr("Expand player"));
         on_color(ui, |ui| {
             ui.painter().fill(art, cover_radius(34.), Color::black(0.5 * h));
@@ -2072,6 +2082,7 @@ impl Desk {
         // That line grows, and the time stands above it. Speech between two songs cannot be skipped through.
         if t.narration.is_none() {
             let (x, wide, now) = (a.left() + left, right - left, self.seek_at());
+            self.v.marks.bar = Some(rect(x, a.top() + 43., wide, 8.));
             let zone = Rect { min: vec2(x, a.top() + lerp(42., 28., was)), max: vec2(x + wide, a.bottom()) };
             let (to, done, h) = slim_in(ui, "seek", zone, now, tr("Seek"), |h| rect(x, a.top() + lerp(47.3, 36.5, h), wide, lerp(2.2, 8., h)));
             ui.ctx.set(id, h);
@@ -2206,7 +2217,7 @@ impl Desk {
                 Pane::Connect => self.connect_pane(ui),
                 Pane::AudioOutput => self.devices(ui),
                 _ => match self.audio.now_playing.clone() {
-                    Some(t) => self.verse(ui, ui.available(), &t, self.audio.position_ms, false),
+                    Some(t) => self.verse(ui, ui.available(), &t, self.audio.position_ms, false, false, false),
                     None => {
                         state(ui, Icon::Quote, tr("No lyrics yet"), tr("They appear when a song plays"), None);
                     }
@@ -2252,7 +2263,7 @@ impl Desk {
             let size = snug(ui, label, TextStyle::new(13.).weight(Weight::Medium), room).size;
             let tw = ui.ctx.measure(label, size, Weight::Medium).x.min(room);
             let start_x = box_r.center().x - (icon_w + gap_i + tw) * 0.5;
-            ui.painter().icon(vec2(start_x + icon_w * 0.5, box_r.center().y), drawn, icon, fg);
+            touch::nav_icon(ui, r.id, r.hovered && enabled, vec2(start_x + icon_w * 0.5, box_r.center().y), drawn, icon, fg);
             text(ui, rect(start_x + icon_w + gap_i, box_r.top(), tw + 2., box_r.height()), label, size, Weight::Medium, fg);
             enabled && r.clicked()
         };
@@ -2462,7 +2473,7 @@ impl Desk {
                 rect(a.left() + 40., a.top() + 68., w - 80., h - DECK - 96.)
             };
             if let (true, Some(song)) = (words, &song) {
-                self.verse(ui, side, song, self.audio.position_ms, true)
+                self.verse(ui, side, song, self.audio.position_ms, true, false, false)
             } else if queue {
                 let q_rect = Rect::from_center_size(side.center(), vec2(side.width().min(540.), side.height()));
                 self.continue_playing_apple(ui, q_rect);
@@ -2539,7 +2550,7 @@ impl Desk {
                     ui.painter().fill(circle, Corner::Capsule, Color::white(0.10 * hv));
                 }
                 let icon_color = Color::white(lerp(0.82, 1., hv)).lerp(Color::hex(0x1c1c1e), active_t);
-                ui.painter().icon(center, 15. * (1. - 0.08 * d), icon, icon_color);
+                touch::nav_icon(ui, r.id, r.hovered, center, 15. * (1. - 0.08 * d), icon, icon_color);
                 if r.hovered {
                     tooltip(ui.ctx, r.id, hit_r, tr(label))
                 }
@@ -2575,11 +2586,8 @@ impl Desk {
             }
         }
         if song.is_none_or(|t| t.narration.is_none()) {
-            let now = self.seek_apple(ui, sub(a, 0., 54., w, 16.), 5.);
-            let duration = self.audio.duration_ms;
-            let past = (duration as f32 * now) as u64;
-            text(ui, sub(a, 0., 72., 80., 16.), &format_ms(past), 11., Weight::Medium, MUTED);
-            right(ui, sub(a, w - 80., 72., 80., 16.), &format!("−{}", format_ms(duration.saturating_sub(past))), 11., Weight::Medium, MUTED)
+            // The bar that is drawn by the music, as in the other looks.
+            self.progress(ui, sub(a, -6., 52., w + 12., 32.))
         }
         let m = vec2(a.center().x, a.top() + 116.);
         let far = (w * 0.5 - 12.).min(176.);
@@ -2597,7 +2605,7 @@ impl Desk {
         let c = if on { color.unwrap_or_else(accent_color) } else { color.unwrap_or_else(|| muted_color().lerp(text_color(), h)).fade(shown.max(h)) };
         let i = if on { Icon::Heart } else { Icon::HeartOutline };
         if !sparks::draw(ui, r.id, a.center(), size, i, c, color.unwrap_or_else(accent_color)) {
-            ui.painter().icon(a.center(), size, i, c)
+            touch::nav_icon(ui, r.id, r.hovered, a.center(), size, i, c)
         }
         if r.clicked() {
             if sparks {
@@ -3746,14 +3754,17 @@ impl Desk {
     }
     /// Rectangles of a grid with `cols` columns on a width of `whole`, those in view. `tall` is the height
     /// of a cell of that width. Those without room next to the sheet move to the lines below while it comes,
-    /// and the others fill the page up to it.
-    pub fn grid_cells(&mut self, ui: &mut Ui, n: usize, whole: f32, cols: usize, gap: Vec2, tall: impl Fn(f32) -> f32) -> Vec<(usize, Rect)> {
-        let z = (whole + gap.x) / cols as f32 - gap.x;
+    /// and the others fill the page up to it. The number is how much of a cell is there, while the grid of the
+    /// other versions regroups.
+    #[allow(clippy::too_many_arguments)]
+    pub fn grid_cells(&mut self, ui: &mut Ui, key: impl Hash, n: usize, whole: f32, cols: impl Fn(f32) -> usize, gap: Vec2, tall: impl Fn(f32) -> f32) -> Vec<(usize, Rect, f32)> {
         if !css::apple() {
-            return cells(ui, n, cols, gap, tall(z));
+            return cells(ui, key, n, cols, gap, tall);
         }
+        let cols = cols(whole);
+        let z = (whole + gap.x) / cols as f32 - gap.x;
         let (open, narrow) = columns_beside(whole, self.v.apple.wide, cols, z, gap.x);
-        self.grid_between(ui, n, [cols, open], [z, narrow].map(|z| vec2(z, tall(z))), gap)
+        self.grid_between(ui, n, [cols, open], [z, narrow].map(|z| vec2(z, tall(z))), gap).into_iter().map(|(n, b)| (n, b, 1.)).collect()
     }
     /// The tiles of `n` genres in view, and how large they are when the sheet has arrived. They get narrower
     /// first, then there are fewer in a row, and only where three have no room they get smaller as a whole.
@@ -3850,7 +3861,7 @@ impl Desk {
             state(ui, Icon::Library, tr("Nothing here"), tr("What you save shows up on this page"), None);
             return;
         }
-        self.covers(ui, &items, self.look.card)
+        self.covers(ui, &items, self.look.card, None)
     }
     /// The new releases of the artists one follows, and below them the shelves with new music that Spotify
     /// has on Home and in its music category.
@@ -3982,7 +3993,7 @@ impl Desk {
                         ui.painter().fill(b, 9., if on { PICKED[d.v.apple.bright as usize] } else { Color::white(0.05 * h) });
                         match i {
                             Some(i) => d.cover(ui, sub(b, 7., 7., 40., 40.), &i.art, true, Icon::User),
-                            None => ui.painter().icon(vec2(b.left() + 27., b.center().y), 25., Icon::Lyrics, if on { WHITE } else { accent_color() }),
+                            None => touch::nav_icon(ui, r.id, r.hovered, vec2(b.left() + 27., b.center().y), 25., Icon::Lyrics, if on { WHITE } else { accent_color() }),
                         }
                         text(ui, sub(b, 54., 0., b.width() - 62., LINE), name, 13., Weight::Medium, WHITE)
                     };
@@ -4075,7 +4086,7 @@ impl Desk {
         ui.space(14.);
         let gap = self.look.space;
         let cols = ((whole + gap) / (150. + gap)).round().max(2.) as usize;
-        for (n, b) in self.grid_cells(ui, who.len(), whole, cols, vec2(gap, gap), |z| z + 32.) {
+        for (n, b, _) in self.grid_cells(ui, "who", who.len(), whole, |_| cols, vec2(gap, gap), |z| z + 32.) {
             let z = b.width();
             let i = &who[n];
             self.v.right_targets.push((b, Menu::library_item(i)));
@@ -4349,7 +4360,7 @@ impl Desk {
         let gap = self.look.space;
         let w = self.grid_width(ui);
         let cols = ((w + gap) / (self.look.card + gap)).round().max(2.) as usize;
-        for (n, b) in self.grid_cells(ui, who.len(), w, cols, vec2(gap, gap), |z| z) {
+        for (n, b, _) in self.grid_cells(ui, "who", who.len(), w, |_| cols, vec2(gap, gap), |z| z) {
             let z = b.width();
             let c = &who[n];
             let label = tf("{name} Radio", &[("name", &c.title)]);

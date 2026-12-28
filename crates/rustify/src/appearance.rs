@@ -53,7 +53,7 @@ pub fn settings_of(skin: Skin) -> &'static [Setting] {
 impl Extras {
     /// The theme in use, by the name that its settings are kept under.
     pub fn worn(&self) -> &'static str {
-        themes::official(self.skin.unwrap_or_default())
+        themes::worn(self.skin.unwrap_or_default(), self.custom.as_deref())
     }
     /// The color theme chosen for the theme in use, by its file name.
     pub fn color_theme(&self) -> Option<&str> {
@@ -142,7 +142,7 @@ impl Desk {
         ui.vertical(w, |ui| {
             ui.spacing = 8.;
             let skin = self.extra.skin.unwrap_or_default();
-            section_title(ui, Skin::ALL.iter().find(|s| s.0 == skin).map_or("", |s| s.1));
+            section_title(ui, self.worn_title());
             self.say(ui, tr("These settings belong to the theme in use. Every theme has its own."));
             self.theme_settings(ui);
             ui.space(18.);
@@ -173,13 +173,14 @@ impl Desk {
         self.performance(ui)
     }
     fn theme_settings(&mut self, ui: &mut Ui) {
-        for s in settings_of(self.extra.skin.unwrap_or_default()) {
+        // A theme with plain surfaces has no glass, and nothing behind it.
+        for s in settings_of(self.extra.skin.unwrap_or_default()).iter().filter(|_| !css::solid()) {
             self.theme_line(ui, s)
         }
     }
     /// One setting of the theme in use, if it has one with this name.
     pub fn theme_setting(&mut self, ui: &mut Ui, key: &str) {
-        if let Some(s) = settings_of(self.extra.skin.unwrap_or_default()).iter().find(|s| s.key == key) {
+        if let Some(s) = settings_of(self.extra.skin.unwrap_or_default()).iter().find(|s| s.key == key && !css::solid()) {
             self.theme_line(ui, s)
         }
     }
@@ -262,6 +263,10 @@ impl Desk {
             if ui.in_rect("artwork-quality", b, |ui| ui.add(Segmented::new(&mut quality, &labels).width(b.width()))).changed() {
                 self.set_artwork(ui.ctx, ArtworkQuality::ALL[quality])
             }
+        }
+        if self.extra.themes && self.setting_switch(ui, tr("Show color themes"), self.extra.color_gallery) {
+            self.extra.color_gallery ^= true;
+            self.save()
         }
         self.say(
             ui,

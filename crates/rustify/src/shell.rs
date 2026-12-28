@@ -107,17 +107,17 @@ impl Desk {
             ctx.set_focus(None)
         } else if self.ab_available() && self.audio.ab_repeat != rustify_player::AbRepeat::Off {
             self.ab_action(rustify_player::AbRepeatAction::Clear);
+        } else if self.v.pane != Pane::None {
+            self.v.pane = Pane::None
         } else if self.v.fullscreen {
             self.v.fullscreen = false;
             if self.v.fullscreen_once {
                 (self.v.player_at_once, self.v.player_rests) = (true, 0);
                 self.v.expanded = false
             }
-        } else if self.v.pane != Pane::None {
-            self.v.pane = Pane::None
         } else if self.v.expanded {
             self.v.expanded = false
-        } else if self.v.library_search {
+        } else if self.v.library_search && (css::spotify() || self.route == Route::library()) {
             self.search_library(ctx, false)
         }
         self.v.editing = false
@@ -196,6 +196,7 @@ impl Desk {
     /// Starts a frame: shortcuts and the release notes. Returns whether the notes are up.
     fn begin(&mut self, ctx: &mut Context) -> bool {
         self.v.right_targets.clear();
+        self.v.marks = Default::default();
         self.v.library_drop_over = false;
         let show_news = self.news.as_ref().is_some_and(|news| {
             news.visible()
@@ -212,10 +213,11 @@ impl Desk {
             ctx.set_focus(None);
         } else if let Some(action) = self.v.recording {
             self.record_shortcut(ctx, action)
-        } else if self.v.menu.is_none() || self.menu_leaves() {
+        } else if self.v.tour.is_none() && (self.v.menu.is_none() || self.menu_leaves()) {
             self.keys(ctx);
         }
         self.v.editing = false;
+        self.beat(ctx);
         show_news
     }
     /// Blurred artwork behind everything.
@@ -256,9 +258,43 @@ impl Desk {
             ctx,
             wall.filter(|_| self.extra.theme_switch("blurred-artwork")),
             g,
-            hint.or(color).unwrap_or(0x9a60ac),
+            hint.or(color).unwrap_or_else(look::ground),
             self.look.light,
+            if self.v.expanded { ctx.screen.center() } else { self.v.bar_cover.center() },
+            [self.v.beat.drift, if self.extra.no_drift || self.extra.reduce { 0. } else { look::DRIFT }],
         );
+        self.spill(ctx);
+        // The view from the window, for a theme with one.
+        if let Some(many) = css::active().rain.filter(|m| *m > 0.001) {
+            self.rain(ctx, many)
+        } else if css::layout() == Some(css::Layout::Eclipse) {
+            self.sky(ctx)
+        } else if css::layout() == Some(css::Layout::Horizon) {
+            self.dusk(ctx)
+        } else {
+            self.clear_up(ctx)
+        }
+        if css::layout() == Some(css::Layout::Letters) {
+            self.watch(ctx);
+            // Its own progress bar comes along. Another one can be picked, and stays then.
+            if self.extra.bar_before.is_none() {
+                self.extra.bar_before = Some(std::mem::replace(&mut self.extra.bar.shape, meter::ASCII));
+                self.save()
+            }
+        } else {
+            if self.v.watcher.is_some() {
+                self.look_away(ctx)
+            }
+            if let Some(old) = self.extra.bar_before.take() {
+                if self.extra.bar.shape == meter::ASCII {
+                    self.extra.bar.shape = old
+                }
+                self.save()
+            }
+        }
+        if let Some(many) = css::active().stars {
+            self.stars(ctx, many)
+        }
     }
     /// The look of the version, and what the listener's own style changes about it. The first part
     /// takes back what a style no longer says, so the two belong together.
@@ -284,10 +320,12 @@ impl Desk {
         #[cfg(feature = "lab")]
         self.lab_keys(ctx);
         let show_news = self.begin(ctx);
+        self.dye(ctx);
         self.apply_look(ctx);
         if css::spotify() {
             let all = ctx.screen;
             ctx.background().fill(all, 0., css::active().bg_top.unwrap_or(Color::BLACK));
+            self.v.places_above = false;
             self.theme_picture(ctx);
             self.spotify_layout(ctx)
         } else if css::apple() {
@@ -308,26 +346,59 @@ impl Desk {
         let (t, s) = (self.look, ctx.screen);
         let gap = t.gap;
         self.v.library_typing = false;
+        // Some themes have an arrangement of their own.
+        let plan = self.plan(ctx);
+        self.v.places_above = plan == Some(css::Layout::Dial);
         let top = if self.v.fullscreen { gap } else { chrome::top_inset(42.) };
-        let side_open = self.v.pane != Pane::None;
-        if side_open {
-            self.v.last_pane = self.v.pane;
+        // The big player has no column next to it. What opens there floats above the player as a sheet.
+        if self.v.stage.was_open != self.v.expanded {
+            (self.v.stage.was_open, self.v.pane) = (self.v.expanded, Pane::None)
         }
+        let open = self.v.pane != Pane::None;
+        if open {
+            (self.v.last_pane, self.v.stage.sheet) = (self.v.pane, self.v.expanded)
+        }
+        let sheet = self.v.stage.sheet;
         let editing = self.editing_mix();
+        let side_open = open && !sheet;
+        let calm = !self.v.expanded && !editing;
         let (mix_t, mix_full) = if editing { self.mix_panel_motion(ctx) } else { (0., 0.) };
         // Expanded, the editor has the window for itself and the player.
         let alone = mix_full >= 0.999;
         let slide = |ctx: &mut Context, name: &str, on: bool| ctx.animate_bool(Id::new(name), on, SLIDE).clamp(0., 1.);
-        let pane = slide(ctx, "inspector", side_open);
-        let most = s.width() - 3. * gap - 2. * GUTTER - PAGE_MIN;
+        let shown = slide(ctx, "inspector", open);
+        // Those with a player of their own, which is every one but the island.
+        let own_on = plan.is_some_and(|l| l != css::Layout::Island) && calm;
+        let mut part = |name: &str, l: css::Layout| slide(ctx, name, plan == Some(l) && calm);
+        let (dial, island) = (part("dial", css::Layout::Dial), part("island", css::Layout::Island));
+        let (eclipse, horizon) = (part("eclipse", css::Layout::Eclipse), part("horizon", css::Layout::Horizon));
+        let (panes, cut) = (part("pane", css::Layout::Pane), part("blade", css::Layout::Blade));
+        let typed = part("letters", css::Layout::Letters);
+        let own = dial.max(eclipse).max(horizon).max(panes).max(cut).max(typed);
+        let line = blade::Cut::of(s);
+        self.v.cut = (cut > 0.5).then_some(line);
+        self.v.rise = None;
+        let around = self.dial_size(ctx);
+        if !matches!(plan, Some(css::Layout::Dial | css::Layout::Horizon)) {
+            self.v.pole = Vec2::ZERO
+        }
+        let pane = if sheet { 0. } else { shown };
+        let taken = match plan {
+            Some(css::Layout::Dial) => around.width,
+            Some(css::Layout::Island) => plans::RAIL,
+            Some(css::Layout::Pane) => pane::SILL,
+            Some(css::Layout::Blade) => line.beside(),
+            Some(css::Layout::Eclipse | css::Layout::Horizon | css::Layout::Letters) | None => 0.,
+        };
+        let most = s.width() - 3. * gap - 2. * GUTTER - PAGE_MIN - taken;
         let inspector_max = inspector_max_for(most, gap, t.side);
         let ins_edge = (side_open && pane >= 0.999 && !alone && !editing)
             .then(|| self.pull_inspector(ctx, inspector_max));
         let inspector_w = self.inspector_width(inspector_max);
         let fold = slide(ctx, "library-fold", self.v.rail);
-        let away = slide(ctx, "library-away", self.v.fullscreen && self.v.expanded);
         let expand = player_slide(ctx, self.v.expanded);
         // A hidden library must not leave its resize edge listening behind the big player.
+        let away = slide(ctx, "library-away", self.v.expanded || plan.is_some());
         let covered = away >= 0.999 || alone || mix_full > 0.001;
         let (edge, room) = self.fit_library(
             ctx,
@@ -335,6 +406,7 @@ impl Desk {
             side_open.then_some(inspector_w + gap).or_else(|| editing.then_some(t.side + gap)),
             covered,
         );
+        self.stage_opens(ctx.time, expand);
         let lang_ease = if self.v.lang_at > 0. && !self.extra.reduce {
             let v = ((ctx.time - self.v.lang_at) / 0.34).clamp(0., 1.) as f32;
             if v < 1. {
@@ -350,55 +422,127 @@ impl Desk {
         // The player lies under everything, so its buttons stay where they are when a panel opens.
         let small = s.width() - 2. * gap < playback::SMALL_BAR;
         let bar_h = if small { 104. } else { 84. };
-        let bar = rect(gap, s.bottom() - gap - bar_h, s.width() - 2. * gap, bar_h);
-        // The big player has controls of its own, and leaves that room to the panels.
-        let h = lerp(bar.top(), s.bottom(), expand) - gap - top;
-        let w = lerp(self.library_width(room), RAIL, fold);
-        let shelf = rect(gap - (w + gap) * away, top, w, h);
-        let inspector = rect(s.right() - (inspector_w + gap) * pane, top, inspector_w, h);
+        let whole = rect(gap, s.bottom() - gap - bar_h, s.width() - 2. * gap, bar_h);
+        // As an island it draws together in the middle of the page, and rises a little.
+        let edge_w = plans::RAIL * island;
+        let bar_w = lerp(whole.width(), plans::ISLAND.min(whole.width() - 2. * plans::RAIL), island);
+        let whole = Rect::from_center_size(whole.center() - vec2(edge_w * 0.5, 8. * island), vec2(bar_w, bar_h));
+        let open_w = self.library_width(room);
+        // On whole pixels like the page, or the gap between them trembles as they move.
+        let ppp = ctx.pixels_per_point;
+        let w = (lerp(open_w, RAIL, fold) * ppp).round() / ppp;
+        // What has a place of its own in each arrangement goes out in one and comes in in the other.
+        let there = |t: f32| (2. * t - 1.).abs();
+        // It leaves over the lower edge while the disc comes in from the side.
+        let bar = whole.translate(vec2(0., (bar_h + gap) * own));
+        // What some have below the page instead.
+        let low = (eclipse * eclipse::BELT).max(horizon * horizon::SEA).max(typed * letters::FOOT);
+        // The player stays where it is while the big one opens out of it.
+        let h = bar.top() - gap - top - low;
+        // Open it carries the name of the app and goes up to the top of the window. Folded it leaves
+        // that line to the title bar, which has the name then.
+        let high = if cfg!(target_os = "macos") { top } else { lerp(gap.min(top), top, fold) };
+        let shelf = rect(gap - (w + gap) * away, high, w, h + top - high);
+        let inspector = rect(s.right() - edge_w - (inspector_w + gap) * pane, top, inspector_w, h);
         let mix = self.mix_place(s, shelf.right(), (top, top + h), mix_t, mix_full);
         // In a small window it lies over the page, which would have no room left next to it.
         let free = if editing { mix.docked.left().min(inspector.left()) } else { inspector.left() };
         let right = if free - shelf.right() - 2. * gap < 310. { inspector.left() } else { free };
-        let area = Rect { min: vec2(shelf.right() + gap, s.top()), max: vec2(right - gap, s.bottom()) };
-        let page = area.shrink2(vec2(GUTTER, 0.));
+        let from = (shelf.right() + gap).max(around.width * dial).max(pane::SILL * panes).max(line.beside() * cut);
+        let area = Rect { min: vec2(from, s.top()), max: vec2(right - gap, s.bottom()) };
+        // Without anything on its left the page has a wide margin.
+        let mut page = area.shrink2(vec2(GUTTER, 0.));
+        let wide = eclipse.max(horizon);
+        let broad = wide.max(typed);
+        page.min.x += 22. * island.max(broad) + 16. * panes + 10. * cut;
+        page.max.x -= 22. * broad;
+        let beside = if side_open && !editing {
+            inspector_w + gap
+        } else {
+            s.right() - right
+        };
+        let grows = shelf.right() - gap - if self.v.rail { RAIL } else { open_w } + (s.right() - right) - beside;
+        let folded = if self.v.rail && !self.v.library_narrow && !self.v.library_stuck { open_w - RAIL } else { 0. };
+        set_page_grows(ctx, if editing || plan.is_some() { 0. } else { grows }, if plan.is_some() { 0. } else { folded });
 
         if away < 0.999 && !alone {
             Panel::new("library", shelf).padding(0.).corner(t.radius).presence(1. - mix_full).show(ctx, |ui| {
                 ui.clip = ui.clip.intersect(shelf);
                 let opacity = ui.opacity;
                 ui.opacity = opacity * lang_alpha;
-                if fold > 0.5 { self.rail(ui) } else { self.shelf(ui) }
+                self.library_column(ui, open_w, fold);
                 ui.opacity = opacity;
             });
             self.library_drop_target(ctx, shelf, t.radius);
         }
-        self.library_edge(ctx, shelf, edge.filter(|_| mix_full < 0.001), room);
+        self.library_edge(ctx, shelf, edge.filter(|_| mix_full < 0.001 && plan.is_none()), room);
         let bare = (1. - expand * 2.).max(0.);
         let chrome = bare * (1. - mix_full);
-        self.v.floating = Default::default();
-        if bare > 0.001 {
-            self.v.floating[0] = bar
+        if chrome > 0.001 {
+            self.blade(ctx, line, chrome * cut)
         }
+        self.v.floating = Default::default();
+        self.v.floating[0] = if low > 1. { rect(gap, s.bottom() - low, s.width() - 2. * gap, low) } else { bar };
         if editing {
             self.v.floating[4] = mix.now
         }
-        if chrome > 0.001 {
+        if chrome > 0.001 && dial > 0.5 {
+            let w = page.width().min(540.);
+            let line = rect(page.center().x - w * 0.5, s.bottom() - gap - TOOLBAR - 4., w, TOOLBAR);
+            self.toolbar(ctx, line, chrome * there(dial), lang_alpha)
+        } else if chrome > 0.001 && typed > 0.5 {
+            let w = (page.width() * 0.42).min(420.);
+            // A panel beside the page pushes it aside.
+            let line = rect(page.right().min(s.right() - gap - GUTTER - 22.) - w, top, w, TOOLBAR);
+            self.toolbar(ctx, line, chrome * there(typed), lang_alpha)
+        } else if chrome > 0.001 && island > 0.5 {
+            let line = rect(page.left(), top, page.width().min(480.), TOOLBAR);
+            self.short_toolbar(ctx, line, chrome * there(island), lang_alpha)
+        } else if chrome > 0.001 && wide > 0.5 {
+            // The places of one are on an arc in the same line, and those of the other on its deck.
+            let left = if eclipse > 0.5 { self.arc(page).0 } else { page.width().min(430.) };
+            {
+                self.short_toolbar(ctx, rect(page.left(), top, left, TOOLBAR), chrome * there(wide), lang_alpha);
+                self.listener(ctx, vec2(page.right(), top), TOOLBAR, chrome * there(wide))
+            }
+        } else if chrome > 0.001 && cut > 0.5 {
+            self.short_toolbar(ctx, rect(page.left(), top, page.width().min(480.), TOOLBAR), chrome * there(cut), lang_alpha);
+            self.listener(ctx, vec2(page.right(), top), TOOLBAR, chrome * there(cut))
+        } else if chrome > 0.001 {
             let right = page.right().min(if editing { free - gap - GUTTER } else { page.right() });
-            self.toolbar(ctx, rect(page.left(), top, right - page.left(), TOOLBAR), chrome, lang_alpha)
+            self.toolbar(ctx, rect(page.left(), top, right - page.left(), TOOLBAR), chrome * there(dial.max(island).max(broad).max(cut)), lang_alpha)
+        }
+        if chrome > 0.001 && dial > 0.001 {
+            let a = rect(around.width * (dial - 1.), s.top(), around.width, s.height());
+            self.dial(ctx, a, around, chrome * dial)
+        }
+        if chrome > 0.001 && island > 0.001 {
+            let a = Rect { min: vec2(s.right() - edge_w, top), max: vec2(s.right() - edge_w + plans::RAIL - gap * 0.5, s.bottom() - gap) };
+            self.icon_line(ctx, a, chrome * island)
         }
         if !alone {
             // The page ends below that line and dissolves there, so nothing runs into the search.
-            let body = Rect { min: vec2(page.left(), top + TOOLBAR), max: page.max };
-            let insets = (16., bar_h + gap + 20.);
+            let body = Rect { min: vec2(page.left(), top + TOOLBAR * (1. - dial)), max: page.max - vec2(0., low) };
+            let end = lerp(bar_h + gap + 20. + 8. * island, TOOLBAR + gap + 30., dial);
+            let insets = (16. + 10. * eclipse, lerp(end, 46., broad.max(panes).max(cut)));
             self.content(ctx, body, chrome, insets, insets, (28., 72.), lang_alpha, lang_slide);
+        }
+        if chrome > 0.001 && own > 0.001 {
+            self.eclipse(ctx, page, chrome * eclipse);
+            self.horizon(ctx, page, chrome * horizon);
+            self.sill(ctx, chrome * panes);
+            self.blade_song(ctx, line, chrome * cut);
+            self.typed_player(ctx, chrome * typed);
+            let from = gap + GUTTER + 22.;
+            let until = page.right().min(s.right() - from) - (page.width() * 0.42).min(420.) - 24.;
+            self.prompt(ctx, rect(from, top, until - from, TOOLBAR), chrome * typed)
         }
         self.v.page_targets = self.v.right_targets.len();
         self.dj.anchor = dj::NOWHERE;
-        if expand < 0.999 {
+        if own < 0.999 {
             // Denser than other glass: bright covers scroll right below the times.
             let dense = Material { dark_range: (0.05, 0.2), ..ctx.theme.thick };
-            Panel::new("player", bar).padding(0.).corner(t.radius).material(dense).presence(1. - expand).show(ctx, |ui| {
+            Panel::new("player", bar).padding(0.).corner(t.radius).material(dense).show(ctx, |ui| {
                 let opacity = ui.opacity;
                 ui.opacity = opacity * lang_alpha;
                 self.player_bar(ui, bar, small);
@@ -406,11 +550,8 @@ impl Desk {
             });
         }
         if expand > 0.001 {
-            let area = |left: f32, right: f32| Rect { min: vec2(left, top), max: vec2(right, s.bottom() - gap) };
-            // The same once the library and the panel have come to rest.
-            let left = if self.v.fullscreen { 0. } else { gap + if self.v.rail { RAIL } else { self.library_width(room) } };
-            let right = s.right() - if side_open { inspector_w + gap } else { 0. };
-            self.stage(ctx, area(page.left(), page.right()), area(left + gap + GUTTER, right - gap - GUTTER), expand)
+            let area = Rect { min: vec2(gap, top), max: vec2(s.right() - gap - (inspector_w + gap) * pane, bar.top() - gap) };
+            self.full(ctx, area, expand)
         }
         if editing && mix_t > 0.001 && expand < 0.999 {
             if mix_full < 0.001 && mix_t >= 0.999 {
@@ -423,8 +564,27 @@ impl Desk {
                 self.mix_panel(ui)
             });
         }
-        if pane > 0.001 {
-            Panel::new("inspector", inspector).padding(16.).corner(t.radius).show(ctx, |ui| {
+        let place = if sheet {
+            let (w, h) = (380f32.min(s.width() - 4. * gap), 560f32.min(h - 2. * gap));
+            rect(bar.right() - gap - w, bar.top() - 2. * gap - h + 18. * (1. - shown), w, h)
+        } else {
+            inspector
+        };
+        // A press beside the sheet closes it, except on the buttons that change what it shows.
+        if sheet && open && ctx.input.pressed && ctx.input.pointer.is_some_and(|p| !place.contains(p) && !bar.contains(p)) && self.v.menu.is_none() {
+            self.v.pane = Pane::None
+        }
+        if shown > 0.001 {
+            let mut panel = Panel::new("inspector", place).padding(16.).corner(t.radius);
+            if island > 0.001 {
+                // It comes out of the line of icons, so it is not seen in front of it.
+                panel = panel.presence(shown)
+            }
+            if sheet {
+                let over_words = Material { dark_range: (0.05, 0.16), ..ctx.theme.thick };
+                panel = panel.order(Order::Popover).presence(shown).material(over_words)
+            }
+            panel.show(ctx, |ui| {
                 let opacity = ui.opacity;
                 ui.opacity = opacity * lang_alpha;
                 self.inspector(ui);
@@ -432,9 +592,8 @@ impl Desk {
             });
         }
         self.inspector_edge(ctx, inspector, ins_edge, inspector_max);
-        self.recent_searches(ctx);
         self.library_menu(ctx);
-        self.more_menu(ctx, if expand > 0.5 { f32::MAX } else { bar.width() });
+        self.more_menu(ctx, if own_on { f32::MAX } else { bar.width() });
         self.key_menu(ctx);
         self.tempo_menu(ctx);
         self.leave_mix(ctx)
@@ -520,8 +679,8 @@ impl Desk {
         }
         ui.focusable(r.id)
     }
-    /// Resizes the library while its edge is held, or with the arrow keys. A press without a drag
-    /// folds it to covers and opens it again. The Spotify version has a button for the first.
+    /// Resizes the library while its edge is held, or with the arrow keys. Folding it is what the
+    /// button at its top is for.
     fn pull_library(&mut self, ctx: &mut Context, room: f32) -> Response {
         let id = Id::new("library-edge");
         let layer = ctx.layer(id, Order::Bar);
@@ -529,7 +688,7 @@ impl Desk {
         let (folded, open) = (self.v.rail, self.library_width(room));
         let now = if folded { RAIL } else { open };
         // Opening it is not a wish for the width it happens to have in this window.
-        let (mut fold, mut unfold, edge_folds) = (false, false, !css::spotify());
+        let mut unfold = false;
         let mut to = ctx.take_access_number(id).map(|w| w as f32);
         if r.pressed {
             self.v.library_pull = now;
@@ -537,15 +696,11 @@ impl Desk {
         } else if r.held && r.delta.x != 0. {
             self.v.library_pull += r.delta.x;
             to = Some(self.v.library_pull)
-        } else if r.released && folded {
+        } else if r.released && folded && css::spotify() {
             unfold = (self.v.library_pull - RAIL).abs() < 4.
-        } else if r.released && (self.v.library_pull - self.v.library_grabbed).abs() < 2. {
-            fold = edge_folds
         }
         if r.focused && folded && (ctx.input.take_key(Key::Right) || ctx.input.take_key(Key::Enter)) {
             unfold = true
-        } else if r.focused && edge_folds && ctx.input.take_key(Key::Enter) {
-            fold = true
         } else if r.focused && !folded {
             if ctx.input.take_key(Key::Right) {
                 to = Some(now + 20.)
@@ -558,8 +713,8 @@ impl Desk {
             let w = shelf_at(w.round(), room);
             self.fold_library(w.is_none());
             self.extra.library_width = w.unwrap_or(self.extra.library_width)
-        } else if fold || unfold {
-            self.fold_library(fold)
+        } else if unfold {
+            self.fold_library(false)
         }
         if r.released || to.is_some() && !r.held {
             self.save()
@@ -578,15 +733,12 @@ impl Desk {
         let layer = ctx.layer(r.id, Order::Bar);
         let mut ui = Ui::new(ctx, layer, r.id, a);
         let t = ui.ctx.animate_bool(r.id.with("hover"), r.hovered || r.held, Tuning::SNAP);
-        // In glass a short grip is always there: nothing else folds and opens the library.
-        let (rest, faint) = if css::spotify() { (1., 0.) } else { (t, 0.16) };
         let tall = a.height() - 2. * self.look.radius;
-        let line = Rect::from_center_size(vec2(shelf.right() + gap * 0.5, a.center().y), vec2(3., lerp(44f32.min(tall), tall, rest)));
-        ui.painter().fill(line, Corner::Capsule, Color::white(lerp(faint, 0.32, t)));
+        let line = Rect::from_center_size(vec2(shelf.right() + gap * 0.5, a.center().y), vec2(3., tall));
+        ui.painter().fill(line, Corner::Capsule, Color::white(0.32 * t));
         ui.focus_ring(r.id, line, 5.);
-        if let Some(p) = r.pointer.filter(|_| r.hovered && !r.held && (self.v.rail || !css::spotify())) {
-            let label = if self.v.rail { tr("Open library") } else { tr("Show covers only") };
-            beside(&mut ui, r.id, Rect::from_center_size(vec2(line.right(), p.y), Vec2::ZERO), label)
+        if let Some(p) = r.pointer.filter(|_| r.hovered && !r.held && self.v.rail && css::spotify()) {
+            beside(&mut ui, r.id, Rect::from_center_size(vec2(line.right(), p.y), Vec2::ZERO), tr("Open library"))
         }
         if let Some(n) = ui.access(r.id, rust_glass::accessibility::Role::Slider, a) {
             n.label(tr("Library width")).numeric(shelf.width().into(), RAIL.into(), room.into(), None);
@@ -615,6 +767,17 @@ impl Desk {
         }
         self.dj_dismiss(ctx);
         self.drag_preview(ctx);
+        self.fly(ctx);
+        #[cfg(windows)]
+        self.renew(ctx, self.v.floating[0]);
+        self.tour(ctx);
+    }
+    /// Notes when the big player begins to open, which its parts count from.
+    pub fn stage_opens(&mut self, time: f64, expand: f32) {
+        if expand > 0. && self.v.stage.open == 0. {
+            self.v.stage.opened_at = time;
+        }
+        self.v.stage.open = if expand > 0.001 { expand } else { 0. };
     }
     /// The page of the current route with its transitions. `insets` keep room for bars that
     /// float over `body`, `fade` dissolves the edges.
@@ -683,7 +846,7 @@ impl Desk {
                 let long = match transition {
                     Transition::Morph => MORPH_DURATION,
                     Transition::Unfold => UNFOLD,
-                    _ => 0.24,
+                    _ => 0.42,
                 };
                 let x = ((ctx.time - self.v.transition_at).max(0.) as f32 / motion::secs(Move::Page, long) as f32).clamp(0., 1.);
                 let ease_out = |v: f32| {
@@ -699,7 +862,7 @@ impl Desk {
                 } else if transition == Transition::Unfold {
                     (smooth(x / 0.4), x)
                 } else {
-                    (ease_out(x / 0.26), ease_out((x - 0.20) / 0.80))
+                    (ease_out(x / 0.34), look::ease_out((x - 0.10) / 0.90))
                 };
                 if x < 1. {
                     ctx.request_repaint();
@@ -719,18 +882,18 @@ impl Desk {
         }
         let (mut new_dx, mut new_dy, old_dx, old_dy, mut slide_a, mut old_a) = match slide {
             Some((sign, out, inn, true)) => (
-                sign * 16. * (1. - inn),
+                sign * 72. * (1. - inn),
                 0.,
-                -sign * 8. * out,
+                -sign * 36. * out,
                 0.,
                 inn,
                 1. - out,
             ),
             Some((sign, out, inn, false)) => (
                 0.,
-                sign * 12. * (1. - inn),
+                sign * 54. * (1. - inn),
                 0.,
-                -sign * 8. * out,
+                -sign * 28. * out,
                 inn,
                 1. - out,
             ),
@@ -746,6 +909,15 @@ impl Desk {
             self.v.flight = None
         }
         let landing = self.v.flight.as_ref().is_some_and(|f| f.back);
+        // In a window with a cut the line itself goes over the page, and the next one is behind it.
+        let sides = matches!(transition, Transition::Slide(_) | Transition::SlideX(_));
+        let wipe = self.v.cut.filter(|_| sides && slide.is_some() && self.v.flight.is_none()).map(|c| {
+            c.over(body, ((ctx.time - self.v.transition_at) as f32 / 0.42).clamp(0., 1.))
+        }).filter(|w| w.x < body.right() + blade::BAND);
+        let (old_dx, old_dy) = if wipe.is_some() { (0., 0.) } else { (old_dx, old_dy) };
+        if wipe.is_some() {
+            (new_dx, new_dy, slide_a, old_a) = (0., 0., 1., 1.)
+        }
         if let (Some(_), Some((_, out, ..))) = (&self.v.flight, slide) {
             (slide_a, old_a) = if landing { (out, 1.) } else { (1., 1. - out) }
         }
@@ -778,7 +950,9 @@ impl Desk {
                 let b = body.expand2(vec2(apple::PAD, 0.));
                 Rect { max: vec2(b.right().max(ui.ctx.screen.right()), b.bottom()), ..b }
             } else if !css::spotify() {
-                body.expand(42.)
+                // Beside a cut the page may go further to the left where there is room.
+                let aside = self.v.cut.map_or(0., |c| c.top - c.bottom);
+                Rect { min: body.min - vec2(42. + aside, 42.), max: body.max + Vec2::splat(42.) }
             } else if matches!(&self.route, Route::Search(q) if !q.is_empty()) {
                 // Only the results of a search leave a margin on the page.
                 body.expand2(vec2(spotify::SIDE, 0.))
@@ -791,12 +965,18 @@ impl Desk {
                 self.v.prev_route = None;
             }
             let old = (body.translate(old_by), (if holds { chrome } else { (1. - t) * chrome } * old_a).clamp(0., 1.));
+            if let Some(w) = wipe {
+                ui.clip = clip.intersect(Rect { min: vec2(w.x, clip.top()), max: clip.max })
+            }
             if (slide.is_some() || holds) && !landing {
                 self.old_page(ui, old, old_insets, fade, holds);
                 if holds && old_a > 0.001 && old_a < 0.999 && !ui.ctx.theme.reduce_motion {
                     ui.opacity = chrome;
                     ui.painter().fill(clip, 0., Color::black(0.22 * (1. - old_a) * old_a))
                 }
+            }
+            if let Some(w) = wipe {
+                ui.clip = clip.intersect(Rect { min: clip.min, max: vec2(w.x, clip.bottom()) })
             }
             ui.opacity = (1. - t) * chrome * slide_a * page_in * lang_alpha;
             let route = self.route.clone();
@@ -809,6 +989,11 @@ impl Desk {
                 fade,
             );
             self.v.page_scroll = page_scroll;
+            ui.clip = clip;
+            if let Some(w) = wipe {
+                ui.opacity = chrome;
+                self.draw_wipe(ui, w)
+            }
             if landing {
                 self.old_page(ui, old, old_insets, fade, false)
             }
@@ -906,7 +1091,12 @@ impl Desk {
         let field = TextEdit::new(&mut self.v.query).search().hint(hint).width(w);
         let r = ui.add(if css::apple() { field.bare() } else { field });
         ui.ctx.access_label(r.id, tr("Search"));
-        (self.v.search_rect, self.v.search_id) = (r.rect, Some(r.id));
+        self.v.search_rect = r.rect;
+        self.searched(ui, &r, submit)
+    }
+    /// What follows from the state of the search field `r`, wherever it is.
+    pub fn searched(&mut self, ui: &mut Ui, r: &Response, submit: bool) {
+        self.v.search_id = Some(r.id);
         let sent = std::mem::take(&mut self.v.focus_search);
         if sent {
             ui.ctx.set_focus(Some(r.id));
@@ -985,7 +1175,7 @@ impl Desk {
     }
     /// Moves through what is offered with the arrow keys. Enter opens the line they went to, which this
     /// returns.
-    fn pick_suggestion(&mut self, ctx: &mut Context) -> bool {
+    pub fn pick_suggestion(&mut self, ctx: &mut Context) -> bool {
         if !self.v.suggest_open || !self.v.searching {
             return false;
         }
@@ -1329,26 +1519,6 @@ impl Desk {
             } else if icon(ui, label, b, ic, tr(label), false) {
                 if i == 0. { self.history_back() } else { self.history_forward() }
             }
-        }
-    }
-    /// The listener's picture, which opens the settings.
-    pub fn me(&mut self, ui: &mut Ui, a: Rect) {
-        let (r, h) = hit(ui, "me", a, tr("Profile and settings"));
-        let art = match self.pages.get(&Route::Profile).map(AsRef::as_ref) {
-            Some(Page::Profile(p)) => p.avatar.clone(),
-            _ => ImageSet::default(),
-        };
-        self.cover(ui, a, &art, true, Icon::User);
-        let on = self.route == Route::Settings;
-        ui.painter().stroke(a.expand(2.), Corner::Capsule, 1.5, Color::white(h * 0.8).lerp(accent_color(), on as u8 as f32));
-        if r.hovered {
-            tooltip(ui.ctx, r.id, a, tr("Profile and settings"))
-        }
-        if r.clicked() {
-            if self.route != Route::Settings {
-                self.v.next_transition = Some(Transition::SlideX(1.0));
-            }
-            self.go(Route::Settings)
         }
     }
 }

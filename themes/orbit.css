@@ -1,0 +1,36 @@
+/**
+ * @name Orbit
+ * @author ludovicthenot
+ * @description A still night sky around the song. The cover is a disc with a small planet that goes around it once in every song, and the pages stand on a wider orbit. A sun moves along it to the one you open, and the sky turns with it.
+ * @version 1.0.0
+ * @base glass
+ */
+:root {
+  --radius: 18px;
+  --button-radius: 24px;
+  --gap: 14px;
+  --library-width: 280px;
+  --row-height: 50px;
+  --cover-size: 150px;
+  --cover-space: 24px;
+
+  /* The song is a disc on the left, with the pages on an orbit around it and the search at the bottom. */
+  --layout: dial;
+  --orbit: 1;
+  --stars: 1;
+  --solid: #14161e;
+
+  /* Night, and the light of stars. */
+  --bg-top: #08090e;
+  --bg-bottom: #0c0e15;
+  --bg-glow: rgba(0, 0, 0, 0);
+  --surface-bg: rgba(196, 208, 240, 0.055);
+  --surface-border: rgba(255, 255, 255, 0);
+  --accent: #a8bdf7;
+  --text: #f0f2f8;
+  --muted: #9fa5b6;
+  --faint: #70768a;
+  --ink: #0a0b10;
+  --button-active-bg: #f0f2f8;
+  --button-active-color: #0a0b10;
+}

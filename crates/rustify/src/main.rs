@@ -5,6 +5,9 @@ mod apple_devices;
 mod artist_modal;
 #[cfg(windows)]
 mod autostart;
+mod badge;
+mod blade;
+mod calm;
 mod chrome;
 mod connect;
 mod cover_cache;
@@ -14,24 +17,40 @@ mod css;
 mod debug_info;
 mod device_names;
 mod devices;
+mod cursor;
+mod cutout;
 mod dj;
+mod dock;
+mod eclipse;
+mod emblem;
 mod equalizer;
 mod feed;
 mod friends;
 mod glass;
+mod eyes;
+mod horizon;
+mod letters;
 mod hotkeys;
+mod flight;
+mod gesture;
+mod gallery;
 mod i18n;
 mod icons;
 mod instance;
 #[cfg(feature = "lab")]
 mod lab;
+mod intro;
 mod media;
 mod mini;
+mod miniature;
 mod mixer;
 mod mix_ui;
 mod model;
+mod motion;
 mod stage;
 mod sung;
+mod tour;
+mod touch;
 mod verse;
 use rust_glass::winit::window::{Fullscreen, Window};
 #[cfg(any(not(windows), test))]
@@ -39,15 +58,29 @@ mod canvas_codec;
 mod changes;
 mod library;
 mod memory;
+mod look;
+mod me;
 mod menus;
-mod motion;
+mod meter;
+mod nacre;
 mod native;
 mod offline;
 mod pace;
 mod pages;
+mod homes;
+mod pane;
+mod parts;
+mod plans;
 mod picture;
 mod playback;
 mod proxy;
+mod portrait;
+mod scene;
+mod scenery;
+mod weather;
+#[cfg(windows)]
+mod renew;
+mod search;
 mod session;
 mod shows;
 #[cfg(windows)]
@@ -64,13 +97,15 @@ mod themes;
 mod toolbar;
 mod song_tempo;
 mod transpose;
+#[cfg(windows)]
+mod traces;
 mod tray;
 mod ui_kit;
 mod updater;
 mod worker;
 
 use motion::Move;
-use i18n::{format_count, format_duration_long, label, subtitle, tf, tr};
+use i18n::{format_count, format_duration_long, subtitle, tf, tr};
 use model::*;
 use rust_glass::{context::HostCommand, input::Key, prelude::*, widgets::press::PressEffect};
 use rustify_core::{
@@ -78,7 +113,7 @@ use rustify_core::{
     catalog::*,
     discord,
     downloads::{canonical_uri, OfflineKind, OfflineManifest, OfflinePlaylist},
-    local_files, login, lyrics,
+    local_files, login, lyrics, lyrics_more,
     podcast::{self, ShowPage},
     user_data::{self, Preferences},
     ApiClient, AudioCache, AuthSession, Pathfinder, SpClient, SpotifyError,
@@ -119,6 +154,7 @@ struct Rustify {
     login_since: Option<f64>,
     /// The proxy form of the sign-in screen, while it is open.
     proxy: Option<proxy::Form>,
+    intro: Option<intro::Intro>,
     css: css::CssWatcher,
     /// See [`display_scale`]. `None` until there was a monitor to measure.
     display: Option<f32>,
@@ -127,6 +163,11 @@ struct Rustify {
     stored_reduce: bool,
     stored_skin: Option<Skin>,
     mini: mini::MiniWindow,
+    calm: calm::Calm,
+    /// The dock asked for the window.
+    show: bool,
+    /// Started together with the computer: it gets ready in the tray.
+    quiet: Option<Instant>,
 }
 /// The smallest window the layout is made for, in points.
 const MIN_SIZE: (f32, f32) = (760., 540.);
@@ -159,8 +200,15 @@ impl Rustify {
     fn sync_tray_visibility(&self) {
         tray::set_visible(self.on_screen());
     }
+    /// Whether it still gets ready without a window: it signs in and brings
+    /// the last song back, which only happens while it draws.
+    fn waking(&self) -> bool {
+        let hidden = || self.window.as_ref().is_some_and(|w| w.is_visible() == Some(false));
+        let ready = || self.desk.as_ref().is_some_and(|d| d.local.now_playing.is_some());
+        self.quiet.is_some_and(|t| t.elapsed().as_secs() < 30) && hidden() && !ready()
+    }
     fn pump_tray(&mut self, ctx: &mut Context) {
-        let mut show = false;
+        let mut show = std::mem::take(&mut self.show);
         let mut hide = false;
         let mut quit = false;
         while let Some(command) = tray::next() {
@@ -223,6 +271,7 @@ impl Rustify {
     fn shutdown(&mut self) {
         if let Some(d) = self.desk.as_mut() {
             d.save();
+            d.dock = None;
             d.player.stop();
             if let Some(r) = &d.presence {
                 r.clear()
@@ -372,7 +421,7 @@ impl Rustify {
                     );
                     let code_box = sub(a, 80., 147., w - 160., 68.);
                     surface(ui, code_box, 21., 0.25);
-                    center_snug(ui, code_box.shrink(8.), code, 36., Weight::Bold, ACCENT);
+                    center_snug(ui, code_box.shrink(8.), code, 36., Weight::Bold, accent_color());
                     center_snug(
                         ui,
                         sub(a, 0., 222., w, 26.),
@@ -468,6 +517,11 @@ impl Rustify {
     fn skin(&self) -> Option<Skin> {
         self.desk.as_ref().map_or(self.stored_skin, |d| d.extra.skin)
     }
+    /// The least time between two frames of the window in use.
+    fn steady_limit(&self, d: &Desk) -> Option<Duration> {
+        let saves = !d.extra.no_battery_saver && self.calm.on_battery();
+        calm::slowest([chosen_limit(d), saves.then_some(calm::EASY)])
+    }
     fn apply_skin(&self, ctx: &mut Context) {
         let skin = self.skin().unwrap_or_default();
         css::set_skin(skin);
@@ -526,12 +580,32 @@ impl App for Rustify {
         }
     }
     fn minimized_interval(&self) -> Option<Duration> {
-        Some(Duration::from_millis(if self.desk.as_ref().is_some_and(Desk::remote_ab_active) { 125 } else { 400 }))
+        if self.waking() {
+            return None;
+        }
+        // After a click in the dock the answer should show there soon.
+        let quick = self.desk.as_ref().is_some_and(|d| d.dock.as_ref().is_some_and(|d| d.busy()));
+        let remote = self.desk.as_ref().is_some_and(Desk::remote_ab_active);
+        Some(Duration::from_millis(if quick { 60 } else if remote { 125 } else { 400 }))
     }
-    fn minimized_update(&mut self) {
+    fn resting(&self) -> bool {
+        self.calm.look(self.window.as_deref());
+        let Some(d) = &self.desk else { return false };
+        self.calm.step_back(self.calm.game() && !d.extra.no_game_mode && !d.extra.games.no_yield);
+        // What is on its way is taken while the window is drawn.
+        self.intro.is_none() && self.calm.view() == calm::View::Covered && !d.expects()
+    }
+    fn minimized_update(&mut self, ctx: &mut Context) {
         self.poll_auth();
         self.sync_tray_visibility();
         let window = self.window.clone();
+        if let Some(d) = &mut self.desk {
+            d.hidden_events(ctx);
+            self.show |= d.pump_dock(ctx);
+            d.v.on_battery = self.calm.on_battery();
+            d.v.in_game = self.calm.game() && !d.extra.no_game_mode;
+        }
+        self.pump_tray(ctx);
         if let Some(d) = &mut self.desk {
             let a = d.player.snapshot();
             d.poll_remote_ab_minimized(&a);
@@ -549,7 +623,9 @@ impl App for Rustify {
             if let Some(w) = window.as_deref() {
                 d.sync_window_title(w)
             }
-            d.drop_pictures()
+            d.sync_dock(ctx);
+            d.drop_pictures();
+            d.fade_traces(ctx, false)
         }
     }
     fn rest(&mut self, ctx: &mut Context) {
@@ -575,8 +651,16 @@ impl App for Rustify {
         self.desk.as_ref().is_some_and(|d| !d.art.settled())
     }
     fn frame_limit(&self) -> Option<Duration> {
-        // `None` is the least of all.
-        self.desk.as_ref().and_then(|d| chosen_limit(d).max(d.pace.interval().filter(|_| !d.extra.no_tune && !d.extra.eco)))
+        let waking = self.waking().then_some(calm::SLOW);
+        let Some(d) = &self.desk else { return waking };
+        let beside = self.calm.view() != calm::View::Front;
+        calm::slowest([
+            waking,
+            self.steady_limit(d),
+            d.pace.interval().filter(|_| !d.extra.no_tune && !d.extra.eco),
+            (beside || !d.extra.no_battery_saver && self.calm.on_battery()).then_some(calm::EASY),
+            (beside && self.calm.game() && !d.extra.no_game_mode).then(|| d.extra.games.every()),
+        ])
     }
     fn host_window(&mut self, w: Arc<Window>) {
         chrome::native_frame(&w, true);
@@ -618,12 +702,15 @@ impl App for Rustify {
     fn setup(&mut self, ctx: &mut Context) {
         tray::set_waker(ctx.waker());
         ctx.theme.dark = true;
+        // Light grey by default, which flashes wherever nothing is drawn yet.
+        ctx.clear_color = look::BASE_BOTTOM;
         ctx.theme.accent = ACCENT;
         ctx.theme.body_size = 15.;
         ctx.theme.scroll_bars = true;
         load_fonts(ctx);
         self.apply_skin(ctx);
         ctx.theme.reduce_motion = self.stored_reduce;
+        ctx.theme.lens.liquidity = 0.72;
         ctx.quality = Quality::Reduced;
         self.css.poll();
         css::apply_to_context(ctx, ACCENT);
@@ -639,15 +726,29 @@ impl App for Rustify {
             ctx.request_repaint()
         }
         self.sync_tray_visibility();
+        if let Some(d) = &mut self.desk {
+            self.show |= d.pump_dock(ctx);
+            d.v.on_battery = self.calm.on_battery();
+            d.v.in_game = self.calm.game() && !d.extra.no_game_mode;
+        }
+        if self.show {
+            self.pump_tray(ctx)
+        }
         self.poll_auth();
+        let front = self.calm.view() == calm::View::Front;
+        let limit = self.desk.as_ref().and_then(|d| self.steady_limit(d));
         if let Some(d) = self.desk.as_mut() {
             d.pump_hotkeys(ctx);
-            let limit = chosen_limit(d);
-            d.pace.feed(info, limit, ctx.time);
+            // Frames that are left out next to another window say nothing about the computer.
+            if front {
+                let window = ctx.screen.size() * ctx.pixels_per_point;
+                d.pace.feed(info, limit, ctx.time, window.x * window.y)
+            }
         }
         self.css
-            .set_enabled(self.desk.as_ref().is_some_and(|d| d.extra.custom_css));
+            .set_enabled(self.desk.as_ref().is_some_and(|d| d.extra.custom_css && d.extra.themes));
         self.css.poll();
+        look::melt(ctx, self.desk.as_ref().and_then(Desk::accent_goal));
         css::apply_to_context(ctx, ACCENT);
         ctx.clear_color = ctx.clear_color.alpha(1.);
         ctx.set(Id::new("apple-sheet-right"), 0.0f32);
@@ -761,14 +862,29 @@ impl App for Rustify {
         } else {
             if let Some(w) = self.window.as_deref() { self.mini.exit(w); }
             self.apply_skin(ctx);
-            background(ctx, self.glow.unwrap(), 0x8056fa);
-            self.login_screen(ctx)
+            background(ctx, self.glow.unwrap(), look::GLOW);
+            if !matches!(self.auth, Auth::Checking) {
+                self.intro = None;
+            }
+            if self.intro.is_none() {
+                self.login_screen(ctx)
+            }
+        }
+        if self.desk.as_mut().is_some_and(|d| std::mem::take(&mut d.v.replay_intro)) {
+            self.intro = Some(intro::Intro::replay());
+        }
+        if let Some(intro) = &mut self.intro {
+            if !intro.draw(ctx, self.desk.is_some()) {
+                self.intro = None;
+                ctx.request_repaint();
+            }
         }
         if drew_mini {
             chrome::no_controls()
         } else if let Some(w) = &self.window {
             chrome::controls(ctx, w)
         }
+        motion::draw_curtain(ctx);
         self.mini.finish_frame(ctx, drew_mini);
     }
     fn file_dropped(&mut self, ctx: &mut Context, p: &std::path::Path) {
@@ -779,6 +895,14 @@ impl App for Rustify {
             } else if local_files::is_audio_file(p) {
                 d.add_file(p);
                 d.go_local()
+            } else if matches!(d.v.menu, Some(menus::Menu::Me(_))) {
+                d.pick_portrait(Some(p.to_path_buf()));
+            } else if d.route == Route::Nacre && cursor::is_picture(p) {
+                d.jobs.take_cursor(p.to_path_buf());
+            } else if d.route == Route::Studio && cursor::is_picture(p) {
+                d.jobs.take_dock_picture(Some(p.to_path_buf()));
+            } else if d.route == Route::Studio && dock::skin::is_font(p) {
+                d.jobs.take_dock_font(Some(p.to_path_buf()));
             } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("css")) {
                 d.add_theme(ctx, p)
             } else {
@@ -854,11 +978,17 @@ fn run_app() -> Result<(), String> {
         .and_then(|b| serde_json::from_slice::<model::Extras>(&b).ok());
     icons::set(stored.as_ref().map_or_else(Default::default, |e| e.icon));
     if let Some(e) = &mut stored {
+        e.without_themes();
         themes::convert(e);
         css::set_colors(e.palette().copied().unwrap_or_default());
         css::set_backdrop(e.theme_choice("background") == "From the theme", false);
         themes::start(e)
     }
+    // Only where the tray can bring the window back.
+    #[cfg(windows)]
+    let quiet = startup == autostart::Mode::Tray;
+    #[cfg(not(windows))]
+    let quiet = false;
     let app = Rustify {
         #[cfg(windows)]
         start_minimized: startup == autostart::Mode::Minimized,
@@ -869,19 +999,24 @@ fn run_app() -> Result<(), String> {
         task: None,
         desk: None,
         glow: None,
+        intro: (!quiet && session::opening_wanted()).then(Default::default),
         login_since: None,
         proxy: None,
         css: css::CssWatcher::new(css::default_css_path()),
         display: None,
         stored_zoom: stored.as_ref().map_or(0, |e| e.zoom),
         stored_reduce: stored.as_ref().is_some_and(|e| e.reduce),
-        stored_skin: stored.as_ref().and_then(|e| e.skin).or(user_data::OWN_NAME.map(|_| Skin::Apple)),
+        // The question which one it should be belongs to the themes.
+        stored_skin: stored.as_ref().map_or(Some(Skin::Glass), |e| e.skin),
         mini: mini::MiniWindow::default(),
+        calm: Default::default(),
+        show: false,
+        quiet: quiet.then(Instant::now),
     };
     let result = run(
         Options {
             #[cfg(windows)]
-            visible: !app.start_minimized,
+            visible: !app.start_minimized && app.quiet.is_none(),
             title: user_data::OWN_NAME.unwrap_or(tr("Rustify")).into(),
             app_id: APP_ID.into(),
             icon: Some(icons::chosen().picture(64)),
@@ -954,6 +1089,8 @@ struct Desk {
     window_title: String,
     hotkeys: Option<hotkeys::Hotkeys>,
     pace: pace::Pace,
+    traces: traces::Traces,
+    dock: Option<dock::Dock>,
     jobs: Jobs,
     rx: mpsc::Receiver<Event>,
     /// Events that arrived while nobody saw the window.
@@ -980,6 +1117,9 @@ struct Desk {
     themes: themes::Themes,
     picture: picture::Picture,
     updater: updater::Updater,
+    /// New versions of Nacre Patcher.
+    #[cfg(windows)]
+    fresh: renew::Renew,
     news: Option<updater::News>,
     v: View,
     look: Look,

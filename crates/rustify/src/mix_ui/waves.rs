@@ -188,6 +188,24 @@ fn curve_points(
     Some(out)
 }
 
+/// A curve on its way to `path`: another preset bends it, and a drag holds it under the pointer.
+fn bend(ui: &mut Ui, key: impl Hash, path: &mut [Vec2], inner: Rect, held: bool) {
+    let id = ui.make_id(("bend", key));
+    let to: Vec<f32> = path.iter().map(|p| (inner.bottom() - p.y) / inner.height().max(1.)).collect();
+    let old = ui.ctx.try_get::<std::rc::Rc<Vec<f32>>>(id).filter(|o| o.len() == to.len() && !held && !ui.ctx.theme.reduce_motion);
+    let Some(old) = old else { return ui.ctx.set(id, std::rc::Rc::new(to)) };
+    let near = to.iter().zip(old.iter()).all(|(a, b)| (a - b).abs() < 0.002);
+    if near {
+        return;
+    }
+    let k = 1. - (-ui.ctx.dt * 14.).exp();
+    let now: Vec<f32> = old.iter().zip(&to).map(|(a, b)| a + (b - a) * k).collect();
+    for (p, y) in path.iter_mut().zip(&now) {
+        p.y = inner.bottom() - y * inner.height()
+    }
+    ui.ctx.set(id, std::rc::Rc::new(now));
+    ui.ctx.request_repaint()
+}
 fn draw_curve(ui: &mut Ui, points: &[Vec2], color: Color, width: f32) {
     let mut p = ui.painter();
     for pair in points.windows(2) {
@@ -804,9 +822,10 @@ impl Desk {
                         let c = curve_override(b, kind, incoming);
                         c.is_active().then_some(c)
                     });
-                    let Some(path) = curve_points(kind, b, incoming, inner, custom) else {
+                    let Some(mut path) = curve_points(kind, b, incoming, inner, custom) else {
                         continue;
                     };
+                    bend(ui, (kind as u8, incoming), &mut path, inner, dragged.is_some());
                     let dim = active_kind.is_some_and(|active| active != kind);
                     draw_curve(
                         ui,

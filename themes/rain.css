@@ -1,0 +1,35 @@
+/**
+ * @name Downpour
+ * @author ludovicthenot
+ * @description A window at night with rain on it. Behind the glass a street shines in the color of the cover, and so do the drops. Cars pass by, and every kick sets a few drops loose. The places and the song are on the left, and the covers of Home are the panes of the window.
+ * @version 1.0.0
+ * @base glass
+ */
+:root {
+  --radius: 22px;
+  --button-radius: 24px;
+  --gap: 12px;
+  --library-width: 300px;
+  --row-height: 52px;
+  --cover-size: 164px;
+  --cover-space: 24px;
+
+  /* The places and the song are a column, the covers are panes. */
+  --layout: pane;
+  --rain: 1;
+  --solid: #161b21;
+
+  /* The dark behind the glass. */
+  --bg-top: #04060b;
+  --bg-bottom: #05080e;
+  --bg-glow: rgba(0, 0, 0, 0);
+  --surface-bg: rgba(205, 225, 240, 0.065);
+  --surface-border: rgba(255, 255, 255, 0);
+  --accent: #a9d3ea;
+  --text: #eef4f7;
+  --muted: #a3afb8;
+  --faint: #74808a;
+  --ink: #0a0e13;
+  --button-active-bg: #eef4f7;
+  --button-active-color: #0a0e13;
+}

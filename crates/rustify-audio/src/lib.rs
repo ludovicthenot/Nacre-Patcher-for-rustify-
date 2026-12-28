@@ -4,6 +4,7 @@ pub mod eq;
 pub mod flac;
 pub mod growing;
 pub mod local;
+mod beat;
 mod loudness;
 mod mix;
 pub mod ogg;
@@ -14,6 +15,7 @@ mod pulse;
 mod spectrum;
 mod speech;
 pub mod text;
+pub use beat::{Beat, Pulse};
 pub use spectrum::Spectrum;
 
 pub use eq::{EqShared, EQ_BANDS, EQ_FREQUENCIES, EQ_MAX_DB};

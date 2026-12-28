@@ -88,6 +88,9 @@ fn piano(ui: &mut Ui, a: Rect, own: i8, now: MusicKey) -> Option<i8> {
     let w = a.width() / 7.;
     let black = |at: f32| sub(a, at * w - w * 0.31, 0., w * 0.62, a.height() * 0.6);
     let mut picked = None;
+    // The light runs along the keys to the new one.
+    let light = ui.make_id("light");
+    let light = ui.ctx.animate(light, now.root as f32, Tuning::new(0.36, 1.));
     let mut keys = Vec::with_capacity(12);
     let whites = WHITE_KEYS.iter().enumerate().map(|(n, root)| (*root, sub(a, n as f32 * w + 1., 0., w - 2., a.height()), false));
     // The black ones come last. They lie on top, and take the press.
@@ -100,7 +103,7 @@ fn piano(ui: &mut Ui, a: Rect, own: i8, now: MusicKey) -> Option<i8> {
         if r.clicked() {
             picked = Some(root)
         }
-        let on = ui.ctx.animate_bool(r.id.with("on"), root == now.root, Tuning::SNAP).clamp(0., 1.);
+        let on = (1. - (light - root as f32).abs()).clamp(0., 1.);
         keys.push((root, b, dark, h, press(ui, &r), on))
     }
     let (accent, ink) = (accent_color(), ink_color());
@@ -136,7 +139,11 @@ pub fn steps(ui: &mut Ui, a: Rect, shown: &str, changed: bool, names: [&str; 2],
         }
         ui.enabled = enabled
     }
-    center(ui, a.shrink2(vec2(side, 0.)), shown, 15., Weight::Semibold, if changed { WHITE } else { MUTED });
+    let id = ui.make_id("amount");
+    // The larger one comes from above.
+    let digits: String = shown.chars().filter(char::is_ascii_digit).collect();
+    let order = digits.parse::<i32>().unwrap_or(0) * if shown.starts_with(['-', '−']) { -1 } else { 1 };
+    motion::roll(ui, id, a.shrink2(vec2(side, 0.)), shown, order, 15., Weight::Semibold, if changed { WHITE } else { MUTED }, true);
     picked
 }
 pub fn stepper(ui: &mut Ui, a: Rect, value: i8) -> Option<i8> {
@@ -203,7 +210,8 @@ impl Desk {
             let a = line(ui, 48.);
             let now = own.map(|key| key.moved(shift));
             let title = now.map_or_else(|| tr("Key").to_string(), MusicKey::name);
-            text(ui, sub(a, 0., 4., a.width() - 52., 24.), &title, 17., Weight::Bold, WHITE);
+            let id = ui.make_id("name");
+            motion::roll(ui, id, sub(a, 0., 4., a.width() - 52., 24.), &title, shift.into(), 17., Weight::Bold, WHITE, false);
             let about = match own {
                 Some(key) if shift != 0 => tf("Recorded in {key}", &[("key", &key.name())]),
                 Some(_) => tr("As recorded").to_string(),
@@ -213,7 +221,9 @@ impl Desk {
             if let (Some(key), Some(t)) = (now, self.tempo(&song.uri)) {
                 let shown = self.key_color(moved(t, shift));
                 let w = mixer::key_chip_width(ui, &key.place());
-                mixer::key_chip(ui, sub(a, a.width() - w, 7., w, 17.), &shown)
+                let id = ui.make_id("place");
+                let t = motion::changed(ui.ctx, id, shift, 0.4);
+                mixer::key_chip_lit(ui, sub(a, a.width() - w, 7., w, 17.), &shown, 1. - t)
             }
             if let (Some(key), Some(now)) = (own, now) {
                 let a = line(ui, 96.);

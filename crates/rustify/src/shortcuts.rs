@@ -319,7 +319,6 @@ impl Desk {
             Action::Shuffle | Action::Repeat if self.audio.context_uri == rustify_core::dj::URI => (),
             Action::Shuffle => self.toggle_shuffle_active(),
             Action::Repeat => self.cycle_repeat_active(),
-            Action::Lyrics if self.v.expanded => self.show_mode(if self.v.stage.mode == 1 { 0 } else { 1 }),
             Action::Lyrics => self.flip(Pane::Lyrics),
             Action::Queue => self.flip(Pane::Queue),
             Action::Search => {

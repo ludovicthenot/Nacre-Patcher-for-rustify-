@@ -1,6 +1,6 @@
 use crate::auth::AuthSession;
 use crate::error::SpotifyError;
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, RANGE, USER_AGENT};
+use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, RANGE, USER_AGENT};
 use reqwest::Method;
 use serde_json::Value;
 use rustify_proto::USER_AGENT as SPOTIFY_UA;
@@ -201,10 +201,28 @@ impl ApiClient {
                 if !has_ua {
                     req = req.header(USER_AGENT, SPOTIFY_UA);
                 }
+                if body.is_empty() {
+                    // It is left out otherwise, and Spotify answers 411.
+                    req = req.header(CONTENT_LENGTH, 0);
+                }
                 req.body((*body).clone())
             })
             .await?;
         decode_bytes(resp).await
+    }
+
+    pub async fn delete(&self, url: &str) -> Result<(), SpotifyError> {
+        let resp = self
+            .send_auth(|token| {
+                self.http
+                    .request(Method::DELETE, url)
+                    .header(AUTHORIZATION, format!("Bearer {token}"))
+                    .header(USER_AGENT, SPOTIFY_UA)
+                    .header("App-Platform", "Win32")
+                    .header("Spotify-App-Version", SPOTIFY_DESKTOP_VERSION)
+            })
+            .await?;
+        decode_bytes(resp).await.map(drop)
     }
 
     /// Unauthenticated GET with caller-provided headers (e.g. CDN audio).

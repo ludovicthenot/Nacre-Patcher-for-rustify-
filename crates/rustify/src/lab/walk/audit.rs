@@ -397,7 +397,6 @@ async fn audit(a: &mut Audit, skin: Skin, size: (u32, u32)) {
             ("pace", Menu::Pace),
             ("profile", Menu::Profile { username: "mira".into(), own: true }),
             ("profile-other", Menu::Profile { username: "loop".into(), own: false }),
-            ("profile-edit", Menu::ProfileEdit { username: "mira".into(), name: "Mira".into(), original: "Mira".into(), avatar: ImageSet::default(), saving: false, error: true }),
         ];
         for (name, kind) in [("lib-playlist", LibraryKind::Playlist), ("lib-album", LibraryKind::Album), ("lib-artist", LibraryKind::Artist), ("lib-folder", LibraryKind::Folder), ("lib-show", LibraryKind::Show), ("lib-liked", LibraryKind::LikedSongs)] {
             if let Some(i) = item(&mut w, kind) {

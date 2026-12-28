@@ -60,9 +60,14 @@ fn one_mask(index: u32, p: vec2f) -> f32 {
     let m = masks[index - 1u];
     let c = (m.rect.xy + m.rect.zw) * 0.5;
     let h = (m.rect.zw - m.rect.xy) * 0.5;
-    let d = sd_squircle(p - c, h, m.radius, m.power).x;
-    var a = edge_aa(d);
-    if (m.soft > 0.0) { a = smoothstep(0.0, 1.0, -d / m.soft); }
+    var a = 1.0;
+    let near = min(p - m.rect.xy, m.rect.zw - p);
+    if (m.soft > 0.0) {
+        a = smoothstep(0.0, 1.0, -sd_squircle(p - c, h, m.radius, m.power).x / m.soft);
+    } else if (min(near.x, near.y) < 0.3 * max(m.radius.x, m.radius.y) + 1.5) {
+        // Far enough inside, nothing of the edge or the corners is seen.
+        a = edge_aa(sd_squircle(p - c, h, m.radius, m.power).x);
+    }
     if (m.invert > 0.5) {
         a = 1.0 - a;
     }
@@ -84,6 +89,23 @@ fn mask_coverage(index: u32, p: vec2f) -> f32 {
         i = masks[i - 1u].parent;
     }
     return a;
+}
+
+// The first of a mask and those it is combined with that hides something of
+// the rectangle from `lo` to `hi`, 0 when none of them does.
+fn mask_left(index: u32, lo: vec2f, hi: vec2f) -> u32 {
+    var i = index;
+    while (i != 0u) {
+        let m = masks[i - 1u];
+        let edge = 0.3 * max(m.radius.x, m.radius.y) + 1.5 + m.soft;
+        let a = m.rect.xy + max(m.feather.xy, vec2f(0.0)) + edge;
+        let b = m.rect.zw - max(m.feather.zw, vec2f(0.0)) - edge;
+        if (m.invert > 0.5 || any(lo < a) || any(hi > b)) {
+            return i;
+        }
+        i = m.parent;
+    }
+    return 0u;
 }
 
 fn clip_coverage(clip: vec4f, p: vec2f) -> f32 {

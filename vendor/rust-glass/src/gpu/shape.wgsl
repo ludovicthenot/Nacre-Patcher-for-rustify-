@@ -12,7 +12,7 @@ struct Shape {
     kind: u32,
     mask: u32,
     power: f32,
-    turn: f32,          // around the center, fills and images only
+    turn: f32,          // around the center: fills, images and icons
 };
 
 @group(0) @binding(3) var<storage, read> shapes: array<Shape>;
@@ -30,10 +30,32 @@ const LINE: u32 = 5u;
 const HALF: u32 = 6u;
 const NV12: u32 = 7u;
 const WAVES: u32 = 8u;
+// An image that spreads out of a point: radius = the point, stroke = how far
+// it has come, soft = depth of the front.
+const FLOOD: u32 = 9u;
+// An image on a card that turns in space: color2.xy = its angles.
+const TILT: u32 = 10u;
+// A picture made of letters. The image holds, below each other: which letter
+// is in each cell, three planes with its color, and the letters themselves.
+const LETTERS: u32 = 12u;
+// The soft picture behind everything, kept small and scaled up.
+const WALL: u32 = 11u;
+
+// Lets a very soft picture drift: color2.x = phase, color2.y = how far.
+fn drifted(uv: vec2f, m: vec2f) -> vec2f {
+    let w = uv * vec2f(3.4, 2.6);
+    let bend = vec2f(
+        sin(w.y + m.x) + 0.5 * sin(w.x * 1.7 - 2.0 * m.x + 1.3),
+        cos(w.x - m.x) + 0.5 * cos(w.y * 1.9 + 2.0 * m.x + 0.4));
+    // Mirrored at the edges, so nothing ever streaks.
+    let q = abs(uv + bend * m.y);
+    return 1.0 - abs(1.0 - q);
+}
+
 // An image that leans in space. color2 is how far around both axes, the distance of the eye and the light.
-const LEANING: u32 = 9u;
+const LEANING: u32 = 19u;
 // An image with progressive blur, top scrim, and tint fade sampled from its mipmap pyramid in one pass.
-const SOFT_IMAGE: u32 = 10u;
+const SOFT_IMAGE: u32 = 20u;
 
 fn bicubic_image(uv: vec2f, lod: u32) -> vec4f {
     let dim = vec2f(textureDimensions(image, i32(lod)));
@@ -93,8 +115,27 @@ struct VOut {
     @location(0) p: vec2f,
     @location(1) t: vec2f,
     @location(2) @interpolate(flat) i: u32,
-    @location(3) q: vec2f,   // where p is on the screen
+    // What the most common shapes need for every pixel. Reading it from the
+    // buffer there takes longer than all the rest on integrated graphics.
+    @location(3) @interpolate(flat) rect: vec4f,
+    @location(4) @interpolate(flat) color: vec4f,
+    @location(5) @interpolate(flat) color2: vec4f,
+    @location(6) @interpolate(flat) round: vec4f,   // radius, stroke, soft
+    // Direction of the gradient, or for a picture how far its samples lie
+    // apart, the mipmap they read, and whether there are any but one.
+    @location(7) @interpolate(flat) dir: vec4f,
+    // x = which of the short ways below, y = the first mask that hides
+    // something of this shape, 0 for none.
+    @location(8) @interpolate(flat) how: vec2u,
+    @location(9) q: vec2f,   // where p is on the screen
 };
+
+const LONG: u32 = 0u;       // everything that is rare
+const FILL: u32 = 1u;
+const PLAIN_GLYPH: u32 = 2u;
+const PICTURE: u32 = 3u;
+const SOFT: u32 = 4u;
+const OUTLINE: u32 = 5u;
 
 @vertex
 fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
@@ -114,8 +155,17 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
     var o: VOut;
     o.p = mix(lo, hi, c);
     o.t = mix(s.uv.xy, s.uv.zw, c);
+    let turned = s.turn != 0.0 && (s.kind == RRECT || s.kind == IMAGE || s.kind == GLYPH);
+    if (s.kind != TILT && s.kind != LEANING && !turned) {
+        // Nothing is visible outside the clip, so it is not rasterized.
+        let q = clamp(o.p, min(s.clip.xy - 0.25, s.clip.zw), s.clip.zw + 0.25);
+        if (any(q != o.p)) {
+            o.t += (q - o.p) / max(hi - lo, vec2f(1e-4)) * (s.uv.zw - s.uv.xy);
+            o.p = q;
+        }
+    }
     o.q = o.p;
-    if (s.turn != 0.0) {
+    if (turned) {
         if (s.kind == IMAGE) {
             // Room for the soft edge, which no longer runs along the pixels.
             let e = (c * 2.0 - 1.0) * 1.0;
@@ -128,7 +178,17 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
         o.q = m + vec2f(d.x * r.x - d.y * r.y, d.x * r.y + d.y * r.x);
     }
     o.pos = to_ndc(o.q);
-    if (s.kind == LEANING) {
+    if (s.kind == TILT) {
+        let mid = (lo + hi) * 0.5;
+        let size = max(hi.x - lo.x, hi.y - lo.y);
+        let q = o.p - mid;
+        let depth = 1.0 + dot(q, sin(s.color2.yx)) / (1.6 * size);
+        let flat = q * cos(s.color2.yx) / depth;
+        let roll = vec2f(cos(s.color2.z), sin(s.color2.z));
+        let at = to_ndc(mid + vec2f(flat.x * roll.x - flat.y * roll.y, flat.x * roll.y + flat.y * roll.x));
+        // Dividing by the depth keeps the picture straight on the card.
+        o.pos = vec4f(at.xyz * depth, depth);
+    } else if (s.kind == LEANING) {
         let e = c * 2.0 - 1.0;
         o.p += e;
         o.t += e * (s.uv.zw - s.uv.xy) / max(s.rect.zw - s.rect.xy, vec2f(1.0));
@@ -145,11 +205,120 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
         o.pos = vec4f(to_ndc(o.q).xy * w, 0.0, w);
     }
     o.i = ii;
+    o.rect = s.rect;
+    o.color = s.color;
+    o.color2 = s.color2;
+    o.round = vec4f(s.radius, s.stroke, s.soft);
+    o.dir = s.uv;
+    var way = LONG;
+    if (turned) {
+        way = LONG;
+    } else if (s.kind == RRECT) {
+        way = select(select(FILL, SOFT, s.soft > 0.0), OUTLINE, s.stroke > 0.0);
+    } else if (s.kind == GLYPH && s.radius.y == 0.0) {
+        way = PLAIN_GLYPH;
+    } else if (s.kind == IMAGE) {
+        way = PICTURE;
+        let size = max(s.rect.zw - s.rect.xy, vec2f(1.0));
+        let ratio = abs(s.uv.zw - s.uv.xy) * vec2f(textureDimensions(image)) / size;
+        let lod = max(log2(max(max(ratio.x, ratio.y), 0.001)), 0.0);
+        o.dir = vec4f((s.uv.zw - s.uv.xy) / size * 0.2 * min(lod, 1.0), max(lod - 1.25, 0.0), lod);
+    }
+    o.how = vec2u(way, mask_left(s.mask, max(lo, s.clip.xy), min(hi, s.clip.zw)));
     return o;
+}
+
+// Scales the kept picture up. It is opaque, so nothing below it is read.
+@fragment
+fn fs_wall(in: VOut) -> @location(0) vec4f {
+    let noise = (fract(52.982 * fract(dot(in.p, vec2f(0.06711056, 0.00583715)))) - 0.5) / 1023.0;
+    return vec4f(textureSampleLevel(image, samp, in.t, 0.0).rgb + noise, 1.0);
 }
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4f {
+    // The short ways. Each reads only what it needs, and gives the same as
+    // the long one below.
+    if (in.how.x == FILL) {
+        let q = in.p - in.rect.xy;
+        let size = in.rect.zw - in.rect.xy;
+        let t = clamp(dot(q / max(size, vec2f(1.0)), in.dir.xy), 0.0, 1.0);
+        let color = mix(in.color, in.color2, t);
+        // Far enough inside, nothing of the edge or the corners is seen.
+        let near = min(q, size - q);
+        var a = color.a;
+        if (min(near.x, near.y) < 0.3 * max(in.round.x, in.round.y) + 1.5) {
+            a *= edge_aa(sd_squircle(q - size * 0.5, size * 0.5, in.round.xy, shapes[in.i].power).x);
+        }
+        if (in.how.y != 0u) {
+            a *= mask_coverage(in.how.y, in.p);
+        }
+        a *= clip_coverage(shapes[in.i].clip, in.p);
+        return vec4f(color.rgb * a, a);
+    }
+    if (in.how.x == PLAIN_GLYPH) {
+        var a = in.color.a * textureSampleLevel(glyphs, samp, in.t, 0.0).r;
+        if (in.how.y != 0u) {
+            a *= mask_coverage(in.how.y, in.p);
+        }
+        a *= clip_coverage(shapes[in.i].clip, in.p);
+        return vec4f(in.color.rgb * a, a);
+    }
+    if (in.how.x == PICTURE) {
+        let q = in.p - in.rect.xy;
+        let size = in.rect.zw - in.rect.xy;
+        var t: vec4f;
+        if (in.dir.w > 0.0) {
+            // The mipmap closest in size is a blurred one. Four samples of a finer one, spread
+            // over the pixel, keep more detail and flicker less while the image moves.
+            let r = vec2f(in.dir.x, -in.dir.y);
+            t = (textureSampleLevel(image, samp, in.t + in.dir.xy, in.dir.z) + textureSampleLevel(image, samp, in.t - in.dir.xy, in.dir.z)
+                + textureSampleLevel(image, samp, in.t + r, in.dir.z) + textureSampleLevel(image, samp, in.t - r, in.dir.z)) * 0.25;
+        } else {
+            t = textureSampleLevel(image, samp, in.t, 0.0);
+        }
+        var a = t.a * in.color.a;
+        let near = min(q, size - q);
+        if (min(near.x, near.y) < 0.3 * max(in.round.x, in.round.y) + 1.5) {
+            a *= edge_aa(sd_squircle(q - size * 0.5, size * 0.5, in.round.xy, shapes[in.i].power).x);
+        }
+        if (in.how.y != 0u) {
+            a *= mask_coverage(in.how.y, in.p);
+        }
+        a *= clip_coverage(shapes[in.i].clip, in.p);
+        return vec4f(t.rgb * in.color.rgb * a, a);
+    }
+    if (in.how.x == OUTLINE) {
+        let q = in.p - in.rect.xy;
+        let size = in.rect.zw - in.rect.xy;
+        let near = min(q, size - q);
+        // Nothing is drawn inside the line.
+        if (min(near.x, near.y) > 0.3 * max(in.round.x, in.round.y) + in.round.z + 1.5) {
+            return vec4f(0.0);
+        }
+        let d = sd_squircle(q - size * 0.5, size * 0.5, in.round.xy, shapes[in.i].power).x;
+        let t = clamp(dot(q / max(size, vec2f(1.0)), in.dir.xy), 0.0, 1.0);
+        let color = mix(in.color, in.color2, t);
+        var a = color.a * edge_aa(abs(d + in.round.z * 0.5) - in.round.z * 0.5);
+        if (in.how.y != 0u) {
+            a *= mask_coverage(in.how.y, in.p);
+        }
+        a *= clip_coverage(shapes[in.i].clip, in.p);
+        return vec4f(color.rgb * a, a);
+    }
+    if (in.how.x == SOFT) {
+        let q = in.p - in.rect.xy;
+        let size = in.rect.zw - in.rect.xy;
+        let d = sd_squircle(q - size * 0.5, size * 0.5, in.round.xy, shapes[in.i].power).x;
+        let t = clamp(dot(q / max(size, vec2f(1.0)), in.dir.xy), 0.0, 1.0);
+        let color = mix(in.color, in.color2, t);
+        var a = color.a / (1.0 + exp(d / (in.round.w * 0.42)));
+        if (in.how.y != 0u) {
+            a *= mask_coverage(in.how.y, in.p);
+        }
+        a *= clip_coverage(shapes[in.i].clip, in.p);
+        return vec4f(color.rgb * a, a);
+    }
     let s = shapes[in.i];
     let p = in.p;
     var cov = 1.0;
@@ -173,6 +342,68 @@ fn fs(in: VOut) -> @location(0) vec4f {
         let v = textureLoad(image, uv + vec2i(1,0), 0).r - 128.0/255.0;
         let rgb = clamp(vec3f(y + 1.5748*v, y - 0.187324*u - 0.468124*v, y + 1.8556*u), vec3f(0.), vec3f(1.));
         return vec4f(rgb, 1.) * s.color.a * clip_coverage(s.clip, p) * mask_coverage(s.mask, p);
+    }
+    if (s.kind == FLOOD) {
+        let q = p - s.radius;
+        let far = length(q);
+        let x = clamp((s.stroke - far) / s.soft, 0.0, 1.0);
+        if (x <= 0.0) {
+            discard;
+        }
+        // The front pushes the picture ahead of itself like a swell.
+        let swell = x * (1.0 - x) * (1.0 - x) * 0.55 * s.soft;
+        let size = s.rect.zw - s.rect.xy;
+        let shift = q / max(far, 1.0) * swell / size * (s.uv.zw - s.uv.xy);
+        var at = clamp(in.t - shift, vec2f(0.0), vec2f(1.0));
+        if (s.color2.y > 0.0) {
+            at = drifted(at, s.color2.xy);
+        }
+        let t = textureSampleLevel(image, samp, at, 0.0);
+        let a = x * x * x * (x * (x * 6.0 - 15.0) + 10.0) * s.color.a * clip_coverage(s.clip, p);
+        // Dither hides the steps of dark, very soft gradients.
+        // At a lower resolution it would show; there `fs_wall` adds it.
+        let grain = (fract(52.982 * fract(dot(p, vec2f(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+        let noise = select(grain, 0.0, s.turn > 0.5);
+        return vec4f((t.rgb * s.color.rgb + noise) * a, a);
+    }
+    if (s.kind == TILT) {
+        let d = sd_squircle(p - center, half, s.radius, s.power).x;
+        let texels = abs(s.uv.zw - s.uv.xy) * vec2f(textureDimensions(image));
+        let ratio = texels / max(half * 2.0, vec2f(1.0));
+        let lod = max(log2(max(max(ratio.x, ratio.y), 0.001)), 0.0);
+        let t = textureSampleLevel(image, samp, in.t, lod);
+        let q = (p - center) / half;
+        let turn = s.color2.yx;
+        // The side that turns away gets darker, and a soft gloss runs across.
+        let shade = 1.0 - 0.55 * dot(q, sin(turn));
+        let run = dot(q, vec2f(0.6, 0.8)) - 4.0 * (turn.x + turn.y);
+        let gloss = exp(-run * run * 2.6) * min(length(turn) * 1.1, 0.16);
+        let rim = smoothstep(2.2, 0.6, abs(d + 1.2)) * 0.13 * (1.0 - s.color2.w);
+        let rgb = mix(t.rgb * s.color.rgb * shade + gloss, vec3f(1.0), rim);
+        // Clip and masks live on the screen, not on the turned card.
+        let screen = in.pos.xy;
+        let a = t.a * s.color.a * edge_aa(d) * clip_coverage(s.clip, screen) * mask_coverage(s.mask, screen);
+        return vec4f(rgb * a, a);
+    }
+    if (s.kind == LETTERS) {
+        let grid = vec2i(s.uv.xy);
+        let size = vec2i(s.uv.zw);
+        let at = vec2i(floor(p - s.rect.xy));
+        let cell = at / size;
+        if (any(at < vec2i(0)) || any(cell >= grid)) {
+            return vec4f(0.0);
+        }
+        let n = i32(round(textureLoad(image, cell, 0).r * 255.0)) - 1;
+        if (n < 0) {
+            return vec4f(0.0);
+        }
+        let row = i32(textureDimensions(image).x) / size.x;
+        let letter = vec2i((n % row) * size.x, 4 * grid.y + (n / row) * size.y);
+        let a = textureLoad(image, letter + at - cell * size, 0).r * s.color.a * clip_coverage(s.clip, p) * mask_coverage(s.mask, p);
+        let r = textureLoad(image, cell + vec2i(0, grid.y), 0).r;
+        let g = textureLoad(image, cell + vec2i(0, 2 * grid.y), 0).r;
+        let b = textureLoad(image, cell + vec2i(0, 3 * grid.y), 0).r;
+        return vec4f(vec3f(r, g, b) * a, a);
     }
     if (s.kind == HALF) {
         let t = textureSampleLevel(image, samp, in.t, 0.0);
@@ -240,9 +471,13 @@ fn fs(in: VOut) -> @location(0) vec4f {
     }
     if (s.kind == GLYPH) {
         cov = textureSampleLevel(glyphs, samp, in.t, 0.0).r;
-        if (s.radius.y > 0.0) {
+        // A light that crosses the letter: from the top, or with a negative
+        // feather from the left.
+        if (s.radius.y != 0.0) {
             let edge = s.radius.x;
-            let amount = smoothstep(edge - s.radius.y, edge + s.radius.y, p.x);
+            let soft = abs(s.radius.y);
+            let along = select(p.x, p.y, s.radius.y > 0.0);
+            let amount = smoothstep(edge - soft, edge + soft, along);
             color = mix(s.color2, s.color, amount);
         }
     } else if (s.kind == SPRITE) {
@@ -252,8 +487,23 @@ fn fs(in: VOut) -> @location(0) vec4f {
         let a = s.rect.xy;
         let ab = s.rect.zw - a;
         let h = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-5), 0.0, 1.0);
-        let d = length(p - a - ab * h) - s.stroke;
-        cov = edge_aa(d);
+        let away = length(p - a - ab * h);
+        if (s.turn > 0.5) {
+            // A piece of a path. uv holds the directions of its two joints,
+            // and what lies beyond them belongs to the next piece. Rounded,
+            // so both pieces see the pixel in the very same place.
+            let q = floor(p * 64.0 + 0.5) / 64.0;
+            let past = dot(q - s.rect.zw, s.uv.zw) >= 0.0 && any(s.uv.zw != vec2f(0.0));
+            if (dot(q - a, s.uv.xy) < 0.0 || past) {
+                return vec4f(0.0);
+            }
+            let r = mix(s.radius.x, s.radius.y, h);
+            // Thinner than a pixel it fades instead of staying one wide.
+            cov = edge_aa(away - r) - edge_aa(away + r);
+            color = mix(s.color, s.color2, h);
+        } else {
+            cov = edge_aa(away - s.stroke);
+        }
     } else if (s.kind == ARC) {
         // radius.x = start angle, radius.y = sweep, round caps
         let q = p - center;

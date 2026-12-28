@@ -1,0 +1,11 @@
+[package]
+name = "sillage"
+description = "Lets an app forget what it has not used for a while, like the wake of a boat"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+readme = "README.md"
+keywords = ["memory", "cache", "desktop", "gui"]
+categories = ["caching", "memory-management"]
+
+[dependencies]

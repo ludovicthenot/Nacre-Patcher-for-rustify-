@@ -110,10 +110,88 @@ const SPRITE: u32 = 2;
 const IMAGE: u32 = 3;
 const NV12: u32 = 7;
 const WAVES: u32 = 8;
-pub(crate) const LEANING: u32 = 9;
-pub(crate) const SOFT_IMAGE: u32 = 10;
+const FLOOD: u32 = 9;
+const TILT: u32 = 10;
+const LETTERS: u32 = 12;
+
+/// Something that the renderer draws by itself, see [`Painter::view`]. Lengths are in points, and
+/// `at` is a place in the window.
+#[derive(Clone, Copy, Debug)]
+pub enum View {
+    /// Flames around a disc of `radius` in the middle of the rectangle. The picture is noise that goes
+    /// on at its other side, with one more line around it.
+    Fire { clock: f32, radius: f32, strong: f32, color: Color, hot: Color },
+    /// A piece of a wet pane with a street behind it. The picture has a tile of 1024 pixels with drops,
+    /// and below it the street in four kinds of light.
+    Street { lights: Lights, cars: [[f32; 3]; 2], drops: f32 },
+    /// A drop that runs down that pane. `x` is the middle of its way and `head` where it is.
+    Slide { lights: Lights, x: f32, head: f32, radius: f32, top: f32, bend: f32, long: f32, wet: f32, own: f32 },
+    /// The sky above `sea` with a low sun and mountains that `bands` lift.
+    Dusk { sea: f32, x: f32, radius: f32, up: f32, stripes: f32, kick: f32, bright: f32, bands: [f32; 12] },
+    /// The ground below it, with lines of light that come closer.
+    Road { sea: f32, x: f32, gone: f32, kick: f32, bright: f32 },
+}
+/// The colors of a street, and the ground they lie on from the top to the bottom.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lights {
+    /// What the four kinds of light in the picture look like.
+    pub colors: [Color; 4],
+    /// The top and the bottom of the ground.
+    pub ground: [Color; 2],
+    /// How bright the street is.
+    pub much: f32,
+}
+/// Three numbers from 0 to 1 as one, with 8 bits for each.
+fn packed(v: [f32; 3]) -> f32 {
+    v.iter().fold(0u32, |all, v| all << 8 | (v.clamp(0.0, 1.0) * 255.0).round() as u32) as f32
+}
+fn one(c: Color) -> f32 {
+    packed([c.r, c.g, c.b])
+}
+const FIRE: u32 = 14;
+const STREET: u32 = 15;
+const SLIDE: u32 = 16;
+const DUSK: u32 = 17;
+const ROAD: u32 = 18;
+
+/// How a letter looks in [`Painter::text_kinetic`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Ink {
+    /// Part of the letter in the second color, from the top.
+    pub fill: f32,
+    /// Distance above the line, in font sizes.
+    pub lift: f32,
+    /// Extra size of the word it belongs to. 0.1 is ten percent larger.
+    pub grow: f32,
+    /// Letters with the same number grow around their common middle.
+    pub word: usize,
+    /// Takes the place of the second color for this letter.
+    pub tint: Option<Color>,
+    /// A light that comes from the left instead of from the top: where it has
+    /// got to and how soft its edge is, in layout points. Replaces `fill`.
+    pub front: Option<(f32, f32)>,
+}
+pub(crate) const LEANING: u32 = 19;
+pub(crate) const SOFT_IMAGE: u32 = 20;
 const ARC: u32 = 4;
 const LINE: u32 = 5;
+
+/// A point of a [`Painter::path`], with the width and color the path has there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Knot {
+    /// Where it is, in points.
+    pub at: Vec2,
+    /// Width of the path here, in points. It may be zero.
+    pub width: f32,
+    /// Color of the path here.
+    pub color: Color,
+}
+impl Knot {
+    /// Creates a [`Knot`].
+    pub const fn new(at: Vec2, width: f32, color: Color) -> Self {
+        Self { at, width, color }
+    }
+}
 
 /// Handle to an uploaded image. Index 0 is a white pixel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -188,6 +266,7 @@ pub(crate) struct Paint {
     pub glass_tint: f32,
     pub reduce_transparency: bool,
     pub flat: Option<Color>,
+    pub flat_corner: f32,
     pub software: bool,
     pub increase_contrast: bool,
     /// See [`Context::set_negative`](crate::Context::set_negative).
@@ -259,9 +338,13 @@ impl Paint {
                     d.cmds.push(Cmd::Glass { index, probe });
                 } else {
                     let at = d.shapes.len() as u32;
+                    // A view is drawn in another way, so it is not one of a batch with others.
+                    let view = |s: &ShapeInst| s.kind >= FIRE;
+                    let same = d.shapes.last().is_some_and(|s| view(s) == view(&l.shapes[idx as usize]));
                     d.shapes.push(l.shapes[idx as usize]);
                     if let Some(Cmd::Shapes { end, image: im, .. }) = d.cmds.last_mut()
                         && *end == at
+                        && same
                         && (*im == image || image.0 == u32::MAX || im.0 == u32::MAX)
                     {
                         *end += 1;
@@ -407,13 +490,18 @@ impl Painter<'_> {
             (s.color, s.color2) = (opposite(s.color), opposite(s.color2));
         }
         let e = if s.kind == RRECT { s.soft * 2.5 } else { 0.0 } + s.stroke;
-        if matches!(s.kind, RRECT | IMAGE) {
-            s.turn = self.turn
-        }
         // The near side of a leaning one is larger.
-        let e = if s.kind == LEANING { e + 0.25 * (s.rect[2] - s.rect[0]).max(s.rect[3] - s.rect[1]) } else { e };
-        // The corners of a turned one reach further.
-        let e = if s.turn != 0.0 { e * 1.5 + 0.5 * (s.rect[2] - s.rect[0]).max(s.rect[3] - s.rect[1]) } else { e };
+        let e = match s.kind {
+            crate::liquid::LIQUID => 1e4,
+            LEANING => e + 0.25 * (s.rect[2] - s.rect[0]).max(s.rect[3] - s.rect[1]),
+            RRECT | IMAGE if self.turn != 0.0 => {
+                s.turn = self.turn;
+                // The corners of a turned one reach further.
+                e * 1.5 + 0.5 * (s.rect[2] - s.rect[0]).max(s.rect[3] - s.rect[1])
+            }
+            GLYPH if s.turn != 0.0 => e * 1.5 + 0.5 * (s.rect[2] - s.rect[0]).max(s.rect[3] - s.rect[1]),
+            _ => e,
+        };
         let c = s.clip;
         let (x0, x1) = (s.rect[0].min(s.rect[2]) - e, s.rect[0].max(s.rect[2]) + e);
         let (y0, y1) = (s.rect[1].min(s.rect[3]) - e, s.rect[1].max(s.rect[3]) + e);
@@ -496,6 +584,14 @@ impl Painter<'_> {
         self.push(s, ANY_IMAGE);
     }
 
+    /// Draws a body of liquid glass that hangs from the upper edge of the
+    /// window. Only an [`Overlay`](crate::overlay::Overlay) shows it.
+    pub fn liquid(&mut self, liquid: &crate::liquid::Liquid) {
+        let mut s = self.base(liquid.rect, Color::WHITE);
+        liquid.write(&mut s, self.paint.ppp);
+        self.push(s, liquid.picture.unwrap_or(ANY_IMAGE));
+    }
+
     /// Draws the outline of a rectangle, centered on its edge.
     pub fn stroke(&mut self, rect: Rect, corner: impl Into<Corner>, width: f32, color: Color) {
         let mut s = self.base(rect, color);
@@ -512,12 +608,66 @@ impl Painter<'_> {
         self.push(s, ANY_IMAGE);
     }
 
+    /// Like [`Self::shadow`], for a shadow below something opaque. Nothing is
+    /// drawn inside `covered`, where it could not be seen and only cost time.
+    pub fn shadow_around(&mut self, rect: Rect, corner: impl Into<Corner>, softness: f32, color: Color, covered: Rect) {
+        let [x0, y0, x1, y1] = self.px(covered);
+        // Whole pixels, so every pixel belongs to one side only.
+        let (x0, y0, x1, y1) = (x0.ceil(), y0.ceil(), x1.floor(), y1.floor());
+        if self.opacity < 0.999 || x1 - x0 < 64.0 || y1 - y0 < 64.0 {
+            return self.shadow(rect, corner, softness, color);
+        }
+        let mut s = self.base(rect, color);
+        self.round(&mut s, rect, corner.into());
+        s.soft = softness * self.paint.ppp;
+        let clip = s.clip;
+        const FAR: f32 = 1e6;
+        for side in [[-FAR, -FAR, FAR, y0], [-FAR, y1, FAR, FAR], [-FAR, y0, x0, y1], [x1, y0, FAR, y1]] {
+            s.clip = [clip[0].max(side[0]), clip[1].max(side[1]), clip[2].min(side[2]), clip[3].min(side[3])];
+            if s.clip[0] < s.clip[2] && s.clip[1] < s.clip[3] {
+                self.push(s, ANY_IMAGE);
+            }
+        }
+    }
+
     /// Draws a line from `from` to `to` with round ends.
     pub fn line(&mut self, from: Vec2, to: Vec2, width: f32, color: Color) {
         let mut s = self.base(Rect { min: from, max: to }, color);
         s.stroke = (width * 0.5 * self.paint.ppp).max(0.35);
         s.kind = LINE;
         self.push(s, ANY_IMAGE);
+    }
+
+    /// Draws one line through all `knots`, with round ends and joints. Width
+    /// and color run from one to the next. No pixel is covered twice, so the
+    /// line may be translucent or lie under a soft mask.
+    pub fn path(&mut self, knots: &[Knot]) {
+        let ppp = self.paint.ppp;
+        let far = |a: Vec2, b: Vec2| (b - a).length() * ppp > 0.02;
+        let mut start = Vec2::ZERO;
+        let mut i = 0;
+        while i + 1 < knots.len() {
+            // Points in the same place have no direction.
+            let Some(n) = (i + 1..knots.len()).find(|&n| far(knots[i].at, knots[n].at)) else { break };
+            let (a, b) = (knots[i], knots[n]);
+            let after = (n + 1..knots.len()).find(|&k| far(b.at, knots[k].at)).map(|k| knots[k].at);
+            // Two pieces share a joint along the line between them.
+            let end = after.map_or(Vec2::ZERO, |c| {
+                let sum = (b.at - a.at).normalized() + (c - b.at).normalized();
+                if sum.length() > 0.05 { sum.normalized() } else { Vec2::ZERO }
+            });
+            let mut s = self.base(Rect { min: a.at, max: b.at }, a.color);
+            s.color2 = b.color.fade(self.opacity).to_array();
+            s.uv = [start.x, start.y, end.x, end.y];
+            s.radius = [a.width.max(0.) * 0.5 * ppp, b.width.max(0.) * 0.5 * ppp];
+            s.stroke = s.radius[0].max(s.radius[1]);
+            s.turn = 1.0;
+            s.kind = LINE;
+            if s.stroke > 0.0 {
+                self.push(s, ANY_IMAGE);
+            }
+            (start, i) = (end, n);
+        }
     }
 
     /// Draws an arc with round ends around `center`. Angles are in radians,
@@ -560,6 +710,68 @@ impl Painter<'_> {
         self.push(s, image);
     }
 
+    /// Draws a picture made of letters from an image of [`Context::stream_plane`](crate::Context::stream_plane):
+    /// for `grid` cells which letter it is, counted from 1 with 0 for none, then its red, green and
+    /// blue as planes of the same size, then the letters of `size` pixels in rows as wide as the image.
+    pub fn letters(&mut self, at: Vec2, image: ImageId, grid: (u32, u32), size: (u32, u32), opacity: f32) {
+        if self.paint.software {
+            return;
+        }
+        let ppp = self.paint.ppp;
+        let at = vec2((at.x * ppp).round(), (at.y * ppp).round()) / ppp;
+        let all = vec2((grid.0 * size.0) as f32, (grid.1 * size.1) as f32) / ppp;
+        let mut s = self.base(Rect { min: at, max: at + all }, Color::WHITE.fade(opacity));
+        s.uv = [grid.0 as f32, grid.1 as f32, size.0 as f32, size.1 as f32];
+        s.kind = LETTERS;
+        self.push(s, image);
+    }
+
+    /// Draws one of the [`View`]s into `rect` with a picture that nothing else is drawn with.
+    pub fn view(&mut self, rect: Rect, image: ImageId, view: View, opacity: f32) {
+        if self.paint.software {
+            return;
+        }
+        let ppp = self.paint.ppp;
+        let mut s = self.base(rect, Color::WHITE.fade(opacity));
+        s.power = 0.0;
+        let street = |s: &mut ShapeInst, l: &Lights| {
+            (s.color[0], s.color[1], s.color[2]) = (one(l.ground[0]), one(l.ground[1]), l.much);
+            s.color2 = l.colors.map(one)
+        };
+        match view {
+            View::Fire { clock, radius, strong, color, hot } => {
+                s.kind = FIRE;
+                s.uv = [clock, radius * ppp, strong, 0.0];
+                (s.color[0], s.color[1], s.color[2]) = (color.r, color.g, color.b);
+                s.color2 = [hot.r, hot.g, hot.b, 0.0]
+            }
+            View::Street { lights, cars, drops } => {
+                s.kind = STREET;
+                street(&mut s, &lights);
+                s.uv = [cars[0][0], cars[0][1], cars[0][2], drops];
+                (s.radius, s.power) = ([cars[1][0], cars[1][1]], cars[1][2])
+            }
+            View::Slide { lights, x, head, radius, top, bend, long, wet, own } => {
+                s.kind = SLIDE;
+                street(&mut s, &lights);
+                s.uv = [x * ppp, head * ppp, radius * ppp, top * ppp];
+                (s.radius, s.power, s.turn) = ([bend, long], wet, own)
+            }
+            View::Dusk { sea, x, radius, up, stripes, kick, bright, bands } => {
+                s.kind = DUSK;
+                s.uv = [sea * ppp, x * ppp, radius * ppp, up * ppp];
+                (s.radius, s.power) = ([stripes, kick], bright);
+                s.color2 = std::array::from_fn(|n| packed([bands[3 * n], bands[3 * n + 1], bands[3 * n + 2]]))
+            }
+            View::Road { sea, x, gone, kick, bright } => {
+                s.kind = ROAD;
+                s.uv = [sea * ppp, x * ppp, gone, kick];
+                s.power = bright
+            }
+        }
+        self.push(s, image);
+    }
+
     /// Draws the part `uv` (0 to 1 on both axes) of an image into `rect`,
     /// multiplied by `tint`.
     pub fn image(&mut self, rect: Rect, corner: impl Into<Corner>, image: ImageId, uv: Rect, tint: Color) {
@@ -568,6 +780,89 @@ impl Painter<'_> {
         s.uv = [uv.min.x, uv.min.y, uv.max.x, uv.max.y];
         s.kind = IMAGE;
         self.push(s, image);
+    }
+
+    /// Draws an image that spreads out of `origin`. It has come `reach` points
+    /// far and gets opaque over the last `front` points. `drift` bends the
+    /// picture: the phase of the movement and how far it goes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn image_flood(
+        &mut self,
+        rect: Rect,
+        image: ImageId,
+        uv: Rect,
+        tint: Color,
+        origin: Vec2,
+        reach: f32,
+        front: f32,
+        drift: [f32; 2],
+    ) {
+        if self.paint.software {
+            // The software renderer has no radial front, so it fades instead.
+            let far = (rect.min - origin).length().max((rect.max - origin).length());
+            let shown = (reach / (far + front)).clamp(0.0, 1.0);
+            return self.image(rect, 0.0, image, uv, tint.fade(shown));
+        }
+        let ppp = self.paint.ppp;
+        let mut s = self.base(rect, tint);
+        s.uv = [uv.min.x, uv.min.y, uv.max.x, uv.max.y];
+        s.radius = [origin.x * ppp, origin.y * ppp];
+        s.stroke = reach * ppp;
+        s.soft = front.max(1.0) * ppp;
+        s.color2 = [drift[0], drift[1], 0.0, 0.0];
+        s.kind = FLOOD;
+        self.push(s, image);
+    }
+
+    /// Draws an image on a card that turns in space. `tilt` holds the angles in
+    /// radians: `x` nods, `y` turns sideways.
+    pub fn image_tilted(
+        &mut self,
+        rect: Rect,
+        corner: impl Into<Corner>,
+        image: ImageId,
+        uv: Rect,
+        tint: Color,
+        tilt: Vec2,
+    ) {
+        if self.paint.software {
+            return self.image(rect, corner, image, uv, tint);
+        }
+        let mut s = self.base(rect, tint);
+        self.round(&mut s, rect, corner.into());
+        s.uv = [uv.min.x, uv.min.y, uv.max.x, uv.max.y];
+        s.color2 = [tilt.x, tilt.y, 0.0, 0.0];
+        // Only widens the area that gets redrawn: a near edge grows.
+        s.soft = 0.12 * rect.width().max(rect.height()) * self.paint.ppp;
+        s.kind = TILT;
+        self.push(s, image);
+    }
+
+    /// Draws a whole image turned by `angle` radians around its middle.
+    pub fn image_rolled(&mut self, rect: Rect, image: ImageId, tint: Color, angle: f32) {
+        let whole = Rect { min: Vec2::ZERO, max: Vec2::splat(1.0) };
+        if self.paint.software {
+            return self.image(rect, 0.0, image, whole, tint);
+        }
+        let mut s = self.base(rect, tint);
+        self.round(&mut s, rect, Corner::Circular(0.0));
+        s.uv = [0.0, 0.0, 1.0, 1.0];
+        // The last number leaves out the light on the edge of a card.
+        s.color2 = [0.0, 0.0, angle, 1.0];
+        // Only widens the area that gets redrawn, by 2.5 times this: a corner of a square sticks out by
+        // a fifth of its side, and one of a long picture by up to half.
+        let long = 1.0 - rect.width().min(rect.height()) / rect.width().max(rect.height()).max(1.0);
+        s.soft = (0.085 + 0.115 * long) * rect.width().max(rect.height()) * self.paint.ppp;
+        s.kind = TILT;
+        self.push(s, image);
+    }
+
+    /// Draws one letter around `center`, for pictures that are made of them.
+    pub fn letter(&mut self, center: Vec2, letter: char, style: &crate::text::TextStyle, color: Color) {
+        if color.a > 0.003 {
+            let l = self.text.layout(letter.encode_utf8(&mut [0; 4]), style);
+            self.text(center - l.size * 0.5, &l, color)
+        }
     }
 
     /// Draws an image as a plate that leans in space, by `lean.x` radians around its horizontal axis and
@@ -726,11 +1021,130 @@ impl Painter<'_> {
                     } else if x + reach <= min.x || e.color {
                         s.color = pick(right);
                     } else {
-                        // Glyphs don't use corner radii, so the edge and half its width go there.
+                        // Glyphs don't use corner radii, so the edge and half its width go there. Below zero
+                        // it goes from the left.
                         (s.color, s.color2) = (pick(right), pick(left));
-                        s.radius = [x, reach];
+                        s.radius = [x, -reach];
                     }
                 }
+            }
+            self.push(s, ANY_IMAGE);
+        }
+    }
+
+    /// Fills text downwards from the first color to the second. The callback
+    /// takes a cluster's UTF-8 byte offset and returns (fraction, lift in em).
+    /// Glyphs on each baseline share the same vertical coordinate system.
+    pub fn text_scaled_fill(
+        &mut self,
+        position: Vec2,
+        layout: &Rc<TextLayout>,
+        colors: [Color; 2],
+        scale: f32,
+        origin: Vec2,
+        progress: impl Fn(usize) -> (f32, f32),
+    ) {
+        self.text_kinetic(position, layout, colors, scale, origin, |byte| {
+            let (fill, lift) = progress(byte);
+            Ink { fill, lift, ..Ink::default() }
+        })
+    }
+
+    /// Like [`Self::text_scaled_fill`], for text whose words also change size.
+    pub fn text_kinetic(
+        &mut self,
+        position: Vec2,
+        layout: &Rc<TextLayout>,
+        colors: [Color; 2],
+        scale: f32,
+        origin: Vec2,
+        ink: impl Fn(usize) -> Ink,
+    ) {
+        let (pos, l, c, about) = (position, layout, colors[0], origin);
+        if self.hidden || c.a.max(colors[1].a) * self.opacity <= 0.002 {
+            return;
+        }
+        let ppp = self.paint.ppp;
+        let moving = (scale - 1.0).abs() > 1e-3;
+        let want = l.font_size * ppp * scale;
+        // Without a GPU, growing text is scaled from fewer sizes: cutting new
+        // letters for every frame would take longer than the frame lasts.
+        let grid = if self.paint.software { 3.0 } else { 0.5 };
+        let px = if moving { (want / grid).round().max(1.0) * grid } else { l.font_size * ppp };
+        let residual = if moving { want / px } else { 1.0 };
+        let about_px = about * ppp;
+        // Text wholly outside the clip is not rasterized at all, and glyphs
+        // outside it are skipped before they reach the atlas.
+        let clip = self.clip;
+        let margin = l.font_size * scale.max(1.0) * 1.5;
+        let corners = [pos, pos + l.size].map(|p| about + (p - about) * scale);
+        let bounds = Rect { min: corners[0].min(corners[1]), max: corners[0].max(corners[1]) };
+        if !bounds.expand(margin).intersects(&clip) {
+            return;
+        }
+        let near = clip.expand(margin);
+        // Middle of the word that is being looked at, in layout points.
+        let mut word: Option<(usize, f32, f32)> = None;
+        for (n, g) in l.glyphs.iter().enumerate() {
+            let at_pt = about + (pos + g.pos - about) * scale;
+            if !near.contains(at_pt) {
+                continue;
+            }
+            // Baselines sit on whole pixels at rest. While scaled, the glyph
+            // moves away from that same snapped place, so the text lands
+            // exactly where it rests and never hops by a fraction of a pixel
+            // when the scale reaches 1.
+            let mut rest = (pos + g.pos) * ppp;
+            rest.y = rest.y.round();
+            let at = if moving { about_px + (rest - about_px) * scale } else { rest };
+            let Some((e, o)) = self.text.glyph(g, px, at) else { continue };
+            // Shift the already rasterized quad, keeping kerning, joins and
+            // atlas keys unchanged as a cluster rises and settles.
+            let Ink { fill, lift, grow, word: number, tint, front } = ink(g.start);
+            let second = tint.unwrap_or(colors[1]);
+            // Where the light from the left ends, scaled like the letters.
+            let mut reach = front.map(|(x, soft)| ((about.x + (pos.x + x - about.x) * scale) * ppp, soft * scale * ppp));
+            let rise = lift * want;
+            let mut min = if moving { at + (o - at + e.offset) * residual } else { o + e.offset };
+            min.y -= rise;
+            let mut max = min + e.size * residual;
+            let mut edge = at.y - rise + (fill * 1.26 - 0.92) * want;
+            if grow != 0.0 {
+                if word.is_none_or(|(w, line, _)| w != number || line != g.pos.y) {
+                    let rest = &l.glyphs[n..];
+                    let same = |o: &crate::text::Glyph| ink(o.start).word == number && o.pos.y == g.pos.y;
+                    let count = rest.iter().take_while(|o| same(o)).count().max(1);
+                    let end = rest
+                        .get(count)
+                        .filter(|o| o.pos.y == g.pos.y)
+                        .map_or(rest[count - 1].pos.x + l.font_size * 0.5, |o| o.pos.x);
+                    word = Some((number, g.pos.y, (g.pos.x + end) * 0.5));
+                }
+                let middle = vec2(word.map_or(g.pos.x, |w| w.2), g.pos.y - l.font_size * 0.34);
+                let pivot = (about + (pos + middle - about) * scale) * ppp - vec2(0.0, rise);
+                let k = 1.0 + grow;
+                min = pivot + (min - pivot) * k;
+                max = pivot + (max - pivot) * k;
+                edge = pivot.y + (edge - pivot.y) * k;
+                if let Some((x, _)) = &mut reach {
+                    *x = pivot.x + (*x - pivot.x) * k;
+                }
+            }
+            let mut s = self.base(Rect::default(), c);
+            s.rect = [min.x, min.y, max.x, max.y];
+            s.uv = e.uv;
+            s.kind = if e.color { SPRITE } else { GLYPH };
+            if let Some((x, soft)) = reach.filter(|_| !e.color) {
+                // A negative feather tells the shader to go from the left.
+                s.radius = [x, -soft.max(1.0)];
+                s.color2 = second.fade(self.opacity).to_array();
+            } else if fill >= 1.0 {
+                s.color = second.fade(self.opacity).to_array();
+            } else if fill > 0.0 && !e.color {
+                // Glyphs don't use corner radii. Store the edge and its
+                // feather in pixels so no extra text pass or mask is needed.
+                s.radius = [edge, (0.15 * want).max(1.0)];
+                s.color2 = second.fade(self.opacity).to_array();
             }
             self.push(s, ANY_IMAGE);
         }
@@ -744,6 +1158,12 @@ impl Painter<'_> {
 
     /// Draws an icon `size` points wide, centered on `center`.
     pub fn icon(&mut self, center: Vec2, size: f32, icon: Icon, color: Color) {
+        self.icon_turned(center, size, icon, color, 0.0)
+    }
+
+    /// Like [`Painter::icon`], turned by `angle` radians to the right around `center`. The masks stay
+    /// where they are.
+    pub fn icon_turned(&mut self, center: Vec2, size: f32, icon: Icon, color: Color, angle: f32) {
         if self.hidden || !Rect::from_center_size(center, Vec2::splat(size)).intersects(&self.clip) {
             return;
         }
@@ -762,6 +1182,7 @@ impl Painter<'_> {
         let mut s = self.base(Rect::default(), c);
         s.rect = [min.x, min.y, min.x + want, min.y + want];
         s.uv = e.uv;
+        s.turn = angle;
         s.kind = GLYPH;
         self.push(s, ANY_IMAGE);
     }
@@ -817,7 +1238,7 @@ impl Painter<'_> {
 
     /// Glass as a plain surface, see [`Theme::flat`](crate::Theme::flat).
     fn flat_glass(&mut self, g: &Glass, face: Color) {
-        const RADIUS: f32 = FLAT_RADIUS;
+        let most = self.paint.flat_corner;
         let m = &g.material;
         let there = g.presence * g.opacity;
         // A lens only bends what is painted already. Without a color of its own nothing is left of it.
@@ -831,7 +1252,7 @@ impl Painter<'_> {
                 None => face,
             };
             let corner = match sh.corner {
-                Corner::Radius(r) => Corner::Radius(r.min(RADIUS)),
+                Corner::Radius(r) => Corner::Radius(r.min(most)),
                 corner => corner,
             };
             // Controls lie flat, only what floats over the content casts a shadow.

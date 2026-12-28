@@ -479,8 +479,22 @@ fn build(r: &Route) -> Option<Page> {
             _ => None,
         },
         Route::Recents(_) => Some(recents()),
-        Route::Profile | Route::Settings => Some(Page::Profile(actions::UserProfile { uri: "spotify:user:mira".into(), username: "mira".into(), display_name: "Mira".into(), avatar: art("avatar"), ..Default::default() })),
+        Route::Profile | Route::Settings | Route::Nacre | Route::Bars | Route::Studio => Some(Page::Profile(actions::UserProfile { uri: "spotify:user:mira".into(), username: "mira".into(), display_name: "Mira".into(), avatar: art("avatar"), ..Default::default() })),
         Route::Lyrics(u) => Some(words(u)),
+        Route::User(u) if u.ends_with(":mira") => Some(Page::User(UserProfileView {
+            uri: u.clone(),
+            username: "mira".into(),
+            display_name: "Mira".into(),
+            image: art("avatar"),
+            is_current_user: true,
+            followers: 12,
+            following: 38,
+            top_artists: ARTISTS.iter().take(6).map(artist_card).collect(),
+            top_tracks: mix(21, 10),
+            public_playlists: PLAYLISTS.iter().map(list_card).collect(),
+            total_public_playlists: PLAYLISTS.len() as u64,
+            ..Default::default()
+        })),
         Route::User(u) => Some(Page::User(UserProfileView {
             uri: u.clone(),
             username: "loop".into(),

@@ -121,10 +121,11 @@ impl Desk {
     }
     /// Corners and sizes of the theme that is on. The search of the settings finds them one by one.
     pub fn shape_editor(&mut self, ui: &mut Ui, skin: Skin) {
+        let worn = self.extra.worn();
         if self.v.settings_query.trim().is_empty() {
             section_title(ui, tr("Shape|theme"))
         }
-        let usual = OFFICIAL.iter().find(|o| o.1 == skin).map(|o| Theme::read(o.0, o.2).colors.sizes()).unwrap_or_default();
+        let usual = as_it_comes(worn).sizes();
         let own = shape(&self.extra).sizes();
         let (mut change, mut done) = (None, false);
         for (n, name) in SIZES.into_iter().enumerate() {
@@ -141,7 +142,7 @@ impl Desk {
             done |= ended
         }
         if let Some((n, value)) = change {
-            let sizes = self.extra.shapes.entry(official(skin).into()).or_default();
+            let sizes = self.extra.shapes.entry(worn.into()).or_default();
             match value {
                 Some(value) => sizes.insert(css::SIZES[n].0.into(), value),
                 None => sizes.remove(css::SIZES[n].0),

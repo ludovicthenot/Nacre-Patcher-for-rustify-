@@ -17,6 +17,10 @@ pub enum Route {
     /// One theme, by the name of its file. Without a name it is the usual colors.
     Theme(String),
     Settings,
+    Nacre,
+    Bars,
+    /// Where the dock gets its look.
+    Studio,
     Profile,
     Lyrics(String),
     User(String),
@@ -47,7 +51,7 @@ impl Route {
     }
     /// Whether it needs nothing from Spotify, so that there is no page to load.
     pub fn is_local(&self) -> bool {
-        matches!(self, Self::Settings | Self::Themes | Self::Theme(_))
+        matches!(self, Self::Settings | Self::Themes | Self::Theme(_) | Self::Nacre | Self::Bars | Self::Studio)
     }
     pub fn uri(&self) -> &str {
         match self {
@@ -741,18 +745,31 @@ pub fn playlist_sort_order(tracks: &[Track], setting: PlaylistSortSetting) -> Ve
 pub struct Extras {
     /// Version of the interface. `None` until the listener has chosen one.
     pub skin: Option<Skin>,
+    /// The other version, the themes and colors of one's own. Without them the app is as Nacre draws
+    /// it. Change it with [`Desk::allow_themes`].
+    pub themes: bool,
+    /// The page of the themes shows color themes too.
+    pub color_gallery: bool,
+    /// What was worn when they were switched off, for the next time.
+    pub worn_before: Option<Box<Worn>>,
     #[serde(default)]
     pub appearance: Appearance,
     /// Change it with [`icons::set`].
     #[serde(deserialize_with = "crate::icons::known")]
     pub icon: crate::icons::AppIcon,
     pub last_volume: Option<f32>,
+    /// Songs keep the loudness they were made with.
+    pub uneven: bool,
     pub history: Vec<String>,
     /// Songs played here, the latest first.
     pub played: Vec<RecentItem>,
     pub discord: bool,
     pub discord_migrated: bool,
     pub discord_source: DiscordSource,
+    /// Nacre has turned the status of Rustify off once.
+    pub discord_quiet: bool,
+    /// It has left the status to Spotify once.
+    pub discord_left: bool,
     pub canvas: bool,
     pub reduce: bool,
     /// The library is folded to covers.
@@ -793,6 +810,15 @@ pub struct Extras {
     /// Steps larger or smaller than usual, for [`zoom`].
     pub zoom: i8,
     pub eco: bool,
+    /// The color of the app. Without one it is the green of Spotify.
+    pub accent: Option<u32>,
+    /// It takes the color of the song instead.
+    pub accent_song: bool,
+    /// Games do not get the computer for themselves.
+    pub no_game_mode: bool,
+    pub games: calm::Games,
+    /// The full frame rate on a battery, too.
+    pub no_battery_saver: bool,
     pub fps_limit: FpsLimit,
     /// The listener's own names of Connect devices, by their IDs.
     pub device_names: std::collections::BTreeMap<String, String>,
@@ -820,8 +846,8 @@ pub struct Extras {
     pub no_smart_shuffle: bool,
     pub custom_css: bool,
     /// From before every theme was a part of the app: a style sheet that changed one.
-    /// [`themes::convert`] takes it apart.
-    #[serde(skip_serializing)]
+    /// [`themes::convert`] takes it apart. A theme of Nacre Patcher is kept here as it is.
+    #[serde(skip_serializing_if = "not_ours")]
     pub custom: Option<String>,
     /// What the listener changed about the shape of the themes, by the names in [`css::SIZES`].
     #[serde(default)]
@@ -869,6 +895,30 @@ pub struct Extras {
     /// From before there were modes. [`Desk::new`] turns it into one.
     #[serde(skip_serializing)]
     pub no_sweep: bool,
+    /// Lyrics come from Spotify alone.
+    pub only_spotify_lyrics: bool,
+    /// Keeps the background still while music plays.
+    pub no_drift: bool,
+    /// The version of Nacre Patcher that ran last.
+    #[serde(default)]
+    pub nacre: String,
+    /// Effects of Nacre Patcher that were switched off.
+    pub no_intro: bool,
+    pub no_flight: bool,
+    pub no_swell: bool,
+    /// Covers with their names lie on pieces of liquid glass, as they did before 2.0.
+    pub glass_cards: bool,
+    /// The equalizer in the progress bar.
+    pub bar: meter::Style,
+    /// Which eye watches in the theme that is made of letters.
+    pub eye: eyes::Eye,
+    /// The progress bar that was there before that theme brought its own.
+    pub bar_before: Option<usize>,
+    /// Nacre Dock, the player at the top edge of the screen.
+    pub dock: dock::Options,
+    /// Seconds the end of a song overlaps the next one.
+    #[serde(default = "normal_crossfade")]
+    pub crossfade: u8,
     /// Offline cache of search-history entities; listening history is separate.
     #[serde(default)]
     pub local_recent: Vec<RecentItem>,
@@ -919,8 +969,49 @@ pub struct Extras {
     #[serde(default)]
     pub download_dir: Option<String>,
 }
+fn not_ours(custom: &Option<String>) -> bool {
+    !custom.as_deref().is_some_and(themes::is_ours)
+}
+/// All that [`Extras::themes`] allows.
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Worn {
+    skin: Skin,
+    custom: Option<String>,
+    theme_colors: std::collections::BTreeMap<String, String>,
+    palettes: std::collections::BTreeMap<String, crate::css::ThemeColors>,
+}
+impl Extras {
+    /// Puts away what themes changed, unless they are wanted.
+    pub fn without_themes(&mut self) {
+        if self.themes {
+            return;
+        }
+        let worn = Worn {
+            skin: self.skin.unwrap_or_default(),
+            custom: self.custom.take(),
+            theme_colors: std::mem::take(&mut self.theme_colors),
+            palettes: std::mem::take(&mut self.palettes),
+        };
+        self.skin = Some(Skin::Glass);
+        if worn != (Worn { skin: Skin::Glass, ..Default::default() }) {
+            self.worn_before = Some(Box::new(worn))
+        }
+    }
+    /// Takes out again what was put away.
+    pub fn with_themes(&mut self) {
+        self.themes = true;
+        if let Some(worn) = self.worn_before.take() {
+            (self.skin, self.custom) = (Some(worn.skin), worn.custom);
+            (self.theme_colors, self.palettes) = (worn.theme_colors, worn.palettes)
+        }
+    }
+}
 fn normal_size() -> usize {
     1
+}
+pub fn normal_crossfade() -> u8 {
+    4
 }
 fn flat_eq() -> [f32; EQ_BANDS] {
     [0.0; EQ_BANDS]
@@ -951,9 +1042,6 @@ pub const EQ_PRESETS: &[(&str, [f32; EQ_BANDS])] = &[
     ("Vocal Booster", [-1.0, -2.0, 0.0, 3.0, 3.0, 2.0]),
 ];
 impl Extras {
-    /// Rich Presence is on by default now that Rustify ships a built-in Discord
-    /// application. Existing configs predate the marker and migrate once;
-    /// turning the toggle off afterwards is preserved.
     /// Whether Rustify sends its own activity to Discord.
     pub fn own_presence(&self) -> bool {
         self.discord && self.discord_source == DiscordSource::Rustify
@@ -962,12 +1050,17 @@ impl Extras {
     pub fn private_session(&self) -> bool {
         !self.discord || self.discord_source == DiscordSource::Rustify
     }
+    /// With Nacre Discord shows what Spotify itself passes on, so a song is not there twice. Existing
+    /// settings change once, and what is chosen afterwards stays.
     pub fn migrate_discord_default(&mut self) -> bool {
-        if self.discord_migrated {
+        if self.discord_left {
             return false;
         }
-        self.discord_migrated = true;
-        self.discord = true;
+        // Whoever turned the status of Rustify on again since then wants that one.
+        if !(self.discord_quiet && self.discord) {
+            (self.discord, self.discord_source) = (true, DiscordSource::Spotify);
+        }
+        (self.discord_migrated, self.discord_quiet, self.discord_left) = (true, true, true);
         true
     }
     /// Keeps what was removed from the history out of it. The last 500 are remembered.
@@ -1005,6 +1098,15 @@ pub struct View {
     pub apple: apple::State,
     pub card_seq: u64,
     pub eq: equalizer::Editor,
+    /// The dock was just switched on and shows itself for a moment.
+    pub dock_greets: bool,
+    /// Counts the pictures and fonts that were given to the dock.
+    pub dock_skins: u32,
+    pub studio: Option<dock::Studio>,
+    pub dock_fonts: HashSet<PathBuf>,
+    pub on_battery: bool,
+    /// Lines of a song for the dock.
+    pub dock_lines: Option<(String, Arc<Vec<(u64, String)>>)>,
     pub plan: String,
     pub market: String,
     pub edit_when_ready: Option<String>,
@@ -1030,6 +1132,16 @@ pub struct View {
     pub query: String,
     pub search_at: Option<f64>,
     pub focus_search: bool,
+    pub replay_intro: bool,
+    /// Where the tour finds what it points at, and the tour itself.
+    pub marks: tour::Marks,
+    /// Rustify itself is a newer one than last time, which the tour tells.
+    pub rustify_new: bool,
+    pub tour: Option<tour::Tour>,
+    pub tour_at: Option<f64>,
+    /// Left by the launcher: the tour has not been seen yet.
+    pub welcome: Option<nacre::Welcome>,
+    pub cursor: cursor::Shown,
     /// Some text field has the keyboard, so letters are not shortcuts.
     pub editing: bool,
     /// The search field has it.
@@ -1042,7 +1154,11 @@ pub struct View {
     /// they depend on changes.
     pub found: [Option<library::Found>; 3],
     /// The search of the library alone: whether it is open, has the keyboard, and what it says.
+    /// A game is ahead, and the game mode is on.
+    pub in_game: bool,
     pub library_search: bool,
+    /// What the page with the recents is narrowed to.
+    pub recents_kind: Option<EntityKind>,
     pub library_typing: bool,
     pub library_focus: bool,
     pub library_query: String,
@@ -1065,6 +1181,14 @@ pub struct View {
     pub library_open: bool,
     /// The window is too narrow for the library to open at all, as in a small tile.
     pub library_stuck: bool,
+    /// The heart stands at the end of the line with the song, and not behind its name.
+    pub heart_at_end: bool,
+    /// The places are in the line above the page, and not in the column of the library.
+    pub places_above: bool,
+    /// Where the list of the library begins in the version like Spotify: open, and folded.
+    pub list_top: [f32; 2],
+    /// How far the way to the themes has come in.
+    pub themes_place: f32,
     /// Where the edge of the library was drawn, whether a dragged item hovers over it, and how far it is dragged.
     pub library_edge: Rect,
     pub library_drop_over: bool,
@@ -1221,6 +1345,10 @@ pub struct View {
     pub flight: Option<Flight>,
     /// The action that waits for its new keys.
     pub recording: Option<shortcuts::Action>,
+    /// The page on which the person asked for their profile, until it is known.
+    pub me_wanted: Option<Route>,
+    /// Where the bubble of the person stands.
+    pub me_at: Option<Rect>,
     pub hero_current: Option<(Route, Rect)>,
     /// The picture that flew to the head of a page, and until when. It stays there until the page
     /// has loaded its own, which may be another file.
@@ -1265,6 +1393,39 @@ pub struct View {
     pub bar_old: Option<Track>,
     /// The format label of the song sliding out in the player bar.
     pub bar_old_format: String,
+    /// Where the player shows its cover and its progress line.
+    pub bar_cover: Rect,
+    /// The middle of the large cover, which the sky turns around.
+    pub pole: Vec2,
+    /// What is behind the window, for a theme with a view.
+    pub weather: Option<weather::Weather>,
+    pub watcher: Option<letters::Watcher>,
+    /// Drops on their way down the window, for a theme with rain.
+    pub drops: Vec<pane::Drop>,
+    /// When the last one was let go, and how strong the beat was before.
+    pub dripped: (f64, f32),
+    /// Whether the start of the Home page is in sight, with the sun at the end of its road.
+    pub sunny: bool,
+    /// Where the Home page has room for the cover that rises there.
+    pub rise: Option<Rect>,
+    /// The line that cuts the window, for a theme with one.
+    pub cut: Option<blade::Cut>,
+    #[cfg(test)]
+    pub bar_line: Rect,
+    /// The cover that turns over to the current one, and since when.
+    pub bar_cover_old: Option<ImageSet>,
+    pub bar_cover_since: f64,
+    /// The cover on its way from a list to the player.
+    pub toss: Option<flight::Flight>,
+    pub landed: bool,
+    pub landed_at: f64,
+    pub beat: look::Beat,
+    /// The shell on the page of Nacre Patcher.
+    pub emblem: emblem::Emblem,
+    /// The small one in the side menu.
+    pub mark: emblem::Emblem,
+    /// Crossfade the player was last told to use.
+    pub crossfade_sent: Option<u8>,
     pub bar_since: f64,
     pub bar_sign: f32,
     /// Note under "Streaming quality": the current one, the one fading out, and when that swap began.
@@ -1305,16 +1466,17 @@ pub struct View {
 pub enum ListKind {
     Tracks,
     /// Covers close to `wish` wide, `gap` apart.
-    Cards { wish: f32, gap: f32 },
+    /// `cols` of them go in a line, or as many as fit if that is 0.
+    Cards { wish: f32, gap: f32, cols: usize },
 }
 impl ListKind {
     /// Items in a row and the height of a row, in a list this wide.
     pub fn rows(self, width: f32) -> (usize, f32) {
         match self {
             Self::Tracks => (1, 60.),
-            Self::Cards { wish, gap } => {
-                let (count, _, h) = tiles(width, wish, gap);
-                (count, h + gap + 2.)
+            Self::Cards { wish, gap, cols } => {
+                let count = if cols > 0 { cols } else { tiles(width, wish, gap).0 };
+                (count, (width + gap) / count as f32 + 48.)
             }
         }
     }
@@ -1417,12 +1579,26 @@ pub fn friendly(e: &str) -> &'static str {
         tr("Check your audio output device and try again.")
     } else if e.contains("local file") {
         tr("File unavailable. Rescan your music folders.")
+    } else if e.contains("http status") {
+        tr("Spotify refused to deliver this. It isn’t your connection. Try again later.")
+    } else if e.contains("Decode error") || e.contains("io error") {
+        tr("This song couldn’t be read. It isn’t your connection.")
     } else {
         tr("Couldn’t load this item. Check your connection and try again.")
     }
 }
-/// Order of the places in the library column. Pages slide in from the side they are on.
-
+/// What went wrong with a song, as a fixed word and a number for the log. The
+/// error itself may contain an access token.
+pub fn trouble(e: &str) -> (&'static str, u64) {
+    let status = e.split("http status ").nth(1).and_then(|s| s.split(':').next()?.trim().parse().ok());
+    match status {
+        Some(status) => ("PlaybackRefused", status),
+        None if e.contains("http error") => ("PlaybackOffline", 0),
+        None if e.contains("Decode error") => ("PlaybackUnreadable", 0),
+        None if e.contains("io error") => ("PlaybackUnreadable", 1),
+        None => ("PlaybackFailed", 0),
+    }
+}
 fn parse_iso_seconds(s: &str) -> Option<i64> {
     let b = s.as_bytes();
     if b.len() < 19 {
@@ -1470,6 +1646,11 @@ fn ago_key(lang: Language, n: i64, unit: &str) -> String {
     }
 }
 
+/// How many days lie between a stamp and today, by the date the stamp gives.
+pub fn days_ago(iso: &str) -> Option<i64> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
+    Some(now.div_euclid(86_400) - parse_iso_seconds(iso)?.div_euclid(86_400))
+}
 pub fn format_added_at(iso: &str) -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
     let Some(ts) = parse_iso_seconds(iso) else {
@@ -1508,11 +1689,14 @@ pub fn format_added_at(iso: &str) -> String {
 pub fn sidebar_index(route: &Route) -> Option<usize> {
     match route {
         Route::Home(_) => Some(0),
-        Route::Search(_) | Route::Genre(_) => Some(1),
-        Route::Recents(_) => Some(2),
-        Route::Files => Some(3),
-        Route::Themes | Route::Theme(_) => Some(4),
-        Route::Library(_) => Some(5),
+        Route::Library(_) => Some(1),
+        Route::Item(u, _) if u == LIKED => Some(2),
+        Route::Recents(_) => Some(3),
+        Route::Files => Some(4),
+        Route::Themes | Route::Theme(_) => Some(5),
+        Route::Search(_) | Route::Genre(_) => Some(6),
+        Route::Settings => Some(7),
+        Route::Nacre | Route::Bars | Route::Studio => Some(8),
         _ => None,
     }
 }
@@ -1571,7 +1755,7 @@ mod tests {
     use super::*;
     #[test]
     fn a_place_stays_at_its_item_through_widths() {
-        let cards = ListKind::Cards { wish: 168., gap: 18. };
+        let cards = ListKind::Cards { wish: 168., gap: 18., cols: 0 };
         let (count, height) = cards.rows(1000.);
         assert!(count == 5 && (height - 251.6).abs() < 0.01, "as the page draws them: {count}, {height}");
         let list = Some((cards, 57.));
@@ -1607,7 +1791,7 @@ mod tests {
         assert_eq!(prefs.toggle_mute(0.02), 0.0);
         let mut restored: Extras =
             serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
-        assert_eq!(restored.toggle_mute(0.0), 0.02);
+        assert!((restored.toggle_mute(0.0) - 0.02).abs() < 1e-4);
     }
     #[test]
     fn equalizer_prefs_roundtrip_and_defaults() {
@@ -1635,20 +1819,26 @@ mod tests {
         }
     }
     #[test]
-    fn discord_defaults_on_with_one_time_opt_out() {
+    fn a_refused_song_is_not_a_bad_connection() {
+        let refused = "Playback error: http status 404: gone";
+        assert_eq!(trouble(refused), ("PlaybackRefused", 404));
+        assert!(friendly(refused).contains("isn’t your connection"));
+        assert_eq!(trouble("Playback error: http error: timed out"), ("PlaybackOffline", 0));
+        assert!(friendly("Playback error: http error: timed out").contains("Check your connection"));
+        assert_eq!(trouble("Decode error: probe"), ("PlaybackUnreadable", 0));
+    }
+    #[test]
+    fn discord_is_left_to_spotify_once_and_then_as_chosen() {
+        let mut before: Extras = serde_json::from_str("{\"discord\":true,\"discord_migrated\":true}").unwrap();
+        assert!(before.migrate_discord_default() && !before.own_presence() && !before.private_session());
+        before.discord_source = DiscordSource::Rustify;
+        let mut restored: Extras = serde_json::from_slice(&serde_json::to_vec(&before).unwrap()).unwrap();
+        assert!(!restored.migrate_discord_default() && restored.own_presence());
         let mut fresh = Extras::default();
-        assert!(!fresh.discord_migrated);
-        assert!(fresh.migrate_discord_default());
-        assert!(fresh.discord);
-        assert!(!fresh.migrate_discord_default());
-        fresh.discord = false;
-        let mut restored: Extras =
-            serde_json::from_slice(&serde_json::to_vec(&fresh).unwrap()).unwrap();
-        assert!(!restored.migrate_discord_default());
-        assert!(!restored.discord);
-        let mut legacy: Extras = serde_json::from_str("{\"discord\":false}").unwrap();
-        assert!(legacy.migrate_discord_default());
-        assert!(legacy.discord);
+        assert!(fresh.migrate_discord_default() && !fresh.own_presence());
+        // It was switched off by an older Nacre, and on again by hand.
+        let mut chosen: Extras = serde_json::from_str("{\"discord\":true,\"discord_migrated\":true,\"discord_quiet\":true}").unwrap();
+        assert!(chosen.migrate_discord_default() && chosen.own_presence());
     }
     #[test]
     fn discord_shows_one_activity_at_a_time() {

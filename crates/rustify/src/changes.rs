@@ -15,7 +15,10 @@ pub enum Change {
     Remove(String, String),
     Move(String, String, Position),
     Place(String, Root),
+    /// The own profile: its address, a new name and what happens to the photo.
+    Profile(String, Option<String>, Photo),
 }
+use portrait::Photo;
 use Change::*;
 /// Spotify takes no more songs for a playlist in one request.
 const ADD_AT_ONCE: usize = 100;
@@ -26,6 +29,7 @@ pub struct Undo {
     message: &'static str,
     membership: Option<(String, bool)>,
     liked: Option<(String, bool)>,
+    profile: Option<(String, Option<String>, Option<ImageSet>)>,
 }
 impl Change {
     fn message(&self) -> &'static str {
@@ -42,7 +46,7 @@ impl Change {
             Pin(_, false) => tr("Unpinned"),
             Create(_, true) => tr("Folder created"),
             Create(_, false) => tr("Playlist created"),
-            Edit(..) => tr("Changes saved"),
+            Edit(..) | Profile(..) => tr("Changes saved"),
             Public(_, true) => tr("Made public"),
             Public(_, false) => tr("Made private"),
             Delete(_) => tr("Removed from library"),
@@ -107,12 +111,24 @@ impl Change {
             Remove(u, id) => actions::remove_from_playlist(a, &u, &[id]).await?,
             Move(u, id, pos) => actions::move_playlist_items(a, &u, &[id], pos).await?,
             Place(u, pos) => actions::move_in_rootlist(a, user, &[u], pos).await?,
+            Profile(_, name, photo) => {
+                let sp = SpClient::new(a.clone());
+                match photo {
+                    Photo::Keep => (),
+                    Photo::New(p) => sp.set_profile_image(user, p.jpeg.to_vec()).await?,
+                    Photo::Remove => sp.remove_profile_image(user).await?,
+                }
+                if let Some(name) = name {
+                    sp.set_display_name(user, &name).await?
+                }
+            }
         }
         Ok(None)
     }
     fn keys(&self) -> Vec<Route> {
         match self {
             Follow(u, _) => vec![Route::User(u.clone())],
+            Profile(u, ..) => vec![Route::User(u.clone()), Route::Profile],
             Like(..) => vec![Route::item(LIKED), Route::library()],
             Add(u, _) | Remove(u, _) | Move(u, ..) | Edit(u, ..) | Public(u, _)
                 if !u.contains(":folder:") =>
@@ -127,6 +143,14 @@ impl Change {
             Page::User(p) => {
                 if let Follow(_, value) = self {
                     p.is_following = *value
+                }
+                if let Profile(_, name, photo) = self {
+                    dress(&mut p.display_name, &mut p.image, name, photo)
+                }
+            }
+            Page::Profile(p) => {
+                if let Profile(_, name, photo) = self {
+                    dress(&mut p.display_name, &mut p.avatar, name, photo)
                 }
             }
             Page::Library(lib) => {
@@ -228,6 +252,41 @@ impl Change {
         }
     }
 }
+/// What went wrong, short enough to be read out: the step, the status and the
+/// reason when Spotify gave one.
+fn why(e: &SpotifyError) -> String {
+    let SpotifyError::Status { status, body } = e else { return "network".into() };
+    let (step, body) = match body.split_once(": ") {
+        Some((step, rest)) if matches!(step, "upload" | "link" | "token") => (step, rest),
+        _ => ("profile", body.as_str()),
+    };
+    let reason = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| Some(v["reason"].as_str()?.chars().filter(|c| !c.is_control()).take(48).collect::<String>()))
+        .filter(|r| !r.is_empty());
+    match reason {
+        Some(reason) => format!("{step} {status}, {reason}"),
+        None => format!("{step} {status}"),
+    }
+}
+#[cfg(test)]
+#[test]
+fn a_refusal_names_its_step() {
+    let refused = |body: &str| SpotifyError::Status { status: 403, body: body.into() };
+    assert_eq!(why(&refused(r#"upload: {"reason":"Missing scope","status":"failed"}"#)), "upload 403, Missing scope");
+    assert_eq!(why(&refused("link: ")), "link 403");
+    assert_eq!(why(&refused("<html>: long page")), "profile 403");
+}
+fn dress(shown: &mut String, art: &mut ImageSet, name: &Option<String>, photo: &Photo) {
+    if let Some(name) = name {
+        shown.clone_from(name)
+    }
+    match photo {
+        Photo::Keep => (),
+        Photo::New(p) => *art = p.art(),
+        Photo::Remove => *art = ImageSet::default(),
+    }
+}
 impl Desk {
     pub fn change(&mut self, ctx: &mut Context, c: Change) {
         if self.pending.is_some() {
@@ -235,7 +294,7 @@ impl Desk {
             return;
         }
         let mut keys = c.keys();
-        if !matches!(c, Like(..) | Follow(..) | Add(..) | Remove(..) | Move(..)) {
+        if !matches!(c, Like(..) | Follow(..) | Add(..) | Remove(..) | Move(..) | Profile(..)) {
             keys.extend(
                 self.pages
                     .keys()
@@ -275,7 +334,17 @@ impl Desk {
         } else {
             None
         };
+        let profile = if let Profile(u, name, photo) = &c {
+            let old = match old.get(&Route::Profile).map(AsRef::as_ref) {
+                Some(Page::Profile(p)) if !matches!(photo, Photo::Keep) => Some(p.avatar.clone()),
+                _ => None,
+            };
+            Some((u.clone(), name.clone(), old))
+        } else {
+            None
+        };
         self.pending = Some(Undo {
+            profile,
             pages: old,
             keys,
             delete: if let Delete(u) = &c {
@@ -289,14 +358,16 @@ impl Desk {
         });
         let j = self.jobs.clone();
         tokio::spawn(async move {
+            let profile = matches!(c, Profile(..));
             let result = match tokio::time::timeout(Duration::from_secs(40), c.apply(&j)).await {
                 Ok(Ok(new)) => Ok(new),
-                _ => Err(tr("Couldn’t save changes. Refreshing from Spotify.")),
+                Ok(Err(e)) if profile => Err(tr("Spotify did not accept the change ({why}).").replace("{why}", &why(&e))),
+                _ => Err(tr("Couldn’t save changes. Refreshing from Spotify.").to_owned()),
             };
             j.send(Event::Changed(result));
         });
     }
-    pub fn finish_change(&mut self, ctx: &mut Context, res: Result<Option<String>, &'static str>) {
+    pub fn finish_change(&mut self, ctx: &mut Context, res: Result<Option<String>, String>) {
         let Some(undo) = self.pending.take() else {
             return;
         };
@@ -323,6 +394,11 @@ impl Desk {
             }
             Ok(new) => {
                 ctx.toast(Some(Icon::Check), undo.message);
+                if let Some((uri, name, old)) = undo.profile {
+                    // The pages already show it. Spotify needs a moment.
+                    self.jobs.settle_profile(uri, name, old);
+                    return;
+                }
                 if let Some(u) = undo.delete {
                     self.pages.remove(&Route::item(&u));
                     self.pages.remove(&Route::Library(u.clone()));

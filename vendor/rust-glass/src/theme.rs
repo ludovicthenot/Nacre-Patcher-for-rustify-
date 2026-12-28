@@ -33,6 +33,8 @@ pub struct Theme {
     /// Paints glass as plain surfaces of this color. Nothing is captured or blurred then, so the
     /// renderer keeps no backdrops in memory.
     pub flat: Option<Color>,
+    /// How round the corners of such a surface are at most.
+    pub flat_corner: f32,
     /// Replaces bouncy springs with short, calm ones and turns off stretching.
     pub reduce_motion: bool,
     /// Strengthens outlines and edges.
@@ -78,6 +80,7 @@ impl Default for Theme {
             adaptive: true,
             reduce_transparency: false,
             flat: None,
+            flat_corner: crate::paint::FLAT_RADIUS,
             reduce_motion: false,
             increase_contrast: false,
             regular: Material::REGULAR,

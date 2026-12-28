@@ -8,10 +8,10 @@ use crate::{
 use std::collections::HashMap;
 
 #[derive(Default)]
-struct Texture {
-    w: usize,
-    h: usize,
-    data: Vec<u8>,
+pub(crate) struct Texture {
+    pub w: usize,
+    pub h: usize,
+    pub data: Vec<u8>,
 }
 #[derive(Default)]
 pub(crate) struct Raster {
@@ -26,6 +26,15 @@ impl Raster {
     pub fn rest(&mut self) {
         self.frame = Vec::new();
         self.background = None
+    }
+    /// What a shape of this kind is drawn from.
+    pub fn texture(&self, kind: u32, image: crate::paint::ImageId) -> Option<&Texture> {
+        match kind {
+            1 => Some(&self.glyph),
+            2 => Some(&self.sprite),
+            3 | crate::liquid::LIQUID => self.images.get(&image.0),
+            _ => None,
+        }
     }
     pub fn upload(&mut self, ctx: &mut Context) {
         for u in ctx.uploads.drain(..) {
@@ -129,10 +138,28 @@ fn bgra(c: [f32; 4]) -> [u8; 4] {
         255,
     ]
 }
-fn edge(d: f32) -> f32 {
+pub(crate) fn edge(d: f32) -> f32 {
     (0.5 - d).clamp(0., 1.)
 }
-fn distance(r: [f32; 4], radius: [f32; 2], x: f32, y: f32) -> f32 {
+/// How much of a pixel a line covers, and how far along it the pixel is. The
+/// same as in shape.wgsl.
+pub(crate) fn along(s: &ShapeInst, x: f32, y: f32) -> (f32, f32) {
+    let [l, t, r, b] = s.rect;
+    let (dx, dy) = (r - l, b - t);
+    let f = (((x - l) * dx + (y - t) * dy) / (dx * dx + dy * dy).max(0.0001)).clamp(0., 1.);
+    let away = ((x - l - dx * f).powi(2) + (y - t - dy * f).powi(2)).sqrt();
+    if s.turn < 0.5 {
+        return (edge(away - s.stroke), 0.);
+    }
+    let [ax, ay, bx, by] = s.uv;
+    let past = (x - r) * bx + (y - b) * by >= 0. && (bx, by) != (0., 0.);
+    if (x - l) * ax + (y - t) * ay < 0. || past {
+        return (0., 0.);
+    }
+    let wide = s.radius[0] + (s.radius[1] - s.radius[0]) * f;
+    (edge(away - wide) - edge(away + wide), f)
+}
+pub(crate) fn distance(r: [f32; 4], radius: [f32; 2], x: f32, y: f32) -> f32 {
     let dx = (r[0] - x).max(x - r[2]);
     let dy = (r[1] - y).max(y - r[3]);
     let a = dx + radius[0];
@@ -144,7 +171,7 @@ fn distance(r: [f32; 4], radius: [f32; 2], x: f32, y: f32) -> f32 {
     let ry = b / radius[1];
     ((rx * rx + ry * ry).sqrt() - 1.) * radius[0].min(radius[1])
 }
-fn mask_alpha(mut id: u32, masks: &[MaskInst], x: f32, y: f32) -> f32 {
+pub(crate) fn mask_alpha(mut id: u32, masks: &[MaskInst], x: f32, y: f32) -> f32 {
     let mut alpha = 1.;
     while id != 0 && alpha > 0. {
         let m = &masks[id as usize - 1];
@@ -181,7 +208,7 @@ fn paint(
     let [l, t, r, b] = s.rect;
     let [cl, ct, cr, cb] = s.clip;
     let pad = 1. + 2.5 * s.soft + if s.kind == 5 { s.stroke } else { 0. };
-    let pad = if s.turn != 0. { pad * 1.5 + 0.5 * (r - l).max(b - t) } else { pad };
+    let pad = if s.turn != 0. && matches!(s.kind, 0 | 1 | 3) { pad * 1.5 + 0.5 * (r - l).max(b - t) } else { pad };
     let (sin, cos) = s.turn.sin_cos();
     // A clip cuts at the middle of a pixel, as in common.wgsl.
     let from = |edge: f32, clip: f32| (edge - pad).floor().max((clip - 0.5).ceil()) as usize;
@@ -199,6 +226,14 @@ fn paint(
     for j in y0..y1 {
         let y = j as f32 + 0.5;
         let v = (y - t) * ih;
+        // Same smooth vertical front as shape.wgsl, constant across this row.
+        let glyph_mix = if s.kind == 1 && s.radius[1] > 0. {
+            let f = (0.5 + (s.radius[0] - y) / (2. * s.radius[1])).clamp(0., 1.);
+            f * f * (3. - 2. * f)
+        } else {
+            0.
+        };
+        let sideways = s.kind == 1 && s.radius[1] < 0.;
         let row = &mut dst[(j * w + x0) * 4..(j * w + x1) * 4];
         for (i, p) in row.chunks_exact_mut(4).enumerate() {
             let x = (x0 + i) as f32 + 0.5;
@@ -214,7 +249,7 @@ fn paint(
             let u = (x - l) * iw;
             let mut a = 1.0;
             let mut c = base;
-            let mut mix = 0.;
+            let mut mix = glyph_mix;
             match s.kind {
                 // One that leans lies flat here, without its light.
                 1..=3 | LEANING | SOFT_IMAGE => {
@@ -227,9 +262,8 @@ fn paint(
                     let k = ty.min(tex.h - 1) * tex.w + tx.min(tex.w - 1);
                     if s.kind == 1 {
                         a *= tex.data[k] as f32 / 255.;
-                        // The edge of what was sung, as in shape.wgsl.
-                        if s.radius[1] > 0. {
-                            let f = (0.5 + (s.radius[0] - x) / (2. * s.radius[1])).clamp(0., 1.);
+                        if sideways {
+                            let f = (0.5 + (x - s.radius[0]) / (2. * s.radius[1])).clamp(0., 1.);
                             mix = f * f * (3. - 2. * f);
                         }
                     } else if s.kind == SOFT_IMAGE {
@@ -291,11 +325,9 @@ fn paint(
                     a *= edge(d - s.stroke);
                 }
                 5 => {
-                    let f = (((x - l) * dx + (y - t) * dy) / (dx * dx + dy * dy).max(0.0001))
-                        .clamp(0., 1.);
-                    a *= edge(
-                        ((x - l - dx * f).powi(2) + (y - t - dy * f).powi(2)).sqrt() - s.stroke,
-                    );
+                    let (cover, at) = along(s, x, y);
+                    a *= cover;
+                    mix = at;
                 }
                 _ => {
                     let d = distance(s.rect, s.radius, x, y);
@@ -356,7 +388,7 @@ mod tests {
     #[test]
     fn a_lit_glyph_changes_color_from_left_to_right() {
         let mut s = shape(1, [0., 0., 8., 8.]);
-        (s.color, s.color2, s.radius) = ([0., 0., 1., 1.], [1., 0., 0., 1.], [4., 1.]);
+        (s.color, s.color2, s.radius) = ([0., 0., 1., 1.], [1., 0., 0., 1.], [4., -1.]);
         let glyph = Texture { w: 1, h: 1, data: vec![255] };
         let rows = painted(8, 8, s, Some(&glyph));
         assert!(rows.iter().all(|r| *r == rows[0]), "the same in every row");

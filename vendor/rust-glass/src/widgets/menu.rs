@@ -101,9 +101,10 @@ impl Widget for MenuItem<'_> {
         let cy = r.rect.center().y;
         let mut x = r.rect.min.x + 12.0;
         if let Some(i) = self.icon {
-            p.icon(vec2(x + 9.0, cy), 18.0, i, c);
+            ui.live_icon(r.id, r.hovered, vec2(x + 9.0, cy), 18.0, i, c);
             x += 30.0;
         }
+        let mut p = ui.painter();
         p.text(vec2(x, cy - l.size.y * 0.5), &l, c);
         let mut rx = r.rect.max.x - 12.0;
         if self.checked {

@@ -77,3 +77,16 @@ Sizes are in `px`. A value beyond the two ends is cut.
 
 One idea that shows in several places looks best: sharp corners on the panels, the buttons and the covers,
 and a large `--gap` with a large `--radius`.
+
+## What the themes of Nacre Patcher are made of
+
+They stand on Liquid Glass, and these have an effect only there.
+
+| Variable | Value | What it changes |
+| --- | --- | --- |
+| `--layout` | `dial`, `island`, `eclipse`, `horizon`, `pane`, `blade` or `letters` | Another arrangement of the window, Liquid Glass. `dial`: the song is a disc on the left with the pages on an orbit around it, and the search is at the bottom. `island`: the page has the whole window, with the pages as a line of icons on the right and the player as an island. `eclipse`: the cover is a dark disc before a burning sun, with the pages on an arc above it. `horizon`: the song is one line of light over the whole window. `pane`: the pages and the song are a column on the left and the covers of Home are panes of a window. `blade`: a cut goes through the window, with the song on one side and the pages on the other. `letters`: the player is at the top, the pages are words at the bottom, and an eye of letters is behind. All have a Home page of their own and no library beside the page. Small windows have the usual one. |
+| `--orbit` | 0 or 1 | The cover in the player is a disc. |
+| `--solid` | color | Panels, menus and buttons are plain surfaces in this color and no glass, Liquid Glass. The background is then always that of the theme. |
+| `--stars` | 0 to 1 | Still stars on the background, 1 is a clear night, Liquid Glass. They turn a little with every song, and now and then one falls. Only seen with `--solid`, or while the background is that of the theme. |
+| `--rain` | 0 to 1 | A street at night behind a wet window, in the color of the cover, Liquid Glass. The drops hold its light, and a kick sets some of them loose. |
+| `--dye` | 0 to 1 | How much the background and what is `--solid` take on a dark tone of the cover, Liquid Glass. The tone of the next song runs over the window. |

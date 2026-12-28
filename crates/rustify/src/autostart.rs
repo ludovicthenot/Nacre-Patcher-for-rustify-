@@ -1,4 +1,5 @@
-//! The per-user Run command is the only persisted startup preference.
+//! The per-user Run command is the only persisted startup preference. Windows shows it in the Task
+//! Manager too, where it can be turned off.
 use std::{io, path::Path};
 use windows_registry::CURRENT_USER;
 
@@ -6,6 +7,10 @@ const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const NAME: &str = "Rustify";
 const NORMAL: &str = "--autostart";
 const MINIMIZED: &str = "--autostart-minimized";
+/// Starts in the tray, without the window.
+const QUIET: &str = "--quiet";
+/// Where the Task Manager notes what it turned off.
+const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -13,6 +18,7 @@ pub enum Mode {
     Off,
     Normal,
     Minimized,
+    Tray,
 }
 
 impl Mode {
@@ -20,17 +26,32 @@ impl Mode {
         match arg {
             Some(NORMAL) => Self::Normal,
             Some(MINIMIZED) => Self::Minimized,
+            Some(QUIET) => Self::Tray,
             _ => Self::Off,
         }
     }
 
     pub fn current() -> io::Result<Self> {
-        read(RUN, &std::env::current_exe()?)
+        let mode = read(RUN, &std::env::current_exe()?)?;
+        let note = CURRENT_USER.open(APPROVED).and_then(|k| k.get_value(NAME));
+        Ok(if note.is_ok_and(|v| !approved(&v)) { Self::Off } else { mode })
     }
 
     pub fn apply(self) -> io::Result<()> {
-        write(RUN, &std::env::current_exe()?, self)
+        write(RUN, &std::env::current_exe()?, self)?;
+        // An old "off" of the Task Manager would win.
+        if self != Self::Off {
+            if let Ok(k) = CURRENT_USER.options().read().write().open(APPROVED) {
+                let _ = k.remove_value(NAME);
+            }
+        }
+        Ok(())
     }
+}
+
+/// Whether what the Task Manager noted lets a program start.
+fn approved(note: &[u8]) -> bool {
+    note.first().is_none_or(|b| b & 1 == 0)
 }
 
 fn parse(value: &str) -> Option<(&str, &str)> {
@@ -42,6 +63,7 @@ fn command(path: &Path, mode: Mode) -> io::Result<Option<String>> {
         Mode::Off => return Ok(None),
         Mode::Normal => NORMAL,
         Mode::Minimized => MINIMIZED,
+        Mode::Tray => QUIET,
     };
     let path = path.to_str().ok_or(io::ErrorKind::InvalidInput)?;
     let command = format!("\"{path}\" {arg}");
@@ -156,5 +178,17 @@ mod tests {
         assert!(CURRENT_USER.open(&key)?.get_string(NAME).is_err());
         CURRENT_USER.remove_tree(key)?;
         Ok(())
+    }
+    #[test]
+    fn the_task_manager_has_the_last_word() {
+        assert!(approved(&[2, 0, 0, 0]));
+        assert!(approved(&[]));
+        assert!(!approved(&[3, 0, 0, 0, 9, 9]));
+    }
+    #[test]
+    fn it_starts_without_a_window() {
+        let c = command(Path::new(r"C:\Rustify.exe"), Mode::Tray).unwrap().unwrap();
+        let (_, arg) = parse(&c).unwrap();
+        assert_eq!((arg, Mode::from_arg(Some(arg))), (QUIET, Mode::Tray));
     }
 }

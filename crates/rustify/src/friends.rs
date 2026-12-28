@@ -105,8 +105,15 @@ impl Desk {
                     ScrollArea::new().id("friends").content_width(w).fade(4., 12.).show(ui, |ui| {
                         ui.spacing = 0.;
                         ui.space(4.);
+                        // They come in one after the other when the panel opens, not when the list is read again.
+                        let id = ui.make_id("friends-came");
+                        let since = motion::since(ui.ctx, id, ());
                         for (n, friend) in list.iter().enumerate() {
-                            self.friend_row(ui, n, friend, w);
+                            let come = look::ease_out(motion::arrived(ui.ctx, since, n));
+                            let usual = ui.opacity;
+                            ui.opacity *= come;
+                            self.friend_row(ui, n, friend, 14. * (1. - come));
+                            ui.opacity = usual
                         }
                         ui.space(12.);
                     });
@@ -140,9 +147,9 @@ impl Desk {
             }
         }
     }
-    fn friend_row(&mut self, ui: &mut Ui, n: usize, f: &FriendActivity, _w: f32) {
-        let b = row(ui, ROW);
-        let green = Color::hex(0x1ed760);
+    fn friend_row(&mut self, ui: &mut Ui, n: usize, f: &FriendActivity, late: f32) {
+        let b = row(ui, ROW).translate(vec2(late, 0.));
+        let live = if css::spotify() { Color::hex(0x1ed760) } else { accent_color() };
         let avatar = Rect::from_center_size(vec2(b.left() + 14. + AVATAR * 0.5, b.center().y), Vec2::splat(AVATAR));
         let text_x = avatar.right() + 14.;
         let right = b.right() - 12.;
@@ -164,7 +171,7 @@ impl Desk {
                 if bh > 0.01 {
                     ui.painter().fill(badge, 3., Color::black(0.55 * bh));
                     let here = self.audio.now_playing.as_ref().is_some_and(|t| t.uri == f.track_uri) && self.audio.is_playing();
-                    ui.painter().icon(badge.center(), 12., if here { Icon::Pause } else { Icon::Play }, WHITE.fade(bh));
+                    look::swap_icon(ui, br.id, badge.center(), 12. * (0.7 + 0.3 * bh), if here { Icon::Pause } else { Icon::Play }, WHITE.fade(bh));
                 }
                 if br.clicked() {
                     badge_played = true;
@@ -196,10 +203,15 @@ impl Desk {
 
         // Second line: the bars of someone listening now, then the song and its artist.
         let line_y = top + 22.;
-        let color = if f.playing { green } else { muted_color() };
+        let color = if f.playing { live } else { muted_color() };
+        // Another song comes up from below in the place of the last one.
+        let heard = Id::new(("friend-heard", &f.user_uri));
+        let news = look::ease_out(motion::changed(ui.ctx, heard, (&f.track_uri, f.playing), 0.45));
+        let line_y = line_y + 8. * (1. - news);
+        let color = color.fade(news);
         let mut x = text_x;
         if f.playing {
-            equalizer_bars(ui, vec2(x, line_y + 10.), green, n);
+            equalizer_bars(ui, vec2(x, line_y + 10.), live.fade(news), n);
             x += 18.;
         }
         let title = if f.track_name.is_empty() && !f.track_uri.is_empty() {

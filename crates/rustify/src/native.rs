@@ -66,13 +66,37 @@ pub fn pick_folder() -> Option<String> {
     dialog(&["--file-selection", "--directory"], &["--getexistingdirectory", "."])
 }
 
+#[cfg(all(not(windows), not(target_os = "macos")))]
+pub fn pick_picture() -> Option<String> {
+    const KINDS: &str = "*.png *.jpg *.jpeg *.webp *.svg";
+    dialog(&["--file-selection", "--file-filter", KINDS], &["--getopenfilename", ".", KINDS])
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+pub fn pick_font() -> Option<String> {
+    const KINDS: &str = "*.ttf *.otf *.ttc";
+    dialog(&["--file-selection", "--file-filter", KINDS], &["--getopenfilename", ".", KINDS])
+}
+
 #[cfg(target_os = "macos")]
 pub fn pick_folder() -> Option<String> {
+    ask("folder", crate::i18n::tr("Choose a music folder"))
+}
+
+#[cfg(target_os = "macos")]
+pub fn pick_picture() -> Option<String> {
+    ask("file", crate::i18n::tr("Choose image"))
+}
+
+#[cfg(target_os = "macos")]
+pub fn pick_font() -> Option<String> {
+    ask("file", crate::i18n::tr("Add a font file"))
+}
+
+#[cfg(target_os = "macos")]
+fn ask(what: &str, prompt: &str) -> Option<String> {
     use std::process::Command;
-    let script = format!(
-        r#"POSIX path of (choose folder with prompt "{}")"#,
-        crate::i18n::tr("Choose a music folder")
-    );
+    let script = format!(r#"POSIX path of (choose {what} with prompt "{prompt}")"#);
     let out = Command::new("osascript")
         .args(["-e", script.as_str()])
         .output()
@@ -84,6 +108,16 @@ pub fn pick_folder() -> Option<String> {
 pub fn decode_canvas(bytes: Vec<u8>) -> Option<Vec<Arc<Vec<u8>>>> {
     use super::worker::{FPS, VH, VW};
     super::canvas_codec::decode(&bytes, VW as usize, VH as usize, FPS)
+}
+
+/// The hour on the clock of this computer, from 0 to 23.
+#[cfg(windows)]
+pub fn hour() -> Option<u16> {
+    Some(unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }.wHour)
+}
+#[cfg(not(windows))]
+pub fn hour() -> Option<u16> {
+    None
 }
 
 /// IANA name of the time zone set in Windows.
@@ -119,21 +153,58 @@ impl Drop for Media {
 
 #[cfg(windows)]
 pub fn pick_folder() -> Option<String> {
-    pick_folder_over(0)
+    ask(None, 0)
 }
 
 /// Shows the dialog above the window `owner`, which has to keep handling messages meanwhile.
 #[cfg(windows)]
 pub fn pick_folder_over(owner: isize) -> Option<String> {
+    ask(None, owner)
+}
+
+#[cfg(windows)]
+pub fn pick_picture() -> Option<String> {
+    use windows::core::w;
+    ask(Some((w!("PNG, JPG, WebP, SVG"), w!("*.png;*.jpg;*.jpeg;*.webp;*.svg"))), 0)
+}
+
+/// Like [`pick_picture`], without the drawings, which are no photos.
+#[cfg(windows)]
+pub fn pick_photo() -> Option<String> {
+    use windows::core::w;
+    ask(Some((w!("PNG, JPG, WebP"), w!("*.png;*.jpg;*.jpeg;*.webp"))), 0)
+}
+#[cfg(not(windows))]
+pub use pick_picture as pick_photo;
+
+#[cfg(windows)]
+pub fn pick_font() -> Option<String> {
+    use windows::core::w;
+    ask(Some((w!("TTF, OTF, TTC"), w!("*.ttf;*.otf;*.ttc"))), 0)
+}
+
+/// Asks for a file of a kind, given by its name and its endings, or for a
+/// folder.
+#[cfg(windows)]
+fn ask(file: Option<(windows::core::PCWSTR, windows::core::PCWSTR)>, owner: isize) -> Option<String> {
+    // Both are constants of the program, so any thread may read them.
+    let file = file.map(|(a, b)| (a.0 as usize, b.0 as usize));
     // A fresh STA avoids inheriting a media worker's MTA.
     std::thread::spawn(move || unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok()?;
         let _apt = Apartment;
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        dialog
-            .SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)
-            .ok()?;
+        let options = FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST;
+        if let Some((name, ends)) = file {
+            use windows::{core::PCWSTR, Win32::UI::Shell::Common::COMDLG_FILTERSPEC};
+            dialog.SetOptions(options | FOS_FILEMUSTEXIST).ok()?;
+            dialog
+                .SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(name as _), pszSpec: PCWSTR(ends as _) }])
+                .ok()?;
+        } else {
+            dialog.SetOptions(options | FOS_PICKFOLDERS).ok()?;
+        }
         let owner = windows::Win32::Foundation::HWND(owner as _);
         dialog.Show((!owner.is_invalid()).then_some(owner)).ok()?;
         let path = dialog
@@ -150,29 +221,11 @@ pub fn pick_folder_over(owner: isize) -> Option<String> {
     .flatten()
 }
 
+/// A cover for a playlist.
 #[cfg(windows)]
 pub fn pick_image() -> Option<String> {
-    std::thread::spawn(|| unsafe {
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok()?;
-        let _apt = Apartment;
-        let dialog: IFileOpenDialog =
-            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        dialog
-            .SetOptions(FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST)
-            .ok()?;
-        dialog.Show(None).ok()?;
-        let path = dialog
-            .GetResult()
-            .ok()?
-            .GetDisplayName(SIGDN_FILESYSPATH)
-            .ok()?;
-        let text = path.to_string().ok();
-        CoTaskMemFree(Some(path.0.cast()));
-        text
-    })
-    .join()
-    .ok()
-    .flatten()
+    use windows::core::w;
+    ask(Some((w!("PNG, JPG"), w!("*.png;*.jpg;*.jpeg"))), 0)
 }
 
 #[cfg(all(not(windows), not(target_os = "macos")))]

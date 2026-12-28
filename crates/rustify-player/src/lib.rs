@@ -16,7 +16,7 @@ use loader::{Load, Loaded, Loader};
 use rustify_audio::{DecodedAudio, Player as AudioOutput, StreamDecoder};
 pub use rustify_audio::{EQ_BANDS, EQ_FREQUENCIES, EQ_MAX_DB};
 pub use rustify_audio::{Blend, Curve, CurvePoint, EqBlend, FilterBlend, VolumeBlend};
-pub use rustify_audio::{eq::{EqConfig, EqEffect, EqShared, BASIC, PRO_FREQ}, Spectrum};
+pub use rustify_audio::{eq::{EqConfig, EqEffect, EqShared, BASIC, PRO_FREQ}, Pulse, Spectrum};
 use rustify_core::catalog::{self, Track};
 pub use rustify_core::VolumeLevel;
 use rustify_core::{loudness::Levels, ApiClient, AudioCache, AuthSession, Loudness, SongLoudness, SpClient, SpotifyError};
@@ -27,6 +27,11 @@ const MAX_AUTO_SKIPS: u8 = 8;
 
 /// How long before a blend the next song is fetched, and how long before its decoder starts.
 const BLEND_FETCH_MS: u64 = 20_000;
+/// Lets the end of a song overlap the next one by `ms`. `None` when one of them is too short.
+fn crossfade(ms: u64, song: u64, next: u64) -> Option<Blend> {
+    (ms > 0 && song >= ms * 3 && next >= ms * 3)
+        .then(|| Blend { leave_ms: song - ms, length_ms: ms, speed: 1., ..Default::default() })
+}
 const BLEND_OPEN_MS: u64 = 8_000;
 
 /// What mixers show next to the volume of the stream.
@@ -287,6 +292,8 @@ pub enum PlayerCommand {
     SeekMs(u64),
     SetAbRepeat { generation: u64, action: AbRepeatAction },
     SetVolume(f32),
+    /// How long the end of a track overlaps the next one, in milliseconds.
+    SetCrossfade(u64),
     SetEqualizer {
         enabled: bool,
         gains: [f32; EQ_BANDS],
@@ -477,6 +484,15 @@ impl Player {
         self.send(PlayerCommand::SetVolume(volume));
     }
 
+    pub fn set_crossfade(&self, secs: u8) {
+        self.send(PlayerCommand::SetCrossfade(secs as u64 * 1000));
+    }
+
+    /// The sound for a reader on another thread.
+    pub fn sound(&self) -> Arc<EqShared> {
+        self.eq.clone()
+    }
+
     pub fn reload_audio(&self) {
         self.send(PlayerCommand::ReloadAudio);
     }
@@ -585,6 +601,7 @@ pub struct QueueModel {
     /// Songs Spotify said cannot be played, and that indeed could not.
     broken: HashSet<String>,
     mix_context: String,
+    crossfade_ms: u64,
     blends: HashMap<(String, String), Blend>,
 }
 
@@ -613,6 +630,7 @@ impl Default for QueueModel {
             blocked_artists: HashSet::new(),
             broken: HashSet::new(),
             mix_context: String::new(),
+            crossfade_ms: 0,
             blends: HashMap::new(),
         }
     }
@@ -984,8 +1002,20 @@ impl QueueModel {
         next.or_else(|| self.autoplay_tracks.iter().skip(self.autoplay_next).find(plays))
     }
 
-    /// The song `current` is to be blended into, and how.
+    /// The song `current` is to be blended into, and how. Where no mix says how, its end overlaps
+    /// the next one by `crossfade_ms`.
     fn next_blend(&self, current: &Track) -> Option<(&Track, Blend)> {
+        self.next_mix(current).or_else(|| {
+            if !self.auto_advance || self.repeat == RepeatMode::Track || current.narration.is_some() {
+                return None;
+            }
+            let next = self.peek_next().filter(|t| t.narration.is_none())?;
+            Some((next, crossfade(self.crossfade_ms, current.duration_ms, next.duration_ms)?))
+        })
+    }
+
+    /// The same, but only what a mix says.
+    fn next_mix(&self, current: &Track) -> Option<(&Track, Blend)> {
         if !self.auto_advance || self.repeat == RepeatMode::Track
             || self.blends.is_empty() || self.context_uri != self.mix_context {
             return None;
@@ -1802,7 +1832,7 @@ impl Engine {
             || !self.queue.current_track().is_some_and(|c| c.uri == track.uri) {
             return full;
         }
-        self.queue.next_blend(track).map_or(full, |(_, blend)| blend.leave_ms.clamp(1, full))
+        self.queue.next_mix(track).map_or(full, |(_, blend)| blend.leave_ms.clamp(1, full))
     }
 
     /// The length the bar should show now, when it differs from the one it has.
@@ -2013,7 +2043,9 @@ impl Engine {
         self.state.mixing = mixing;
         let handed_over = coming.is_some();
         if let Some(ComingSong { track, blend, stage: ComingStage::Ready(format_label, format, sample_rate) }) = coming {
-            self.state.mixing_from = self.state.now_playing.as_ref().filter(|_| mixing).map(|a| (a.uri.clone(), blend));
+            // Songs that only overlap are no mix to show.
+            let mixed = self.state.now_playing.as_ref().filter(|a| mixing && self.queue.next_mix(a).is_some());
+            self.state.mixing_from = mixed.map(|a| (a.uri.clone(), blend));
             self.queue.advance_to(&track.uri);
             self.auto_skips = 0;
             self.state.playback_generation = self.state.playback_generation.wrapping_add(1);
@@ -2499,6 +2531,7 @@ impl Engine {
                 self.state.volume = v.clamp(0.0, 1.5);
                 self.publish();
             }
+            PlayerCommand::SetCrossfade(ms) => self.queue.crossfade_ms = ms.min(12_000),
             PlayerCommand::SetEqualizer { enabled, gains } => {
                 self.eq.set(enabled, &gains);
             }
@@ -3084,7 +3117,7 @@ impl Engine {
             } else if pos < self.state.duration_ms && self.state.duration_ms == duration_ms
                 && !self.queue.blends.is_empty() && self.state.ab_repeat == AbRepeat::Off
             {
-                if let Some((_, b)) = self.state.now_playing.as_ref().and_then(|t| self.queue.next_blend(t)) {
+                if let Some((_, b)) = self.state.now_playing.as_ref().and_then(|t| self.queue.next_mix(t)) {
                     if pos <= b.leave_ms && b.leave_ms < duration_ms {
                         self.state.duration_ms = b.leave_ms.max(1);
                         changed = true;
@@ -3257,6 +3290,13 @@ mod tests {
     use super::*;
     use rustify_core::catalog::Track;
 
+    #[test]
+    fn songs_overlap_only_when_both_are_long_enough() {
+        let blend = crossfade(4000, 180_000, 200_000).unwrap();
+        assert_eq!((blend.leave_ms, blend.length_ms, blend.speed), (176_000, 4000, 1.));
+        assert!(crossfade(0, 180_000, 200_000).is_none());
+        assert!(crossfade(4000, 10_000, 200_000).is_none() && crossfade(4000, 180_000, 9_000).is_none());
+    }
     #[test]
     fn narration_levels_quiet_clips_and_limits_peaks() {
         let mut speech = [0.08, -0.08];

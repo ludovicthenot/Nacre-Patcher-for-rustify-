@@ -1,0 +1,34 @@
+/**
+ * @name Horizon
+ * @author ludovicthenot
+ * @description A drive at dusk. A striped sun stands at the end of a neon road that never stops coming closer, and the mountains beside it rise with the music. The cover is the label of a cassette in the deck below, whose reels turn with the song, and the shortcuts of Home are billboards along the road.
+ * @version 2.0.0
+ * @base glass
+ */
+:root {
+  --radius: 22px;
+  --button-radius: 24px;
+  --gap: 12px;
+  --library-width: 300px;
+  --row-height: 52px;
+  --cover-size: 164px;
+  --cover-space: 26px;
+
+  /* The player is a deck at the bottom, with the pages on its preset keys. */
+  --layout: horizon;
+  --solid: #1c1232;
+
+  /* The sky after the sun has touched the road. */
+  --bg-top: #0a0616;
+  --bg-bottom: #140a26;
+  --bg-glow: rgba(0, 0, 0, 0);
+  --surface-bg: rgba(226, 190, 255, 0.075);
+  --surface-border: rgba(255, 255, 255, 0);
+  --accent: #ff7ab2;
+  --text: #f8f2ff;
+  --muted: #b9abd0;
+  --faint: #83769c;
+  --ink: #160a24;
+  --button-active-bg: #f8f2ff;
+  --button-active-color: #160a24;
+}

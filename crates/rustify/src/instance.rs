@@ -15,7 +15,7 @@ fn player_file(path: &std::path::Path) -> bool {
 }
 
 #[cfg(windows)]
-pub use imp::{close_running, mark};
+pub use imp::{close_running, mark, process_path};
 pub use imp::Guard;
 
 pub enum Start {
@@ -24,6 +24,11 @@ pub enum Start {
 }
 
 pub fn acquire(handoff: bool, background: bool) -> Start {
+    // A window on made-up data runs next to the real one.
+    #[cfg(all(windows, feature = "lab"))]
+    if crate::lab::fixture::active() {
+        return Start::First(Guard::alone());
+    }
     let deadline = Instant::now() + Duration::from_secs(if handoff { 15 } else { 4 });
     let mut last_focus = None;
     loop {
@@ -69,7 +74,7 @@ mod imp {
                 PROCESS_TERMINATE,
             },
             UI::WindowsAndMessaging::{
-                BringWindowToTop, EnumWindows, GetForegroundWindow, GetPropW, GetWindowTextW,
+                AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GetForegroundWindow, GetPropW, GetWindowTextW,
                 GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW,
                 SetForegroundWindow, SetPropW, ShowWindow, SwitchToThisWindow, SW_RESTORE, SW_SHOW,
                 WM_CLOSE,
@@ -82,6 +87,12 @@ mod imp {
     const MARK: PCWSTR = w!("Rustify.Player.v1");
 
     pub struct Guard(Option<HANDLE>);
+    #[cfg(feature = "lab")]
+    impl Guard {
+        pub fn alone() -> Self {
+            Self(None)
+        }
+    }
 
     impl Drop for Guard {
         fn drop(&mut self) {
@@ -94,6 +105,10 @@ mod imp {
     }
 
     pub fn try_acquire() -> Option<Guard> {
+        // A development build beside the installed app.
+        if cfg!(debug_assertions) && std::env::var_os("RUSTIFY_APART").is_some() {
+            return Some(Guard(None));
+        }
         let name = HSTRING::from(MUTEX);
         unsafe {
             match CreateMutexW(None, false, &name) {
@@ -176,6 +191,7 @@ mod imp {
 
     fn bring_to_front(hwnd: HWND) -> bool {
         unsafe {
+            let _ = AllowSetForegroundWindow(window_pid(hwnd));
             // Only the open copy can bring its window back from the tray. If we show
             // it from here, winit still counts it as hidden and hides it again on the
             // next change of the window state.
@@ -183,7 +199,7 @@ mod imp {
                 // Shown by the open copy.
             } else if IsIconic(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
-            } else {
+            } else if !IsWindowVisible(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_SHOW);
             }
             let foreground = GetForegroundWindow();
@@ -208,7 +224,7 @@ mod imp {
         }
     }
 
-    fn process_path(pid: u32) -> Option<PathBuf> {
+    pub fn process_path(pid: u32) -> Option<PathBuf> {
         let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
         let mut buffer = [0u16; 32768];
         let mut len = buffer.len() as u32;

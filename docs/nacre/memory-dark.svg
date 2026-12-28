@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 184" width="760" height="184" role="img" aria-label="Memory after 5 minutes of rest: 398 MB for Rustify 0.2.2, 250 MB with Nacre. Minimized for a while: 235 MB and 3 MB" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
+<line x1="236" y1="4" x2="236" y2="180" stroke="#3d444d"/>
+<text x="220" y="25.0" text-anchor="end" font-size="15" font-weight="600" fill="#f0f6fc">Rustify 0.2.2</text>
+<text x="220" y="41.0" text-anchor="end" font-size="12.5" fill="#9198a1">after 5 minutes of rest</text>
+<path d="M236 17.0H672.0q4 0 4 4V31.0q0 4 -4 4H236z" fill="#565e69"/>
+<text x="686.0" y="31.5" font-size="16" font-weight="600" fill="#f0f6fc">398 MB</text>
+<text x="220" y="69.0" text-anchor="end" font-size="15" font-weight="600" fill="#f0f6fc">With Nacre</text>
+<text x="220" y="85.0" text-anchor="end" font-size="12.5" fill="#9198a1">after 5 minutes of rest</text>
+<path d="M236 61.0H508.4q4 0 4 4V75.0q0 4 -4 4H236z" fill="#9887ef"/>
+<text x="522.4" y="75.5" font-size="16" font-weight="600" fill="#f0f6fc">250 MB</text>
+<text x="220" y="113.0" text-anchor="end" font-size="15" font-weight="600" fill="#f0f6fc">Rustify 0.2.2</text>
+<text x="220" y="129.0" text-anchor="end" font-size="12.5" fill="#9198a1">minimized for a while</text>
+<path d="M236 105.0H491.8q4 0 4 4V119.0q0 4 -4 4H236z" fill="#565e69"/>
+<text x="505.8" y="119.5" font-size="16" font-weight="600" fill="#f0f6fc">235 MB</text>
+<text x="220" y="157.0" text-anchor="end" font-size="15" font-weight="600" fill="#f0f6fc">With Nacre</text>
+<text x="220" y="173.0" text-anchor="end" font-size="12.5" fill="#9198a1">minimized for a while</text>
+<path d="M236 149.0H238.5q2.5 0 2.5 2.5V164.5q0 2.5 -2.5 2.5H236z" fill="#9887ef"/>
+<text x="251.0" y="163.5" font-size="16" font-weight="600" fill="#f0f6fc">3 MB</text>
+</svg>

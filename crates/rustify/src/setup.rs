@@ -10,7 +10,10 @@ use std::{
 use updater::{update_primary, update_secondary, CURRENT_VERSION};
 
 mod drives;
+pub use drives::check_space;
 pub(crate) mod install;
+mod launcher;
+pub mod patch;
 pub(crate) use install::{downloads_dir, same_target};
 
 static INSTALLED: OnceLock<bool> = OnceLock::new();
@@ -39,6 +42,16 @@ pub fn handoff(ctx: &mut Context, child: &mut Option<Child>) {
 
 pub fn startup() -> Option<Result<(), String>> {
     let exe = std::env::current_exe().ok()?;
+    if patch::is_launcher(&exe) {
+        crate::i18n::set(crate::i18n::Language::detect());
+        return Some(launcher::run_window(false));
+    }
+    // Shows the window of the launcher without installing anything.
+    #[cfg(debug_assertions)]
+    if std::env::args_os().any(|a| a == "--launcher-demo") {
+        crate::i18n::set(crate::i18n::Language::detect());
+        return Some(launcher::run_window(true));
+    }
     let arg = std::env::args_os().nth(1);
     let remove = arg.as_deref() == Some("--uninstall".as_ref());
     let from_player = arg.as_deref() == Some("--install".as_ref());
@@ -318,7 +331,7 @@ impl Setup {
                 &self.error,
                 14.,
                 Weight::Medium,
-                PINK,
+                DANGER,
             );
         }
         let label = if self.remove {
@@ -369,7 +382,7 @@ impl App for Setup {
         if self.task.is_none() && ctx.input.take_key(Key::Escape) {
             ctx.host_commands.push(HostCommand::Close);
         }
-        background(ctx, self.glow.unwrap(), 0x8056fa);
+        background(ctx, self.glow.unwrap(), look::GLOW);
         let now = ctx.time;
         let t = if ctx.theme.reduce_motion {
             1.
@@ -505,7 +518,7 @@ fn setup_screens() {
     struct Preview(updater::News, ImageId, bool);
     impl App for Preview {
         fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
-            background(ctx, self.1, 0x8364ff);
+            background(ctx, self.1, look::GLOW);
             self.2 = self.0.show(ctx);
         }
     }

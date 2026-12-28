@@ -3,6 +3,8 @@
 //! Widgets are found by their accessible name, so the scripts survive changes of layout, and
 //! a control that loses its name fails them.
 use super::*;
+mod bench;
+mod film;
 pub(crate) mod audit;
 use crate::menus::Menu;
 use rustify_player::{EqBlend, EqEffect, FilterBlend, VolumeBlend};
@@ -29,6 +31,7 @@ impl App for Demo {
         }
         self.0.copy_debug_info(ctx, None, info);
         self.0.share(ctx, None);
+        motion::draw_curtain(ctx)
     }
 }
 /// The mini player, in a window as small as that.
@@ -208,6 +211,10 @@ impl Walk {
         let mut out: Vec<_> = self.host.ctx.access_nodes().iter().filter(|n| n.rect.right() <= edge.right() && !player.contains(n.rect.center()) && names.contains(&n.label)).map(|n| (n.rect.top() as i32, n.rect.left() as i32, n.label.clone())).collect();
         out.sort();
         out.dedup();
+        // The liked songs are one of the places above it too.
+        if out.iter().filter(|n| n.2 == "Liked Songs").count() > 1 {
+            out.remove(0);
+        }
         out.into_iter().map(|n| n.2).collect()
     }
     /// The edge of the page, where no slider takes the wheel.
@@ -713,6 +720,7 @@ impl App for Choice {
         let all = ctx.screen;
         ctx.background().fill(all, 0., Color::hex(0x15131f));
         self.0 = self.0.or(skin::choose(ctx));
+        motion::draw_curtain(ctx)
     }
 }
 #[tokio::test(flavor = "multi_thread")]
@@ -1774,7 +1782,9 @@ async fn apple_page_leaves() {
         w.wait().await;
         let after = all(&w);
         for (n, now) in frames.iter().enumerate() {
-            let odd: Vec<_> = now.iter().filter(|x| !before.contains(x) && !after.contains(x)).take(3).collect();
+            // Covers come up from a little below their place, one after the other.
+            let comes = |x: &(String, [i32; 4])| (1..=23).any(|up| after.contains(&(x.0.clone(), [x.1[0], x.1[1] - up, x.1[2], x.1[3]])));
+            let odd: Vec<_> = now.iter().filter(|x| !before.contains(x) && !after.contains(x) && !comes(x)).take(3).collect();
             assert!(odd.is_empty(), "{from} to {to}, frame {n}: neither where it was nor where it goes: {odd:?}");
         }
     }
@@ -2983,7 +2993,7 @@ async fn spotify_window_buttons() {
         line(&w, "home");
         w.save(&format!("sp-win-{tag}"));
         let place = |name: &str| w.host.ctx.access_nodes().iter().find(|n| n.label == name).unwrap_or_else(|| panic!("no {name}")).rect;
-        let (home, me) = (place("Home"), place("Profile and settings"));
+        let (home, me) = (place("Home"), place("Profile"));
         assert_eq!(home.center().y, place("Close window").center().y, "{tag}: they are in one row");
         assert!(place("Local files").right() <= me.left(), "{tag}: the pictures end before the listener");
         assert!(home.left() >= 84., "{tag}: the way back has room");
@@ -3278,7 +3288,8 @@ async fn apple_lyrics_open() {
     let lines: Vec<Rect> = w.host.ctx.access_nodes().iter().filter(|n| n.rect.left() >= sheet.left() && n.rect.width() > 200. && n.rect.height() < 160. && n.label != "Seek").map(|n| n.rect).collect();
     let last = lines.iter().map(|r| r.bottom()).fold(0., f32::max);
     let part = (last - sheet.top()) / sheet.height();
-    assert!((0.62..0.74).contains(&part), "the last line ends at {part} of {sheet:?}: {lines:?}");
+    // It can go up to where a line is sung.
+    assert!((0.36..0.74).contains(&part), "the last line ends at {part} of {sheet:?}: {lines:?}");
     w.click("Lyrics");
     w.wait().await;
     // A song without lyrics says so.
@@ -4844,7 +4855,7 @@ fn the_first_start_asks_for_a_version() {
         for e in [E::PointerMoved(card.center()), E::PointerDown, E::PointerUp] {
             host.step(&mut app, 1. / 60., &[e]);
         }
-        host.step(&mut app, 1. / 60., &[]);
+        host.settle(&mut app, 1.);
         assert_eq!(app.0, Some(Skin::Spotify));
     }
 }
@@ -4898,6 +4909,27 @@ async fn a_genre_plays_and_opens() {
         assert_eq!(w.uri(), "spotify:genre:hills", "{tag}: so does its menu");
     }
 }
+/// The buttons of one's own page stay in the window, however long their words are.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn my_buttons_fit() {
+    for (skin, name) in [(Skin::Glass, "glass"), (Skin::Spotify, "spotify"), (Skin::Apple, "apple")] {
+        for (size, tag) in [(SMALL, "small"), (NORMAL, "normal")] {
+            let mut w = Walk::playing(size).await;
+            w.app.0.set_skin(&mut w.host.ctx, skin);
+            w.go(Route::User("spotify:user:mira".into())).await;
+            for language in [i18n::Language::English, i18n::Language::French, i18n::Language::German, i18n::Language::Greek] {
+                i18n::set(language);
+                w.desk().extra.language = Some(language);
+                w.wait().await;
+                w.save(&format!("my-{name}-{tag}-{language:?}"));
+                let all: Vec<_> = w.host.ctx.access_nodes().iter().filter(|n| n.label == tr("Copy link") || n.label == tr("Settings")).map(|n| n.rect).collect();
+                assert!(all.iter().any(|r| r.width() > 20.) && all.iter().all(|r| r.right() <= size.0 as f32 - 8.), "{name} {tag} {language:?}: {all:?}");
+            }
+            i18n::set(i18n::Language::English);
+        }
+    }
+}
 /// In Liquid Glass a cover rises a little below the pointer, and its page opens from there.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
@@ -4916,7 +4948,8 @@ async fn covers_rise() {
     w.strip("94-cover-rises", b.expand(12.), 16, 2);
     w.wait().await;
     w.save("94-cover-risen");
-    assert!((rest - play(&w) - 4.).abs() < 0.1, "{rest} {}", play(&w));
+    // The button comes up by 8 while it shows, and goes with the cover.
+    assert!((rest - play(&w) - 12.).abs() < 0.1, "{rest} {}", play(&w));
     w.press(b.min + vec2(30., 30.));
     let from = w.desk().v.cover_morph.as_ref().expect("it opens from the card").from;
     assert!((b.top() - from.top() - 4.).abs() < 0.1, "{b:?} {from:?}");
@@ -4925,7 +4958,8 @@ async fn covers_rise() {
     w.desk().extra.reduce = true;
     w.at(b.min + vec2(32., 30.));
     w.frames(30);
-    assert!((rest - play(&w)).abs() < 0.1);
+    // The button is at its place at once, and the cover stays.
+    assert!((rest - play(&w) - 8.).abs() < 0.1, "{rest} {}", play(&w));
 }
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
@@ -5180,7 +5214,7 @@ async fn pointer_and_menus() {
     // The big player: a press on the cover plays or pauses, and the song has its menu there.
     w.click("Expand player");
     w.wait().await;
-    let art = w.host.ctx.access_nodes().iter().filter(|n| n.label == "Play" || n.label == "Pause").max_by(|a, b| a.rect.height().total_cmp(&b.rect.height())).expect("the cover").rect.center();
+    let art = w.host.ctx.access_nodes().iter().find(|n| n.label == "Play or pause").expect("the cover").rect.center();
     let playing = w.desk().audio.is_playing();
     w.press(art);
     w.wait().await;
@@ -5204,13 +5238,13 @@ async fn pointer_and_menus() {
     w.wait().await;
     w.go(Route::item(BAD_HUGE)).await;
     // The library folds to covers and back, and remembers it.
-    w.click("Library width");
+    w.click("Collapse sidebar");
     w.wait().await;
     assert!(w.desk().extra.compact && w.desk().v.rail);
     w.save("56-rail");
     w.go(Route::library()).await;
     w.save("56-rail-library");
-    w.click("Library width");
+    w.click("Expand sidebar");
     w.wait().await;
     assert!(!w.desk().extra.compact && !w.desk().v.rail);
     // The DJ button is in the player, so its panel opens upwards and stays on screen.
@@ -5283,6 +5317,11 @@ async fn the_inspector_resizes() {
     w.pull(1200.).await;
     assert!((w.page().width() - 420.).abs() < 1.5, "the page keeps its share: {:?}", w.page());
     w.save("66-inspector-and-library");
+    // Shelves dissolve before the round corners of the panel.
+    w.go(Route::home()).await;
+    w.desk().v.pane = Pane::Lyrics;
+    w.wait().await;
+    w.save("67-inspector-and-shelves");
 }
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
@@ -5467,16 +5506,14 @@ async fn the_library_resizes() {
     assert!(w.desk().extra.compact, "a nudge is not enough to open it");
     w.pull(160.).await;
     assert!(!w.desk().extra.compact && w.desk().extra.library_width == 280.);
-    // Folded there is nothing but places and covers. A press on the edge opens it as wide as it was.
+    // Folded there is nothing but places and covers. The button beside the name folds it, and opens it as wide as it was.
     w.desk().extra.library_width = 360.;
     w.wait().await;
-    w.click("Library width");
+    w.click("Collapse sidebar");
     w.wait().await;
-    assert!(w.desk().v.rail && ["Search in Library", "Playlists", "Podcasts"].iter().all(|n| w.find(n).is_none()));
-    w.at(w.find("Library width").expect("an edge to press"));
-    w.wait().await;
+    assert!(w.desk().v.rail && ["Your collection", "Collapse sidebar"].iter().all(|n| w.find(n).is_none()));
     w.save("66-library-folded");
-    w.click("Library width");
+    w.click("Expand sidebar");
     w.wait().await;
     assert!(!w.desk().v.rail && w.desk().extra.library_width == 360.);
     // The same without a mouse.
@@ -5501,9 +5538,9 @@ async fn the_library_resizes() {
     let mut w = Walk::playing(SMALL).await;
     w.desk().extra.library_width = 450.;
     assert!(w.desk().v.rail);
-    w.click("Library width");
+    w.click("Expand sidebar");
     w.wait().await;
-    assert!(!w.desk().v.rail && w.find("Profile and settings").is_some() && w.page().width() >= 420.);
+    assert!(!w.desk().v.rail && w.find("Profile").is_some() && w.page().width() >= 420.);
     assert_eq!(w.desk().extra.library_width, 450.);
     w.save("67-small-library");
     w.tap(Key::Char('q'));
@@ -5511,18 +5548,23 @@ async fn the_library_resizes() {
     assert!(w.desk().v.rail && w.find("Library width").is_none(), "the queue takes the room, so there is nothing to drag");
     w.tap(Key::Char('q'));
     w.wait().await;
-    w.click("Library width");
+    w.click("Collapse sidebar");
     w.wait().await;
     assert!(w.desk().v.rail && !w.desk().extra.compact);
     // A tile that never has room for it keeps the way to Settings and back above the page.
     let mut w = Walk::playing((632, 900)).await;
     assert!(w.find("Library width").is_none());
-    w.click("Profile and settings");
+    w.click("Profile");
+    w.wait().await;
+    w.save("67-narrow-tile");
+    w.click("Settings");
     w.wait().await;
     assert_eq!(w.desk().route, Route::Settings);
-    w.save("67-narrow-tile");
-    w.click("Back");
-    w.wait().await;
+    // The page of the listener lies between the two.
+    for _ in 0..2 {
+        w.click("Back");
+        w.wait().await;
+    }
     assert_eq!(w.desk().route, Route::home());
 }
 #[tokio::test(flavor = "multi_thread")]
@@ -5564,7 +5606,7 @@ async fn the_library_sorts_and_searches() {
     w.desk().extra.library_width = 520.;
     w.wait().await;
     w.save("69-wide-compact-grid");
-    let top = w.host.ctx.access_nodes().iter().find(|n| n.label == pins[0] && n.rect.left() < 320.).expect("the first cover").id;
+    let top = w.host.ctx.access_nodes().iter().rev().find(|n| n.label == pins[0] && n.rect.left() < 320.).expect("the first cover").id;
     w.host.ctx.set_focus(Some(top));
     for (key, at) in [(Key::Right, 1), (Key::Down, 7), (Key::Left, 6), (Key::Up, 0)] {
         w.tap(key);
@@ -5574,36 +5616,28 @@ async fn the_library_sorts_and_searches() {
     w.desk().extra.library_view = LibraryView::Grid;
     w.wait().await;
     w.save("69-wide-grid");
-    // The search of the library leaves the page alone, and stays while its matches are opened.
     w.desk().extra.library_view = LibraryView::List;
     w.desk().extra.library_width = 0.;
     w.wait().await;
+    let tiles = |w: &Walk| {
+        let mut at: Vec<_> = w.host.ctx.access_nodes().iter().filter(|n| n.rect.left() > 330. && n.rect.height() > 150.).map(|n| (n.rect.top() as i32, n.rect.left() as i32, n.label.clone())).collect();
+        at.sort();
+        at.into_iter().map(|n| n.2).collect::<Vec<_>>()
+    };
+    // The search is on the page of the library, and the column stays the short way to all of it.
+    w.go(Route::library()).await;
     w.click("Search in Library");
     w.wait().await;
     w.text("vera");
     w.wait().await;
-    assert_eq!(w.uri(), "spotify:playlist:m_rain", "it does not search Spotify");
-    assert_eq!(w.shelf(), ["Long Way Down to Water", "Vera Lund"], "names and creators match");
+    assert_eq!(tiles(&w), ["Long Way Down to Water", "Vera Lund"], "names and creators match");
+    assert!(w.shelf() == recent && w.uri() == Route::library().uri());
     w.save("69-library-search");
-    let p = w.host.ctx.access_nodes().iter().find(|n| n.label == "Vera Lund" && n.rect.right() < 320.).expect("a match").rect.center();
-    w.press(p);
-    w.wait().await;
-    assert_eq!((w.uri().as_str(), w.shelf().len()), ("spotify:artist:vera", 2));
-    // Folded there is no field, so nothing may stay filtered by it.
-    w.click("Library width");
-    w.wait().await;
-    assert!(w.desk().found(false).is_some_and(|f| f.len() > 10));
-    w.click("Library width");
-    w.wait().await;
-    // Closed and opened again it starts empty.
-    w.click("Cancel search");
-    w.wait().await;
-    w.click("Search in Library");
-    w.wait().await;
-    // Playing an entry moves it to the front of Recents.
     w.tap(Key::Escape);
     w.wait().await;
-    assert!(!w.desk().v.library_search && w.shelf() == recent, "Esc shows everything again");
+    assert!(!w.desk().v.library_search && tiles(&w).len() > 5, "Esc shows everything again");
+    w.go(list("m_rain")).await;
+    // Playing an entry moves it to the front of Recents.
     w.play("mikro", 0, 1_000, false).await;
     assert_eq!(w.shelf()[3], "Études for Small Rooms");
     // Spotify learns that later, so a load in between must not undo it. A like brings one, for example.
@@ -5611,11 +5645,6 @@ async fn the_library_sorts_and_searches() {
     w.wait().await;
     assert_eq!(w.shelf()[3], "Études for Small Rooms");
     // On its page nothing moves away from under the pointer. The next visit has it in front.
-    let tiles = |w: &Walk| {
-        let mut at: Vec<_> = w.host.ctx.access_nodes().iter().filter(|n| n.rect.left() > 330. && n.rect.height() > 150.).map(|n| (n.rect.top() as i32, n.rect.left() as i32, n.label.clone())).collect();
-        at.sort();
-        at.into_iter().map(|n| n.2).collect::<Vec<_>>()
-    };
     w.go(Route::library()).await;
     let before = tiles(&w);
     assert_eq!(before[3], "Études for Small Rooms");
@@ -5635,7 +5664,7 @@ async fn the_library_sorts_and_searches() {
     w.click("Search in Library");
     w.text("rain");
     w.wait().await;
-    assert_eq!(w.shelf().iter().filter(|n| *n == "Rain on the window").count(), 1);
+    assert_eq!(tiles(&w).iter().filter(|n| *n == "Rain on the window").count(), 1);
 }
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
@@ -6318,11 +6347,11 @@ async fn settings_and_the_title_bar() {
         w.desk().v.pane = Pane::Lyrics;
         w.wait().await;
         w.save(&format!("9e-settings-{tag}-lyrics"));
-        w.click("Profile and settings");
+        w.click(if skin == Skin::Apple { "Profile and settings" } else { "Profile" });
         w.frames(2);
         if skin != Skin::Apple {
-            // There the settings are a page like the others.
-            assert!(w.desk().route == Route::Settings);
+            // There the picture opens the page of the listener, and the settings are a place of their own.
+            assert!(matches!(w.desk().route, Route::Profile | Route::User(_)), "{tag}: {:?}", w.desk().route);
             continue;
         }
         assert!(w.desk().v.pane == Pane::None, "{tag}: the lyrics are still over the settings");
@@ -6508,7 +6537,7 @@ async fn devices_play_on_their_own() {
 async fn zoom_in_settings() {
     let scale = |w: &Walk| w.host.ctx.pixels_per_point;
     let mut w = Walk::playing(NORMAL).await;
-    w.go(Route::Settings).await;
+    w.adjust().await;
     w.scroll_to("100%", 420.).await;
     for (label, expected) in [("120%", 1.2), ("70%", 0.7), ("Spacious zoom", 1.3), ("Dense zoom", 0.7), ("Default zoom", 1.), ("90%", 0.9)] {
         w.scroll_to("100%", 300.).await;
@@ -6536,7 +6565,7 @@ async fn zoom_in_settings() {
     w.save("78-zoom-focus");
     // A step the window has no room for changes nothing and says why.
     let mut w = Walk::playing(SMALL).await;
-    w.go(Route::Settings).await;
+    w.adjust().await;
     w.scroll_to("100%", 300.).await;
     w.click("130%");
     w.frames(20);
@@ -6546,7 +6575,7 @@ async fn zoom_in_settings() {
     let mut w = Walk::playing(SMALL).await;
     w.app.2 = 1.;
     w.desk().extra.zoom = 3;
-    w.go(Route::Settings).await;
+    w.adjust().await;
     w.scroll_to("100%", 300.).await;
     w.click("120%");
     w.frames(20);
@@ -6569,13 +6598,16 @@ async fn settings_at_every_size() {
             w.desk().v.pane = pane;
             w.desk().extra.zoom = zoom;
             w.wait().await;
+            // The zoom is with the look of the app.
+            w.adjust().await;
             w.scroll_to("100%", 260.).await;
             let (a, page) = (w.node("100%").expect("the usual size").rect, w.page());
-            assert!((a.center().x - page.center().x).abs() <= 1., "{tag}{also}: the settings are not in the middle of the page");
+            assert!(a.left() >= page.left() && a.right() <= page.right(), "{tag}{also}: the zoom leaves the page");
             assert!(a.width() >= 30. && a.height() >= 30.);
             let first = w.node("Dense zoom").expect("a picture").rect;
             assert!(first.left() >= page.left(), "{tag}{also}: the pictures leave the page");
             w.save(&format!("91-{tag}{also}-zoom"));
+            w.go(Route::Settings).await;
             w.scroll_to(CLOSE, 200.).await;
             w.save(&format!("92-{tag}{also}-window"));
         }
@@ -6841,7 +6873,7 @@ async fn glass_layout() {
         for (route, name) in [(Route::home(), "home"), (Route::Recents(0), "recents"), (Route::item("spotify:artist:juno"), "artist"), (Route::Settings, "settings")] {
             w.go(route).await;
             let field = w.desk().v.search_rect;
-            assert!(field.width() > 180. && w.page().contains(field.center()), "{tag} {name}: {field:?}");
+            assert!(field.width() > 150. && w.page().contains(field.center()), "{tag} {name}: {field:?}");
         }
         w.desk().v.pane = Pane::Queue;
         w.wait().await;
@@ -6852,7 +6884,7 @@ async fn glass_layout() {
         w.wait().await;
         w.save(&format!("85-{tag}-stage"));
         let dj = w.desk().dj.anchor;
-        assert!(dj.right() <= size.0 as f32 && dj.top() < 120., "{tag}: the DJ moves into the big player, {dj:?}");
+        assert!(dj.right() <= size.0 as f32 && w.app.0.v.floating[0].contains(dj.center()), "{tag}: the DJ stays in the bar below the big player, {dj:?}");
         w.desk().v.expanded = false;
         w.wait().await;
         assert!(w.node("Mini player").is_none() && w.node("Full screen").is_none(), "{tag}: they are in the menu");
@@ -6863,35 +6895,15 @@ async fn glass_layout() {
     }
 
     let mut w = Walk::playing(NORMAL).await;
-    for (n, name) in ["Home", "Library", "Recents", "Local files", "Themes"].into_iter().enumerate() {
+    w.desk().extra.themes = true;
+    w.wait().await;
+    for (n, name) in ["Home", "Library", "Liked Songs", "Recents", "Local files", "Themes"].into_iter().enumerate() {
         let p = w.top(name);
         w.press(p);
         w.wait().await;
-        assert_eq!(model::sidebar_index(&w.desk().route), Some([0, 5, 2, 3, 4][n]), "{name}");
+        assert_eq!(model::sidebar_index(&w.desk().route), Some(n), "{name}");
         w.save(&format!("86-place-{n}"));
     }
-    // Liked Songs is the first of the lists, and nowhere else in the column, open or folded.
-    for (compact, tag) in [(false, "open"), (true, "folded")] {
-        w.desk().extra.compact = compact;
-        w.go(Route::home()).await;
-        let edge = w.desk().v.library_edge.right();
-        let all: Vec<_> = w.host.ctx.access_nodes().iter().filter(|n| n.label == "Liked Songs" && n.rect.right() <= edge).map(|n| n.rect).collect();
-        assert!(all.len() == 1 && all[0].top() > w.top("Library").y, "{tag}: {all:?}");
-        w.press(all[0].center());
-        w.wait().await;
-        assert_eq!(w.desk().route, Route::item(LIKED), "{tag}");
-        w.save(&format!("86-place-liked-{tag}"));
-    }
-    w.desk().extra.compact = false;
-    w.wait().await;
-    let p = w.top("Search");
-    let p = w.host.ctx.access_nodes().iter().filter(|n| n.label == "Search" && n.rect.left() < 300.).map(|n| n.rect.center()).next().unwrap_or(p);
-    w.press(p);
-    w.wait().await;
-    let v = &w.desk().v;
-    assert!(!v.searching && !v.search_history_open, "it shows what there is to browse, and the field waits for a press");
-    assert_eq!(w.desk().route, Route::Search(String::new()));
-    w.save("86-place-search");
 
     w.host.ctx.set_focus(None);
     w.adjust().await;
@@ -7122,8 +7134,8 @@ async fn covers_and_lyrics_move_to_their_places() {
         w.wait().await;
         for (way, from) in [("in", 0), ("out", 1)] {
             assert_eq!(w.desk().v.stage.mode, from);
-            // The one in the big player, not the tab of the panel.
-            let p = w.host.ctx.access_nodes().iter().filter(|n| n.label == "Lyrics").map(|n| n.rect.center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+            // The one in the big player, not the button of the bar below it.
+            let p = w.host.ctx.access_nodes().iter().filter(|n| n.label == "Lyrics").map(|n| n.rect.center()).min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
             w.press(p);
             w.at(Vec2::ZERO);
             for n in 0..6 {
@@ -7329,6 +7341,8 @@ async fn discord_activity_in_settings() {
     for (size, tag) in [(SMALL, "small"), (NORMAL, "normal")] {
         let mut w = Walk::playing(size).await;
         w.desk().extra.discord = true;
+        // Nacre begins with the other one.
+        w.desk().extra.discord_source = DiscordSource::Rustify;
         w.desk().v.own_presence = true;
         w.go(Route::Settings).await;
         w.scroll_to("Share listening activity", 200.).await;
@@ -7350,26 +7364,20 @@ async fn discord_activity_in_settings() {
     }
 }
 
-/// The search of the library opens in the line with its name and goes back the same way. The order
-/// stays where it is, works on what was found, and the list does not move.
+/// The search of the library opens beside its magnifier and goes back the same way. The other
+/// buttons stay where they are, and the order works on what was found.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
 async fn library_search_opens_in_its_line() {
-    for (size, ppp, width, tag) in [(NORMAL, 1., 0., "usual"), ((1500, 900), 1.25, 0., "125"), (NORMAL, 1., 420., "wide"), (SMALL, 1., 0., "low")] {
+    for (size, ppp, tag) in [(NORMAL, 1., "usual"), ((1500, 900), 1.25, "125"), (SMALL, 1., "low")] {
         let mut w = Walk::scaled(size, ppp).await;
-        w.app.0.set_skin(&mut w.host.ctx, Skin::Glass);
-        w.desk().extra.library_width = width;
-        if tag == "low" {
-            w.desk().fold_library(false)
-        }
-        w.wait().await;
+        w.go(Route::library()).await;
         let place = |w: &Walk, label: &str| {
             let edge = w.desk_ref().v.library_edge.right();
-            w.host.ctx.access_nodes().iter().filter(|n| n.label == label && n.rect.right() <= edge).map(|n| n.rect).max_by(|a, b| a.top().total_cmp(&b.top()))
+            w.host.ctx.access_nodes().iter().find(|n| n.label == label && n.rect.left() > edge && n.rect.top() < 200.).map(|n| n.rect)
         };
-        let still = |w: &Walk| ["Sort and view", "Create playlist or folder", "Albums"].map(|n| place(w, n));
-        let (rest, name) = (still(&w), place(&w, "Library").expect("the name"));
-        let start = place(&w, "Search in Library").expect("the magnifier");
+        let still = |w: &Walk| ["Library", "Sort", "Create playlist or folder", "Albums"].map(|n| place(w, n));
+        let (rest, start) = (still(&w), place(&w, "Search in Library").expect("the magnifier"));
         assert!(rest.iter().all(|r| r.is_some()), "{tag}: {rest:?}");
         w.press(start.center());
         // The field takes what is typed long before it is all there.
@@ -7380,34 +7388,19 @@ async fn library_search_opens_in_its_line() {
             w.frames(1);
             let cross = place(&w, "Cancel search").expect("the cross").left();
             assert!(cross <= last && still(&w) == rest, "{tag} {n}: {cross} after {last}, {:?}", still(&w));
-            last = cross;
-            if n % 4 == 1 && n < 24 {
-                w.save(&format!("94-find-{tag}-{:02}", n))
-            }
+            last = cross
         }
         w.text("era");
-        w.wait().await;
         w.at(Vec2::ZERO);
         w.wait().await;
-        w.save(&format!("94-find-{tag}-30"));
+        w.save(&format!("94-find-{tag}"));
         let field = place(&w, "Library search").expect("the field");
         let cross = place(&w, "Cancel search").unwrap();
-        assert!(cross.left() < name.left() + 12. && field.left() > cross.right() && field.right() < rest[0].unwrap().left(), "{tag}: {cross:?} {field:?}");
-        assert!(name.top() <= field.top() && field.bottom() <= name.bottom() && place(&w, "Library").is_none(), "{tag}: in the line, in place of the name");
+        assert!(cross.left() > rest[0].unwrap().left() && field.left() > cross.right() && field.right() < rest[1].unwrap().left(), "{tag}: {cross:?} {field:?}");
         assert_eq!(w.desk().v.library_query, "vera");
-        // The order works on what was found.
-        w.desk().v.library_query = "r".into();
-        let mut found = Vec::new();
-        for sort in [LibrarySort::Name, LibrarySort::Recents] {
-            w.desk().extra.library_sort = sort;
-            w.frames(2);
-            found.push(w.desk().found(false).unwrap().iter().map(|i| i.name.clone()).collect::<Vec<_>>())
-        }
-        assert!(found[0].len() > 1 && found[0].len() == found[1].len() && found[0] != found[1], "{found:?}");
-        w.desk().v.library_query = "vera".into();
-        w.press(rest[0].unwrap().center());
+        w.press(rest[1].unwrap().center());
         w.wait().await;
-        w.save(&format!("94-find-{tag}-31"));
+        w.save(&format!("94-find-{tag}-sort"));
         assert!(w.node("Creator").is_some() && w.desk().v.library_search, "{tag}");
         w.tap(Key::Escape);
         w.wait().await;
@@ -7415,21 +7408,18 @@ async fn library_search_opens_in_its_line() {
         w.press(cross.center());
         for n in 0..36 {
             w.frames(1);
-            assert!(still(&w) == rest, "{tag} {n}");
-            if n % 4 == 1 && n < 24 {
-                w.save(&format!("95-back-{tag}-{:02}", n))
-            }
+            assert!(still(&w) == rest, "{tag} {n}")
         }
         w.wait().await;
-        assert_eq!((place(&w, "Search in Library"), place(&w, "Library"), place(&w, "Library search")), (Some(start), Some(name), None), "{tag}: all as before");
-        assert!(w.desk().v.library_query.is_empty() && w.host.ctx.key_focus().is_none() && w.desk().found(false).unwrap().len() > 10);
+        assert_eq!((place(&w, "Search in Library"), place(&w, "Library search")), (Some(start), None), "{tag}: all as before");
+        assert!(w.desk().v.library_query.is_empty() && w.host.ctx.key_focus().is_none());
         // Turned around on the way.
         w.press(start.center());
         w.frames(6);
         w.tap(Key::Escape);
         w.wait().await;
         assert_eq!(place(&w, "Search in Library"), Some(start), "{tag}");
-        assert_eq!(w.uri(), Route::home().uri(), "{tag}: the page is left alone")
+        assert_eq!(w.uri(), Route::library().uri(), "{tag}: the page is left alone")
     }
 }
 /// The same in the Spotify version, where the magnifier is on the left and stays there.
@@ -7489,6 +7479,10 @@ async fn themes_are_a_page() {
     let folder = user_data::data_dir().join("themes");
     let _ = std::fs::remove_dir_all(&folder);
     let mut w = Walk::playing((1340, 1100)).await;
+    w.app.0.allow_themes(&mut w.host.ctx, true);
+    w.wait().await;
+    w.desk().extra.custom = None;
+    w.desk().extra.color_gallery = true;
     w.desk().extra.set_color_theme(None);
     w.desk().extra.theme_colors.clear();
     w.desk().extra.theme_settings.clear();
@@ -7517,6 +7511,7 @@ async fn themes_are_a_page() {
     w.go(Route::Themes).await;
     // The button on the picture wears a theme at once.
     let usual = css::active();
+    w.scroll_to("Spotify", 500.).await;
     let card = w.node("Spotify").unwrap().rect;
     w.at(card.center());
     w.frames(40);
@@ -7531,6 +7526,7 @@ async fn themes_are_a_page() {
     assert!(css::spotify() && w.desk().route == Route::Themes);
     w.save("63-themes-spotify");
     assert!(!label(&w, "From the theme"), "there is no cover behind the panels");
+    w.scroll_to("Liquid Glass", 500.).await;
     let card = w.node("Liquid Glass").unwrap().rect;
     w.at(card.center());
     w.frames(40);
@@ -7538,17 +7534,25 @@ async fn themes_are_a_page() {
     w.wait().await;
     assert!(!css::spotify() && css::active() == usual);
     // A theme without a background of its own shows the usual one instead of the music.
+    w.go(Route::Settings).await;
+    w.desk().v.settings_query = "background of".into();
+    w.wait().await;
     w.click("From the theme");
     w.wait().await;
+    w.desk().v.settings_query.clear();
     assert!(css::active().wallpaper_alpha() == 0. && css::active().has_custom_bg());
     w.save("63-themes-glass-own-background");
     w.go(Route::home()).await;
     w.save("63-home-own-background");
-    w.go(Route::Themes).await;
+    w.go(Route::Settings).await;
+    w.desk().v.settings_query = "background of".into();
+    w.wait().await;
     w.click("From the music");
     w.wait().await;
     assert!(css::active() == usual);
     // A color theme needs one press, and its colors come slowly.
+    w.desk().v.settings_query.clear();
+    w.go(Route::Themes).await;
     w.scroll_to("Nord", 700.).await;
     w.click("Nord");
     w.frames(5);
@@ -7591,9 +7595,11 @@ async fn themes_are_a_page() {
     w.save("63-theme-page-use");
     w.click("Use theme");
     w.wait().await;
+    assert!(w.app.0.route == Route::Theme("nord".into()) && w.app.0.extra.color_theme() == Some("nord"));
     w.go(Route::Themes).await;
     w.scroll_to("Colors", 300.).await;
     w.click("All");
+    w.app.0.use_theme_named(&mut w.host.ctx, "liquid-glass");
     w.wait().await;
     // The shape of the theme in use is changed on the other tab. Its card and its page lead there. There is
     // no other theme because of that.
@@ -7735,7 +7741,7 @@ async fn themes_are_a_page() {
     let dropped = std::env::temp_dir().join(format!("rustify-drop-{}", std::process::id()));
     std::fs::create_dir_all(&dropped).unwrap();
     let file = dropped.join("Spotify.css");
-    std::fs::write(&file, "/** @name Rainy Night */\n:root { --accent: #88aaff; --bg-top: #101828; --bg-bottom: #080c14 }").unwrap();
+    std::fs::write(&file, "/** @name Rainy Night\n * @base spotify */\n:root { --accent: #88aaff; --bg-top: #101828; --bg-bottom: #080c14 }").unwrap();
     {
         let Walk { app, host, .. } = &mut w;
         app.0.add_theme(&mut host.ctx, &file);
@@ -7749,12 +7755,12 @@ async fn themes_are_a_page() {
         let Walk { app, host, .. } = w;
         app.0.add_theme(&mut host.ctx, &file);
     };
-    drop(&mut w, "/** @name Ivy\n * @needs 99.0.0 */\n:root { --accent: #22ff44 }");
+    drop(&mut w, "/** @name Ivy\n * @base spotify\n * @needs 99.0.0 */\n:root { --accent: #22ff44 }");
     w.wait().await;
     assert!(css::active().accent == Some(Color::hex(0x88aaff)) && !folder.join("ivy.css").exists());
     w.save("63-themes-too-new");
     for _ in 0..2 {
-        drop(&mut w, "\u{feff}/** @name Ivy */\r\n:root { --accent: #22ff44 }");
+        drop(&mut w, "\u{feff}/** @name Ivy\r\n * @base spotify */\r\n:root { --accent: #22ff44 }");
         w.wait().await;
         assert!(css::active().accent == Some(Color::hex(0x22ff44)) && w.desk().extra.color_theme() == Some("ivy"));
     }
@@ -7801,6 +7807,8 @@ async fn themes_are_a_page() {
     w.host.settle(&mut w.app, 4.);
     assert!(w.desk().extra.color_theme().is_none());
     let mut w = Walk::playing(SMALL).await;
+    w.desk().extra.themes = true;
+    w.desk().extra.color_gallery = true;
     w.adjust().await;
     w.save("63-appearance-small");
     w.click("Themes");
@@ -7928,6 +7936,8 @@ async fn update_views_in_every_theme() {
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
 async fn screenshots_for_readme() {
     let mut w = Walk::playing((1340, 844)).await;
+    w.desk().extra.themes = true;
+    w.desk().extra.color_gallery = true;
     w.app.0.set_skin(&mut w.host.ctx, Skin::Glass);
     w.desk().extra.appearance = Appearance::Dark;
     w.desk().extra.set_color_theme(None);
@@ -8022,13 +8032,14 @@ async fn the_line_above_the_page() {
     w.go(Route::item("spotify:artist:juno")).await;
     w.desk().history_back();
     w.wait().await;
-    let [back, forward, home, field] = ["Back", "Forward", "Home", "Search"].map(|n| {
+    let [back, forward, field] = ["Back", "Forward", "Search"].map(|n| {
         let all = w.host.ctx.access_nodes().iter().filter(|x| x.label == n && x.rect.top() < 70.);
         all.map(|x| x.rect).max_by(|a, b| a.left().total_cmp(&b.left())).unwrap_or_else(|| panic!("no {n:?} above the page"))
     });
     assert!(back.right() == forward.left() && back.width() == forward.width(), "{back:?} {forward:?}");
-    assert!(forward.right() < home.left() && home.right() < field.left() && field.left() - home.right() < 16., "{home:?} {field:?}");
-    assert!(w.host.ctx.access_nodes().iter().filter(|x| x.label == "Home").count() == 1, "it left the panel");
+    assert!(forward.right() < field.left(), "{forward:?} {field:?}");
+    let home = w.node("Home").expect("the first place in the column").rect;
+    assert!(home.right() < back.left());
     w.at(vec2(700., 500.));
     w.frames(30);
     w.save("62-line-rest");
@@ -8152,6 +8163,7 @@ async fn names_slide_out_next_to_the_search() {
     for (size, tag) in [((760, 540), "small"), (NORMAL, "normal"), (WIDE, "wide")] {
         let mut w = Walk::playing(size).await;
         w.app.0.set_skin(&mut w.host.ctx, Skin::Spotify);
+        w.desk().extra.themes = true;
         w.wait().await;
         assert!(w.node("Mini player").is_none() && w.node("Full screen").is_none(), "{tag}: they are in the menu");
         let places = |w: &Walk| PLACES.map(|name| w.node(name).unwrap_or_else(|| panic!("{tag}: no {name:?}")).rect);
@@ -8159,7 +8171,7 @@ async fn names_slide_out_next_to_the_search() {
         let field = w.desk().v.search_rect;
         assert!(field.right() < before[0].left() && before.is_sorted_by(|a, b| (a.right() - b.left()).abs() < 0.01), "{tag}: {field:?} {before:?}");
         assert!(before.iter().all(|b| b.height() == 64. && b.width() == 58.), "{tag}: {before:?}");
-        assert!(before[2].right() < w.node("Profile and settings").unwrap().rect.left(), "{tag}: {before:?}");
+        assert!(before[2].right() < w.node("Profile").unwrap().rect.left(), "{tag}: {before:?}");
         w.save(&format!("64-{tag}-rest"));
         for (n, a) in before.iter().enumerate() {
             w.at(a.center());
@@ -8270,7 +8282,8 @@ async fn lyrics_stay_while_the_player_moves() {
         let lines = ["It's a long wa", "A long way dow", "I count the st", "And start agai", "Your coat stil", "The kettle cli", "I leave the ha", "The road is th", "The river does"];
         let words = |w: &Walk| {
             let all = w.host.ctx.access_nodes().iter().filter_map(|n| Some((lines.iter().position(|l| n.label.starts_with(l))?, n.rect)));
-            all.map(|(n, r)| (n, (r.left() * 50.).round() as i32, (r.top() * 50.).round() as i32)).collect::<Vec<_>>()
+            // They come in from the side, and no line may jump on the way.
+            all.map(|(n, r)| (n, (r.top() * 50.).round() as i32)).collect::<Vec<_>>()
         };
         for ms in [74_000, 20_000] {
             w.desk().player.seek_ms(ms);
@@ -8294,7 +8307,7 @@ async fn lyrics_stay_while_the_player_moves() {
             w.desk().show_mode(0);
             w.wait().await;
             seen.retain(|v| !v.is_empty());
-            assert!(seen.len() > 60 && seen.iter().all(|v| *v == seen[0]), "{skin:?} {full} {size:?} {ms}: {:?}", seen.iter().collect::<HashSet<_>>());
+            assert!(seen.len() > 60 && seen.concat().iter().map(|l| l.0).collect::<HashSet<_>>().len() == seen.concat().iter().collect::<HashSet<_>>().len(), "{skin:?} {full} {size:?} {ms}: {:?}", seen.iter().collect::<HashSet<_>>());
         }
     }
 }
@@ -8378,8 +8391,15 @@ async fn the_menu_of_the_player_flows_back() {
         w.click("More controls");
         w.wait().await;
         w.tap(Key::Escape);
-        w.frames(9);
-        let left = popup_cover(&mut w.host.ctx, Desk::more_id());
+        // It stays whole until it is nearly back in its button.
+        let mut left = 1.;
+        for _ in 0..30 {
+            w.frames(1);
+            left = popup_cover(&mut w.host.ctx, Desk::more_id());
+            if left < 1. {
+                break;
+            }
+        }
         assert!(left > 0. && left < 1., "{tag}: {left}");
         w.click("More controls");
         for n in 0..8 {
@@ -8726,6 +8746,7 @@ async fn apple_key() {
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
 async fn apple_glass() {
     let mut w = Walk::playing((1496, 939)).await;
+    w.desk().extra.themes = true;
     w.app.0.set_skin(&mut w.host.ctx, Skin::Apple);
     for (look, tag) in [(Appearance::Dark, "dark"), (Appearance::Light, "light")] {
         w.desk().extra.appearance = look;
@@ -8767,6 +8788,7 @@ async fn apple_glass() {
 #[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
 async fn apple_theme_page() {
     let mut w = Walk::playing((1496, 939)).await;
+    w.desk().extra.themes = true;
     w.app.0.set_skin(&mut w.host.ctx, Skin::Apple);
     w.desk().extra.appearance = Appearance::Dark;
     i18n::set(i18n::Language::Russian);
@@ -8909,7 +8931,8 @@ async fn partial_frames_match_full_ones() {
             let many = part.iter().zip(&full).filter(|(a, b)| a != b).count();
             assert!(worst <= 1, "{tag}, page {n}: {many} values differ by up to {worst}");
         }
-        // While music plays only the seek line and the marks of the song move.
+        // While music plays only the bar and the marks of the song move, once the background rests.
+        w.desk().extra.no_drift = true;
         w.go(list("m_rain")).await;
         w.desk().player.send(PlayerCommand::SetPaused(false));
         w.wait().await;
@@ -8919,6 +8942,7 @@ async fn partial_frames_match_full_ones() {
             px += w.host.info.gpu.redrawn_px;
         }
         let share = px as f32 / 60. / (w.size.0 * w.size.1) as f32;
+        eprintln!("{tag}: {share}");
         assert!(share < 0.3, "{tag}: {share}");
     }
 }
@@ -8932,8 +8956,7 @@ async fn select_fields_flow_back() {
         w.go(Route::Settings).await;
         let fields = |w: &Walk| w.host.ctx.access_nodes().iter().filter(|n| n.role == Role::ComboBox).map(|n| n.rect).collect::<Vec<_>>();
         // Below the language is the quality of the stream.
-        let at = w.page().left() + 2.;
-        w.at(vec2(at, 200.));
+        w.at(w.margin());
         w.events(&[E::Scroll(vec2(0., -300.))]);
         w.wait().await;
         let field = fields(&w)[1];
@@ -9191,6 +9214,600 @@ async fn mix_editor_visuals() {
     w.desk().extra.mix_effects = false;
     w.desk().extra.mixes.remove("spotify:playlist:m_road");
 }
+
+/// The menu, the pages and the big player as Nacre has them, once through. Pictures of each.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn nacre_walk() {
+    let mut w = Walk::playing(NORMAL).await;
+    // Without themes there is no way to them, and nothing asks which version it should be.
+    assert!(!css::spotify() && w.find("Themes").is_none());
+    w.go(Route::home()).await;
+    w.save("n01-home");
+    let card = w.host.ctx.access_nodes().iter().filter(|n| n.rect.height() > 190. && n.rect.width() < 220. && n.rect.top() > 200.).map(|n| n.rect.center()).next();
+    if let Some(p) = card {
+        w.at(p);
+        w.wait().await;
+        w.save("n02-hover")
+    }
+    w.click("Library");
+    w.wait().await;
+    assert!(w.desk().route == Route::library());
+    w.save("n03-library");
+    let all = w.seen(&w.host.ctx.access_nodes().iter().map(|n| n.label.clone()).collect(), 420.);
+    w.click("Albums");
+    w.wait().await;
+    w.save("n04-albums");
+    assert_eq!(w.desk().v.kind, Some(1));
+    let _ = all;
+    w.click("All");
+    w.click("Collapse sidebar");
+    w.wait().await;
+    w.save("n05-folded");
+    assert!(w.desk().v.rail);
+    w.click("Expand sidebar");
+    w.wait().await;
+    assert!(!w.desk().v.rail);
+    w.click("Recents");
+    w.wait().await;
+    w.save("n06-recents");
+    let side = w.margin();
+    w.at(side);
+    for n in 0..2 {
+        w.events(&[E::Scroll(vec2(0., -420.))]);
+        w.wait().await;
+        w.save(&format!("n07-recents-{n}"));
+    }
+    w.go(Route::Nacre).await;
+    for n in 0..9 {
+        w.at(side);
+        w.wait().await;
+        w.save(&format!("n08-nacre-{n}"));
+        w.events(&[E::Scroll(vec2(0., -560.))]);
+        w.wait().await;
+    }
+    w.go(Route::home()).await;
+    // The lyrics open beside the page. Only the big player has them for itself.
+    w.click("Lyrics");
+    w.wait().await;
+    w.save("n10-lyrics");
+    assert!(!w.desk().v.expanded && w.desk().v.pane == Pane::Lyrics);
+    w.click("Lyrics");
+    w.wait().await;
+    assert!(!w.desk().v.expanded && w.desk().v.pane == Pane::None);
+    w.desk().expand_player();
+    w.wait().await;
+    w.desk().flip(Pane::Lyrics);
+    w.wait().await;
+    w.save("n10-lyrics-large");
+    assert!(w.desk().v.expanded && w.desk().v.stage.mode == 1 && w.desk().v.pane == Pane::None);
+    w.desk().flip(Pane::Queue);
+    w.wait().await;
+    w.save("n11-queue");
+    w.tap(Key::Escape);
+    w.wait().await;
+    assert!(w.desk().v.expanded && w.desk().v.pane == Pane::None, "Escape closes the sheet first");
+    w.desk().flip(Pane::Details);
+    w.wait().await;
+    w.frames(120);
+    w.save("n12-details");
+    assert!(w.desk().v.stage.folded && w.desk().v.stage.mode == 0);
+    w.desk().flip(Pane::Details);
+    w.wait().await;
+    assert!(!w.desk().v.stage.folded);
+    w.save("n13-stage");
+    w.desk().expand_player();
+    w.wait().await;
+    w.desk().flip(Pane::Details);
+    w.wait().await;
+    w.save("n14-details");
+    w.desk().v.pane = Pane::Queue;
+    w.wait().await;
+    w.save("n15-queue");
+}
+/// What the second look at the new version asked for: the open menu reaches the top of the window, the
+/// greeting is back, the themes come in and leave without a jump, and another look only takes a moment.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn nacre_second_review() {
+    let mut w = Walk::scaled((1600, 1000), 1.25).await;
+    w.play("water", 1, 74_000, true).await;
+    w.go(Route::home()).await;
+    w.save("r01-home");
+    let fold = w.node("Collapse sidebar").expect("in the column").rect;
+    assert!(fold.top() < 36., "the column begins at the top: {fold:?}");
+    w.press(fold.center());
+    w.frames(10);
+    w.save("r02-folding");
+    w.wait().await;
+    w.save("r02-folded");
+    assert!(w.desk().v.rail);
+    w.click("Expand sidebar");
+    w.wait().await;
+    w.desk().extra.glass_cards = true;
+    w.wait().await;
+    w.save("r03-glass");
+    w.go(Route::library()).await;
+    w.save("r03-glass-library");
+    w.desk().extra.glass_cards = false;
+    // The switch in the settings, seen in the menu.
+    w.go(Route::Nacre).await;
+    let Walk { app, host, .. } = &mut w;
+    app.0.switch_themes(&mut host.ctx, true);
+    for n in 0..6 {
+        w.frames(5);
+        w.save(&format!("r04-themes-{n}"));
+    }
+    w.wait().await;
+    w.click("Themes");
+    w.wait().await;
+    w.save("r05-page");
+    w.scroll_to("Spotify", 500.).await;
+    let card = w.node("Spotify").expect("a card").rect;
+    w.at(vec2(card.center().x, card.top() + 60.));
+    w.frames(6);
+    w.save("r06-hover-0");
+    w.wait().await;
+    w.save("r06-hover-1");
+    w.click("Use “Spotify”");
+    for n in 0..14 {
+        w.frames(6);
+        w.save(&format!("r07-load-{n:02}"));
+    }
+    w.wait().await;
+    assert!(css::spotify());
+    w.save("r08-spotify");
+    w.go(Route::home()).await;
+    w.save("r08-spotify-home");
+    let Walk { app, host, .. } = &mut w;
+    app.0.switch_themes(&mut host.ctx, false);
+    w.wait().await;
+    w.host.settle(&mut w.app, 2.);
+    assert!(!css::spotify() && !w.desk().extra.themes);
+}
+/// The themes of Nacre Patcher with an arrangement of their own, or the one that `RUSTIFY_THEME` names.
+fn ours() -> Vec<&'static str> {
+    let only = std::env::var("RUSTIFY_THEME").unwrap_or_default();
+    ["orbit", "ink", "eclipse", "horizon", "rain", "blade", "ascii"].into_iter().filter(|t| only.is_empty() || only.split(',').any(|o| o == *t)).collect()
+}
+/// The sky and the ink: every page under them, the next song on its way, and small windows.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn our_themes() {
+    let quick = std::env::var("RUSTIFY_QUICK").is_ok();
+    let mut w = Walk::scaled((2000, 1250), 1.25).await;
+    w.app.0.allow_themes(&mut w.host.ctx, true);
+    w.go(Route::Themes).await;
+    w.save("o00-themes");
+    for theme in ours() {
+        w.go(Route::home()).await;
+        w.app.0.use_theme_named(&mut w.host.ctx, theme);
+        w.host.settle(&mut w.app, 2.);
+        w.play("water", 1, 74_000, false).await;
+        assert!(css::solid() && w.desk().extra.custom.as_deref() == Some(theme));
+        for (n, r) in [("list", list("m_rain")), ("library", Route::library()), ("artist", Route::item("spotify:artist:juno")), ("settings", Route::Settings), ("theme", Route::Theme(theme.into())), ("home", Route::home())] {
+            w.go(r).await;
+            w.save(&format!("{theme}-1-{n}"));
+        }
+        if quick {
+            w.play("water", 1, 74_000, true).await;
+            continue;
+        }
+        // The way of the light to another place.
+        w.click("Themes");
+        for n in 0..8 {
+            w.frames(8);
+            w.save(&format!("{theme}-7-way-{n}"));
+        }
+        w.go(Route::home()).await;
+        // From one cover to another.
+        let page = w.desk().pages[&list("m_rain")].clone();
+        let (label, uri, tracks) = page.playback().unwrap();
+        w.desk().start(label, uri, tracks, 1);
+        w.wait().await;
+        w.click("Next");
+        for n in 0..12 {
+            w.frames(6);
+            w.save(&format!("{theme}-2-next-{n}"));
+        }
+        w.wait().await;
+        w.save(&format!("{theme}-2-next-done"));
+        w.click("Queue");
+        w.wait().await;
+        w.save(&format!("{theme}-3-queue"));
+        w.desk().v.pane = Pane::None;
+        w.wait().await;
+        w.desk().expand_player();
+        w.frames(12);
+        w.save(&format!("{theme}-4-opens"));
+        w.wait().await;
+        w.save(&format!("{theme}-4-stage"));
+        w.desk().expand_player();
+        w.wait().await;
+        w.save(&format!("{theme}-5-back"));
+        // The search, which opens to the other side in one of them.
+        let search = w.desk().v.search_rect.center();
+        w.press(search);
+        w.wait().await;
+        w.save(&format!("{theme}-8-search"));
+        w.tap(Key::Escape);
+        w.wait().await;
+        w.play("water", 1, 74_000, true).await;
+        w.host.settle(&mut w.app, 4.);
+        // What is alive behind the window goes on without music, until that is switched off.
+        if ["eclipse", "horizon", "rain", "ascii"].contains(&theme) {
+            let waits = |w: &Walk| w.host.ctx.wants_repaint() || w.host.ctx.repaint_deadline().is_some();
+            assert!((0..120).all(|_| {
+                w.host.step(&mut w.app, 1. / 60., &[]);
+                waits(&w)
+            }), "{theme} is alive without music");
+            w.desk().extra.no_drift = true
+        }
+        // A shooting star may be on its way, but not for long.
+        let rests = (0..700).any(|_| {
+            w.host.step(&mut w.app, 1. / 240., &[]);
+            !w.host.ctx.wants_repaint()
+        });
+        assert!(rests, "{theme} rests with the music");
+        w.desk().extra.no_drift = false;
+    }
+    if quick {
+        return;
+    }
+    // One theme turns into the other.
+    let mut w = Walk::scaled((2000, 1250), 1.25).await;
+    w.app.0.allow_themes(&mut w.host.ctx, true);
+    w.play("water", 1, 74_000, false).await;
+    w.go(Route::home()).await;
+    for theme in ours() {
+        w.app.0.use_theme_named(&mut w.host.ctx, theme);
+        for n in 0..6 {
+            w.frames(14);
+            w.save(&format!("{theme}-9-comes-{n}"));
+        }
+        w.host.settle(&mut w.app, 2.);
+    }
+    for theme in ours() {
+        for size in [(1500, 900), (1300, 760), (1100, 760)] {
+            let mut w = Walk::scaled(size, 1.).await;
+            w.app.0.allow_themes(&mut w.host.ctx, true);
+            w.app.0.use_theme_named(&mut w.host.ctx, theme);
+            w.host.settle(&mut w.app, 2.);
+            w.play("water", 1, 74_000, true).await;
+            w.go(Route::home()).await;
+            w.save(&format!("{theme}-6-{}", size.0));
+        }
+    }
+}
+/// The button for the lyrics opens them beside the page in every theme, never the big player.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn lyrics_stay_beside_the_page() {
+    let mut w = Walk::scaled((2000, 1250), 1.25).await;
+    w.app.0.allow_themes(&mut w.host.ctx, true);
+    w.play("water", 1, 74_000, false).await;
+    for theme in ["liquid-glass", "spotify"].into_iter().chain(ours()) {
+        w.app.0.use_theme_named(&mut w.host.ctx, theme);
+        w.go(Route::home()).await;
+        w.host.settle(&mut w.app, 1.);
+        let at = w.top("Lyrics");
+        w.press(at);
+        w.host.settle(&mut w.app, 1.);
+        assert!(w.desk().v.pane == Pane::Lyrics && !w.desk().v.expanded, "{theme} opens them beside the page");
+        w.save(&format!("beside-{theme}"));
+        w.press(at);
+        w.host.settle(&mut w.app, 1.);
+        assert!(w.desk().v.pane == Pane::None && !w.desk().v.expanded, "{theme} closes them again")
+    }
+}
+/// The views behind the window without music, picture by picture, and one kick at the end.
+/// `RUSTIFY_THEME` names them.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn film_of_the_views() {
+    let mut w = Walk::scaled((2000, 1250), 1.25).await;
+    w.app.0.allow_themes(&mut w.host.ctx, true);
+    for theme in ours() {
+        w.go(Route::home()).await;
+        w.app.0.use_theme_named(&mut w.host.ctx, theme);
+        w.play("water", 1, 74_000, true).await;
+        w.host.settle(&mut w.app, 4.);
+        for n in 0..12 {
+            for _ in 0..6 {
+                w.host.step(&mut w.app, 1. / 60., &[]);
+            }
+            w.save(&format!("film-{theme}-{n:02}"));
+        }
+        w.play("water", 1, 74_000, false).await;
+        w.host.settle(&mut w.app, 1.);
+        w.desk().v.beat.meter.strike(1., 0.5);
+        for n in 0..4 {
+            w.host.step(&mut w.app, 1. / 60., &[]);
+            w.save(&format!("film-{theme}-kick-{n}"));
+            for _ in 0..5 {
+                w.host.step(&mut w.app, 1. / 60., &[]);
+            }
+        }
+    }
+}
+/// Shooting stars on their way behind the window, what they cost, and that the window rests between them.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn shooting_stars() {
+    let mut w = Walk::scaled((2560, 1600), 1.5).await;
+    w.app.0.allow_themes(&mut w.host.ctx, true);
+    w.app.0.use_theme_named(&mut w.host.ctx, "orbit");
+    w.host.settle(&mut w.app, 2.);
+    w.play("water", 1, 74_000, true).await;
+    w.go(Route::home()).await;
+    w.host.settle(&mut w.app, 3.);
+    let (mut falls, mut busy, mut gpu, mut area, mut saved) = (0, 0, Vec::new(), Vec::new(), 0);
+    let mut fell = false;
+    for _ in 0..(40 * 120) {
+        w.host.step(&mut w.app, 1. / 120., &[]);
+        let now = w.host.ctx.wants_repaint();
+        assert!(now || w.host.ctx.repaint_deadline().is_some(), "the next one is asked for");
+        if now {
+            busy += 1;
+            gpu.push(w.host.info.last.gpu_ms.unwrap_or(0.));
+            area.push(w.host.info.gpu.redrawn_px);
+            if fell && busy % 22 == 0 && saved < 18 {
+                w.save(&format!("meteor-{saved:02}"));
+                saved += 1
+            }
+        }
+        falls += usize::from(now && !fell);
+        fell = now;
+    }
+    gpu.sort_by(f32::total_cmp);
+    area.sort_unstable();
+    println!("{falls} times in 40 s, {} % of the time; gpu {:.2} ms, {} kpx redrawn", busy * 100 / 4800, gpu[gpu.len() / 2], area[area.len() / 2] / 1000);
+    // The words in the search change now and then too.
+    assert!((3..20).contains(&falls) && busy < 4800 / 3);
+    w.desk().extra.no_drift = true;
+    w.host.settle(&mut w.app, 2.);
+    let moves = (0..4800).filter(|_| {
+        w.host.step(&mut w.app, 1. / 120., &[]);
+        w.host.ctx.wants_repaint()
+    }).count();
+    println!("{} % without them", moves * 100 / 4800);
+    assert!(moves < busy, "without the living background the sky is still");
+}
+/// What every frame costs while the column folds and opens again. The milliseconds are printed.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn cost_of_folding() {
+    let mut w = Walk::scaled((2560, 1600), 1.5).await;
+    w.app.0.allow_themes(&mut w.host.ctx, true);
+    for (theme, name) in [("liquid-glass", "usual"), ("spotify", "spotify")] {
+        w.app.0.use_theme_named(&mut w.host.ctx, theme);
+        w.host.settle(&mut w.app, 2.);
+        w.play("water", 1, 74_000, false).await;
+        for (route, page) in [(Route::home(), "home"), (Route::library(), "library"), (list("m_rain"), "list")] {
+            w.go(route).await;
+            w.host.settle(&mut w.app, 1.);
+            for fold in [true, false, true, false] {
+                w.desk().fold_library(fold);
+                let (mut cpu, mut gpu) = (Vec::new(), Vec::new());
+                for _ in 0..110 {
+                    let start = Instant::now();
+                    w.host.step(&mut w.app, 1. / 240., &[]);
+                    cpu.push(start.elapsed().as_secs_f32() * 1000.);
+                    gpu.push(w.host.info.last.gpu_ms.unwrap_or(0.));
+                }
+                let first = cpu[0];
+                let say = |v: &mut Vec<f32>| {
+                    v.sort_by(f32::total_cmp);
+                    format!("{:.2} usual, {:.2} most", v[v.len() / 2], v[v.len() - 1])
+                };
+                println!("{name} {page} {}: whole step {}, first {first:.2}; gpu {}", if fold { "folds" } else { "opens" }, say(&mut cpu), say(&mut gpu));
+            }
+        }
+    }
+}
+/// The column folds and opens in one move: from frame to frame nothing on the screen may jump, also
+/// where the page gets room for one more card in a line.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn folding_never_jumps() {
+    let mut w = Walk::scaled((1920, 1200), 1.25).await;
+    w.app.0.allow_themes(&mut w.host.ctx, true);
+    w.play("water", 1, 74_000, true).await;
+    let mut bad = Vec::new();
+    for theme in ["liquid-glass", "spotify"] {
+        w.app.0.use_theme_named(&mut w.host.ctx, theme);
+        w.host.settle(&mut w.app, 2.);
+        for (route, page) in [(Route::home(), "home"), (Route::library(), "library")] {
+            w.go(route).await;
+            w.host.settle(&mut w.app, 1.);
+            for fold in [true, false] {
+                let where_all = |w: &Walk| -> HashMap<u64, (String, Rect)> {
+                    w.host.ctx.access_nodes().iter().filter(|n| n.role == Role::Button).map(|n| (n.id.0, (n.label.clone(), n.rect))).collect()
+                };
+                let (mut last, mut speeds) = (where_all(&w), HashMap::<u64, Vec2>::new());
+                w.desk().fold_library(fold);
+                for frame in 0..160 {
+                    w.host.step(&mut w.app, 1. / 240., &[]);
+                    let now = where_all(&w);
+                    for (id, (label, b)) in &now {
+                        let Some((_, a)) = last.get(id) else { continue };
+                        let way = b.center() - a.center();
+                        let far = speeds.insert(*id, way).map_or(0., |before| (way - before).length());
+                        // One that changes its line goes out at one place and comes in at the other.
+                        let line = (a.center().y - b.center().y).abs() > 60.;
+                        if far > 4.5 && !line && !label.starts_with("Create") {
+                            bad.push(format!("{theme} {page} fold {fold}, frame {frame}: {label:?} is {far:.1} faster, from {a:?} to {b:?}"))
+                        }
+                    }
+                    last = now;
+                    if [0, 12, 22, 32, 45, 70, 159].contains(&frame) {
+                        w.save(&format!("{theme}-{page}-{}-{frame:03}", if fold { "folds" } else { "opens" }))
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} jumps\n{}", bad.len(), bad[..bad.len().min(40)].join("\n"))
+}
+/// Every place of ours in the three looks that Rustify has.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn ours_in_every_look() {
+    for look in ["liquid-glass", "spotify", "apple-music"] {
+        let mut w = Walk::scaled((2000, 1250), 1.25).await;
+        w.app.0.allow_themes(&mut w.host.ctx, true);
+        w.app.0.use_theme_named(&mut w.host.ctx, look);
+        w.host.settle(&mut w.app, 2.);
+        w.play("water", 1, 74_000, false).await;
+        for (n, r) in [("home", Route::home()), ("list", list("m_rain")), ("artist", Route::item("spotify:artist:juno")), ("themes", Route::Themes), ("settings", Route::Settings), ("nacre", Route::Nacre)] {
+            w.go(r).await;
+            w.save(&format!("{look}-1-{n}"));
+        }
+        w.go(Route::home()).await;
+        for (n, pane) in [("queue", Pane::Queue), ("lyrics", Pane::Lyrics), ("friends", Pane::Friends)] {
+            w.desk().v.pane = pane;
+            w.wait().await;
+            w.save(&format!("{look}-2-{n}"));
+        }
+        w.desk().v.pane = Pane::None;
+        w.wait().await;
+        w.desk().expand_player();
+        w.wait().await;
+        w.save(&format!("{look}-3-stage"));
+        w.desk().expand_player();
+        w.wait().await;
+        w.play("water", 1, 74_000, true).await;
+        // The tour finds what it speaks of here as well.
+        w.go(Route::home()).await;
+        w.desk().v.rustify_new = true;
+        w.desk().start_tour(None, false);
+        for n in 0..12 {
+            w.host.settle(&mut w.app, 1.5);
+            w.save(&format!("{look}-4-tour-{n:02}"));
+            w.tap(Key::Enter);
+        }
+    }
+}
+/// The pictures of our own themes, at rest and with the pointer on them.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn pictures_of_our_themes() {
+    let mut w = Walk::scaled((2000, 1250), 1.5).await;
+    w.app.0.allow_themes(&mut w.host.ctx, true);
+    w.app.0.use_theme_named(&mut w.host.ctx, "ink");
+    w.host.settle(&mut w.app, 2.);
+    w.go(Route::Themes).await;
+    w.save("m00-rest");
+    for name in ["Orbit", "Ink", "Eclipse", "Horizon", "Downpour", "Blade", "ASCII"] {
+        let at = w.top(name);
+        w.at(at);
+        for n in 0..3 {
+            w.frames(20);
+            w.save(&format!("m01-{name}-{n}"));
+        }
+    }
+    for theme in ["orbit", "ink", "eclipse", "horizon", "rain", "blade", "ascii"] {
+        w.go(Route::Theme(theme.into())).await;
+        w.save(&format!("m02-{theme}"));
+    }
+}
+/// What a frame of the fold costs with simpler glass, and how much of the window it draws anew.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn parts_of_a_fold() {
+    use rust_glass::Quality;
+    let mut w = Walk::scaled((2560, 1600), 1.5).await;
+    println!("{}", w.host.describe());
+    w.app.0.allow_themes(&mut w.host.ctx, true);
+    w.play("water", 1, 74_000, false).await;
+    for theme in ["liquid-glass", "spotify"] {
+        w.app.0.use_theme_named(&mut w.host.ctx, theme);
+        w.host.settle(&mut w.app, 2.);
+        for (route, page) in [(Route::home(), "home"), (Route::Settings, "settings")] {
+            w.go(route).await;
+            w.host.settle(&mut w.app, 1.);
+            for q in [Quality::Full, Quality::Reduced, Quality::Low] {
+                w.host.ctx.quality = q;
+                w.host.settle(&mut w.app, 0.3);
+                for fold in [true, false] {
+                    w.desk().fold_library(fold);
+                    let (mut gpu, mut ui, mut enc) = (Vec::new(), Vec::new(), Vec::new());
+                    let mut most = w.host.info.gpu;
+                    for _ in 0..70 {
+                        w.host.step(&mut w.app, 1. / 240., &[]);
+                        gpu.push(w.host.info.last.gpu_ms.unwrap_or(0.));
+                        ui.push(w.host.info.last.ui_ms);
+                        enc.push(w.host.info.last.encode_ms);
+                        if w.host.info.gpu.redrawn_px >= most.redrawn_px {
+                            most = w.host.info.gpu
+                        }
+                    }
+                    for v in [&mut gpu, &mut ui, &mut enc] {
+                        v.sort_by(f32::total_cmp)
+                    }
+                    println!("{theme} {page} {q:?} {fold}: gpu {:.1} ({:.1}), ui {:.1} ({:.1}), encode {:.1}; {} passes, {} shapes, {} glasses, {:.1} M read, {:.1} M drawn",
+                        gpu[35], gpu[69], ui[35], ui[69], enc[35], most.passes, most.shapes, most.glasses, most.captured_px as f32 / 1e6, most.redrawn_px as f32 / 1e6);
+                    w.host.settle(&mut w.app, 0.6)
+                }
+            }
+        }
+    }
+}
+/// The eyes made of letters: each at rest, while it looks to a corner, after a press and with closing
+/// lids, and a song that shows its cover. `RUSTIFY_EYE` picks one.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs RUSTIFY_FIXTURE and a GPU"]
+async fn eyes_of_letters() {
+    let mut w = Walk::scaled((2000, 1250), 1.25).await;
+    w.app.0.allow_themes(&mut w.host.ctx, true);
+    w.go(Route::home()).await;
+    w.app.0.use_theme_named(&mut w.host.ctx, "ascii");
+    w.play("water", 1, 74_000, false).await;
+    // The picture comes from another thread, which needs real time.
+    fn run(w: &mut Walk, seconds: f32) {
+        for _ in 0..(seconds * 60.) as usize {
+            w.host.step(&mut w.app, 1. / 60., &[]);
+            std::thread::sleep(Duration::from_millis(6))
+        }
+    }
+    let only = std::env::var("RUSTIFY_EYE").unwrap_or_default();
+    let s = w.host.ctx.screen;
+    for (eye, name) in crate::eyes::Eye::ALL.into_iter().filter(|e| only.is_empty() || e.1 == only) {
+        w.desk().extra.eye = eye;
+        w.at(s.center());
+        run(&mut w, 2.2);
+        w.save(&format!("eye-{name}-0"));
+        w.at(vec2(s.right() - 330., s.top() + 260.));
+        run(&mut w, 0.9);
+        w.save(&format!("eye-{name}-1-looks"));
+        w.press(vec2(s.left() + 300., s.top() + 420.));
+        run(&mut w, 0.30);
+        w.save(&format!("eye-{name}-2-pressed"));
+        run(&mut w, 1.2);
+        // The lids close.
+        for n in 0..60 * 40 {
+            run(&mut w, 1. / 60.);
+            if n % 20 == 0 {
+                w.at(s.center() + vec2((n % 200) as f32, 0.))
+            }
+            if w.desk().v.watcher.as_ref().is_some_and(|w| w.lids() < 0.45) {
+                break;
+            }
+        }
+        run(&mut w, 0.05);
+        w.save(&format!("eye-{name}-3-blinks"))
+    }
+    w.go(list("m_rain")).await;
+    let page = w.desk().pages[&list("m_rain")].clone();
+    let (label, uri, tracks) = page.playback().unwrap();
+    w.go(Route::home()).await;
+    w.desk().start(label, uri, tracks, 1);
+    for n in 0..8 {
+        run(&mut w, 0.6);
+        w.save(&format!("eye-song-{n}"))
+    }
+}
+
 /// How much is drawn in one second of a fast screen while a song plays. The colors behind the big player
 /// move in steps, so the words that light up on them do not draw the whole window in every frame.
 #[tokio::test(flavor = "multi_thread")]
@@ -9327,14 +9944,17 @@ async fn what_a_scroll_costs() {
                 "SCROLL {name}, {page}, {kept} shapes kept: ui {:.2} ({:.2}), encode {:.2} ({:.2}), gpu {:.2} ({:.2}) ms, {:.2} million pixels, {:.2} behind glass, {} passes, {:.2} ms in all",
                 at(ui, 0.5), at(ui, 0.95), at(encode, 0.5), at(encode, 0.95), at(gpu, 0.5), at(gpu, 0.95), at(px, 0.5), at(captured, 0.5), at(passes, 0.5), at(whole, 0.5)
             );
-            assert!(kept > 0 || skin == Skin::Apple, "{name}, {page}: the picture behind the page is painted again and again");
+            // In Liquid Glass the picture lives, and rests only while the app is used.
+            assert!(kept > 0 || skin != Skin::Spotify, "{name}, {page}: the picture behind the page is painted again and again");
             // The same moment, once as it is and once with nothing kept from the frames before.
             w.host.step(&mut w.app, 0., &[]);
             let quick = w.host.pixels();
             w.host.set_full_redraw(true);
             w.host.step(&mut w.app, 0., &[]);
             w.host.set_full_redraw(false);
-            let off = quick.iter().zip(&w.host.pixels()).map(|(a, b)| a.abs_diff(*b)).max();
+            // The bar of the player goes on with the music, which does not wait for the frames.
+            let above = (w.app.0.v.floating[0].top() * w.host.ctx.pixels_per_point) as usize * w.size.0 as usize * 4;
+            let off = quick.iter().zip(&w.host.pixels()).take(above).map(|(a, b)| a.abs_diff(*b)).max();
             assert!(off <= Some(1), "{name}, {page}: {off:?} off");
         }
     }

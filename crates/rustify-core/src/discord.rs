@@ -185,6 +185,8 @@ fn activity_json(activity: &DiscordActivity, asset: Option<&str>) -> Value {
         obj.insert("details".into(), json!(details));
     }
     obj.insert("type".into(), json!(2)); // Listening
+    // Friends read "Listening to <song>" in the member list, not the app name.
+    obj.insert("status_display_type".into(), json!(2));
     if let Some(state) = text_field(&activity.state) {
         obj.insert("state".into(), json!(state));
     }

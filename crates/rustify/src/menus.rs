@@ -58,15 +58,8 @@ pub enum Menu {
     Hidden(&'static str),
     /// The menu of a profile: its gear/settings and the "more" button.
     Profile { username: String, own: bool },
-    /// Editing the listener's display name.
-    ProfileEdit {
-        username: String,
-        name: String,
-        original: String,
-        avatar: ImageSet,
-        saving: bool,
-        error: bool,
-    },
+    /// The own profile, while it is edited.
+    Me(Box<portrait::Draft>),
 }
 /// Whether the plus of the part `shown` of the sidebar lists what is hidden in `group`. The entries at the
 /// very top have no plus of their own.
@@ -126,14 +119,14 @@ impl Menu {
             Side(e, _) => format!("side:{}:{}", e.group, e.key),
             Hidden(group) => format!("hidden:{group}"),
             Profile { username, .. } => format!("profile:{username}"),
-            ProfileEdit { username, .. } => format!("profile-edit:{username}"),
+            Me(_) => "me".into(),
         }
     }
     pub fn same_target(&self, other: &Self) -> bool {
         self.key() == other.key()
     }
     fn dialog(&self) -> bool {
-        matches!(self, Edit { .. } | Delete(..) | Block(..) | Clear | Logout | ProfileEdit { .. })
+        matches!(self, Edit { .. } | Delete(..) | Block(..) | Clear | Logout | Me(_))
     }
 }
 
@@ -356,7 +349,7 @@ enum Do {
         pick: bool,
     },
     SelectTracks(String),
-    EditProfile(String),
+    EditProfile,
     CopyProfile(String),
     /// The name at Spotify, and the one to show.
     Person(String, String, PersonChange),
@@ -499,7 +492,7 @@ impl Desk {
         let from = if ctx.input.secondary_clicked { None } else { from.or(pressed_button(ctx)) };
         self.v.menu_anchor = from;
         ctx.set(open_button(), from.unwrap_or_default());
-        self.v.menu_focus = matches!(menu, Edit { .. } | ProfileEdit { .. });
+        self.v.menu_focus = matches!(menu, Edit { .. });
         self.v.menu = Some(menu);
         self.v.menu_exit = None;
         self.v.menu_time = ctx.time;
@@ -651,36 +644,6 @@ impl Desk {
             }
         }
         self.save()
-    }
-    /// Opens the profile details dialog for the listener's own profile.
-    pub fn open_profile_edit(&mut self, ctx: &mut Context, username: &str) {
-        let mut data = None;
-        for page in self.pages.values() {
-            match page.as_ref() {
-                Page::User(u) if u.is_current_user || u.username == username => {
-                    data = Some((u.display_name.clone(), u.image.clone()));
-                    break;
-                }
-                Page::Profile(u) if u.username == username || u.username.is_empty() => {
-                    data = Some((u.display_name.clone(), u.avatar.clone()));
-                    break;
-                }
-                _ => {}
-            }
-        }
-        let (display, avatar) = data.unwrap_or_default();
-        let name = if display.is_empty() { username.to_string() } else { display };
-        self.popup(
-            ctx,
-            ProfileEdit {
-                username: username.strip_prefix("spotify:user:").unwrap_or(username).to_string(),
-                name: name.clone(),
-                original: name,
-                avatar,
-                saving: false,
-                error: false,
-            },
-        );
     }
     /// The symbols of a menu and what stands next to them.
     #[cfg(test)]
@@ -1336,7 +1299,7 @@ impl Desk {
                     list.push(Entry::new(
                         Icon::Pencil,
                         tr("Edit profile"),
-                        Do::EditProfile(username.clone()),
+                        Do::EditProfile,
                     ));
                 } else {
                     let page = self.pages.values().find_map(|p| match &**p {
@@ -1395,9 +1358,9 @@ impl Desk {
     }
 
     fn menu_dims(&self, ctx: &mut Context, m: &Menu, entries: &[Entry]) -> (f32, f32, f32) {
-        let dialog = matches!(m, Edit { .. } | Delete(..) | Block(..) | Clear | ProfileEdit { .. });
-        let w = if matches!(m, ProfileEdit { .. }) {
-            448.
+        let dialog = matches!(m, Edit { .. } | Delete(..) | Block(..) | Clear | Me(_));
+        let w = if matches!(m, Me(_)) {
+            484.
         } else if dialog {
             428.
         } else {
@@ -1423,7 +1386,7 @@ impl Desk {
         let h = match m {
             Edit { uri, folder, .. } if !uri.is_empty() && !*folder => 300.,
             Edit { .. } => 200.,
-            ProfileEdit { .. } => 330.,
+            Me(_) => 324.,
             Delete(..) | Block(..) | Clear => 206.,
             // One that is empty says so.
             _ => (content + pad * 2. + 2.).clamp(if css::apple() && !entries.is_empty() { 0. } else { 62. }, (ctx.screen.height() - 24.).max(62.)),
@@ -1725,7 +1688,7 @@ impl Desk {
                         );
                         let r = ui.add(TextEdit::new(name).width(a.width()).hint(tr("Name")));
                         if self.v.menu_focus {
-                            ui.ctx.set_focus(Some(r.id));
+                            TextEdit::focus_end(ui.ctx, r.id, name);
                             self.v.menu_focus = false;
                         }
                         if !*folder && !create {
@@ -1749,6 +1712,11 @@ impl Desk {
                                     desc.trim().into(),
                                 )
                             }))
+                        }
+                    }
+                    Me(draft) => {
+                        if let Some(change) = self.me_dialog(ui, a, draft, &mut close) {
+                            selected = Some(Do::Change(change));
                         }
                     }
                     Delete(..) | Block(..) | Clear => {
@@ -1790,67 +1758,6 @@ impl Desk {
                             close = true
                         }
                     }
-                    ProfileEdit { username, name, original, avatar, saving, error } => {
-                        let head_row = row(ui, 34.);
-                        text(
-                            ui,
-                            sub(head_row, 0., 0., head_row.width() - 40., 34.),
-                            tr("Profile details"),
-                            20.,
-                            Weight::Bold,
-                            WHITE,
-                        );
-                        if icon(
-                            ui,
-                            "profile-edit-close",
-                            sub(head_row, head_row.width() - 34., 0., 34., 34.),
-                            Icon::Close,
-                            tr("Close"),
-                            false,
-                        ) {
-                            close = true;
-                        }
-                        ui.space(8.);
-                        let body = row(ui, 144.);
-                        self.cover(ui, sub(body, 0., 6., 120., 120.), avatar, true, Icon::User);
-                        let bx = 140.;
-                        let bw = (body.width() - bx).max(120.);
-                        let input_rect = sub(body, bx, 8., bw, 46.);
-                        let r = ui.in_rect(("profile-edit-name", username.as_str()), input_rect, |ui| {
-                            ui.add(TextEdit::new(name).width(bw).hint(tr("Name")))
-                        });
-                        if self.v.menu_focus {
-                            ui.ctx.set_focus(Some(r.id));
-                            self.v.menu_focus = false;
-                        }
-                        let valid = !name.trim().is_empty()
-                            && name.trim() != original.as_str()
-                            && !*saving
-                            && !close;
-                        let sw = button_width(ui, tr("Save"), 14., 32., 92.).max(button_width(ui, tr("Saving…"), 14., 32., 92.)).min(bw);
-                        let save_rect = sub(body, bx + bw - sw, 66., sw, 36.);
-                        let old = ui.enabled;
-                        ui.enabled = old && valid;
-                        let label = if *saving { tr("Saving…") } else { tr("Save") };
-                        let save = pill(ui, "profile-edit-save", save_rect, label, None, false);
-                        ui.enabled = old;
-                        if save && valid {
-                            *saving = true;
-                            *error = false;
-                            self.jobs
-                                .set_profile_name(username.clone(), name.trim().to_string());
-                            ui.ctx.request_repaint();
-                        }
-                        if *error {
-                            let l = ui.layout_text(tr("Couldn’t update profile. Try again."), &TextStyle::new(12.5).wrap(bw));
-                            ui.painter().text(vec2(body.left() + bx, body.top() + 110.), &l, pink());
-                        }
-                        ui.space(10.);
-                        para(
-                            ui,
-                            tr("By proceeding, you agree to give Spotify access to the image you choose to upload. Please make sure you have the right to upload the image."),
-                        );
-                    }
                     _ => {
                         if entries.is_empty() {
                             para(ui, tr("No editable playlists. Create one in Your Library."));
@@ -1881,18 +1788,21 @@ impl Desk {
                                 let item = b.shrink(down * 1.5);
                                 let danger = entry.danger;
                                 let icon_color = if danger || entry.icon == Some(Icon::Heart) {
-                                    pink()
+                                    accent_color()
                                 } else {
                                     MUTED.lerp(WHITE, hv)
                                 };
                                 let text_color = if danger {
-                                    pink()
+                                    accent_color()
                                 } else {
                                     WHITE.lerp(MUTED, 0.08 * (1. - hv))
                                 };
                                 row_back(ui, item, hv);
                                 if let Some(icon) = entry.icon {
-                                    ui.painter().icon(
+                                    touch::nav_icon(
+                                        ui,
+                                        r.id,
+                                        hv > 0.02,
                                         vec2(item.left() + indent * 0.5 - 1., item.center().y),
                                         MENU_TEXT + 3.5,
                                         icon,
@@ -1902,7 +1812,7 @@ impl Desk {
                                 let mut label_right = item.right() - 14.;
                                 if entry.submenu.is_some() {
                                     ui.painter().icon(
-                                        vec2(item.right() - 17., item.center().y),
+                                        vec2(item.right() - 17. + 2.5 * hv, item.center().y),
                                         15.,
                                         Icon::ChevronRight,
                                         MUTED.lerp(WHITE, hv),
@@ -2292,7 +2202,7 @@ impl Desk {
                         self.start_export(ctx, tracks, source, None);
                     }
                 }
-                Do::EditProfile(u) => self.open_profile_edit(ctx, &u),
+                Do::EditProfile => self.edit_me(ctx, false),
                 Do::Person(username, name, change) => self.jobs.change_person(username, name, change),
                 Do::CopyProfile(u) => {
                     ctx.copy_text(profile_link(&u));
@@ -2523,9 +2433,8 @@ impl Desk {
                             } else {
                                 Icon::Music
                             };
-                            let ic = if is_liked { pink() } else { MUTED.lerp(WHITE, h) };
-                            ui.painter()
-                                .icon(vec2(b.left() + MENU_INDENT * 0.5 - 1., b.center().y), MENU_TEXT + 2.5, icon, ic);
+                            let ic = if is_liked { accent_color() } else { MUTED.lerp(WHITE, h) };
+                            touch::nav_icon(ui, r.id, r.hovered, vec2(b.left() + MENU_INDENT * 0.5 - 1., b.center().y), MENU_TEXT + 2.5, icon, ic);
                             let c = MUTED.lerp(WHITE, h);
                             text(
                                 ui,
@@ -2571,10 +2480,10 @@ fn submenu_row(ui: &mut Ui, key: impl std::hash::Hash, label: &str, icon: Option
     let (r, h) = hit_line(ui, ("submenu-row", key), b, label);
     let down = press(ui, &r);
     let item = b.shrink(down * 1.5);
-    let color = if danger { pink() } else { MUTED.lerp(WHITE, h) };
+    let color = if danger { DANGER } else { MUTED.lerp(WHITE, h) };
     row_back(ui, item, h);
     if let Some(icon) = icon {
-        ui.painter().icon(vec2(item.left() + MENU_INDENT * 0.5 - 1., item.center().y), MENU_TEXT + 3.5, icon, color);
+        touch::nav_icon(ui, r.id, r.hovered, vec2(item.left() + MENU_INDENT * 0.5 - 1., item.center().y), MENU_TEXT + 3.5, icon, color);
     }
     text(
         ui,
@@ -2588,7 +2497,7 @@ fn submenu_row(ui: &mut Ui, key: impl std::hash::Hash, label: &str, icon: Option
         label,
         MENU_TEXT,
         Weight::Medium,
-        if danger { pink() } else { WHITE },
+        if danger { DANGER } else { WHITE },
     );
     SubRow {
         clicked: r.clicked(),
@@ -2693,7 +2602,7 @@ fn sign_out_dialog(
         })
 }
 
-fn buttons(ui: &mut Ui, a: Rect, ok: &str, tone: Tone, close: &mut bool) -> bool {
+pub fn buttons(ui: &mut Ui, a: Rect, ok: &str, tone: Tone, close: &mut bool) -> bool {
     let w = button_width(ui, ok, 14., 32., 114.);
     let b = rect(a.right() - w, a.bottom() - 39., w, 39.);
     if pill(

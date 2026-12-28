@@ -1,4 +1,10 @@
 use super::*;
+/// The opening runs before there is a session, so it looks for itself.
+pub fn opening_wanted() -> bool {
+    let saved = std::fs::read(extras_path()).ok();
+    let saved = saved.and_then(|x| serde_json::from_slice::<Extras>(&x).ok());
+    !saved.is_some_and(|extra| extra.no_intro)
+}
 fn extras_path() -> PathBuf {
     user_data::data_dir().join("interface.json")
 }
@@ -353,6 +359,7 @@ impl Desk {
             },
             None => Extras {
                 lyric_size: 1,
+                crossfade: normal_crossfade(),
                 ..Default::default()
             },
         };
@@ -382,6 +389,8 @@ impl Desk {
             extra.quality_split = true;
         }
         extra.validate_eq();
+        extra.without_themes();
+        nacre::move_volume(&mut prefs, &mut extra);
         if let Some(moved) = prefs.move_volume() {
             extra.last_volume = extra.last_volume.map(moved)
         }
@@ -468,6 +477,8 @@ impl Desk {
             window_title: String::new(),
             hotkeys: None,
             pace: Default::default(),
+            traces: Default::default(),
+            dock: None,
             jobs,
             rx,
             waiting: Default::default(),
@@ -493,6 +504,8 @@ impl Desk {
             themes: Default::default(),
             picture: Default::default(),
             updater: Default::default(),
+            #[cfg(windows)]
+            fresh: Default::default(),
             news: if user_data::OWN_NAME.is_none() { updater::News::startup() } else { None },
             v: View::default(),
             #[cfg(not(feature = "lab"))]
@@ -503,6 +516,8 @@ impl Desk {
             lab: Default::default(),
         };
         d.v.connect = d.connect.snapshot();
+        d.v.welcome = nacre::welcome();
+        d.news_in_the_tour();
         if language_first || discord_migrated || new_id || search_history_migrated {
             d.save();
         }
@@ -543,8 +558,11 @@ impl Desk {
         d.v.transition_at = -1.;
         d.v.entered = -1.;
         d.jobs.history();
-        if user_data::OWN_NAME.is_none() {
-            d.updater.check(false)
+        // A development build must never be replaced by a published release.
+        if !cfg!(debug_assertions) && user_data::OWN_NAME.is_none() {
+            d.updater.check(false);
+            #[cfg(windows)]
+            d.fresh.check(false)
         }
         d
     }
@@ -696,7 +714,7 @@ impl Desk {
         }
     }
     pub fn reload(&mut self, r: Route) {
-        if matches!(r, Route::Themes | Route::Theme(_)) {
+        if matches!(r, Route::Themes | Route::Theme(_) | Route::Nacre | Route::Bars | Route::Studio) {
             return;
         }
         if r == Route::Settings {
@@ -715,9 +733,21 @@ impl Desk {
         self.serial += 1;
         self.errors.remove(&r);
         self.loading.insert(r.clone(), self.serial);
+        if let Route::Lyrics(uri) = r {
+            let song = self.audio.now_playing.as_ref().filter(|t| t.uri == uri);
+            let song = song.map(|t| lyrics_more::Song {
+                title: t.title.clone(),
+                artist: t.artist_names.clone(),
+                duration_ms: t.duration_ms,
+            });
+            self.jobs.lyrics(uri, self.serial, song, !self.extra.only_spotify_lyrics);
+            return;
+        }
         self.jobs.load(r, self.serial)
     }
+    /// Asks for a page that is about to be shown, unless it is there.
     pub fn ensure(&mut self, r: &Route) {
+        self.traces.step(r);
         if !r.is_local()
             && !self.pages.contains_key(r)
             && !self.loading.contains_key(r)
@@ -2029,7 +2059,24 @@ impl Desk {
             }
         }
     }
+    /// The color the app should wear instead of that of its theme.
+    pub fn accent_goal(&self) -> Option<Color> {
+        let song = self.audio.now_playing.as_ref().filter(|_| self.extra.accent_song);
+        let cover = song.and_then(|t| t.color.or_else(|| self.art.color(&t.art)));
+        // A grey cover has no color to give. The app keeps its own then, or all switches turn white.
+        let grey = cover.is_some_and(|c| Color::hex(c).to_hsv().1 < look::GREY);
+        match (cover.filter(|_| !grey), self.extra.accent) {
+            (Some(c), _) => Some(look::from_cover(Color::hex(c))),
+            (None, own) if grey => own.map(|c| look::wearable(Color::hex(c))),
+            // The cover is still on its way, so nothing changes yet.
+            (None, _) if song.is_some_and(|t| t.art.pick(300).is_some()) => look::tone(),
+            (None, Some(c)) => Some(look::wearable(Color::hex(c))),
+            _ => None,
+        }
+    }
     pub fn tick(&mut self, ctx: &mut Context) {
+        #[cfg(feature = "lab")]
+        lab::play(self);
         self.art.away = false;
         self.themes_tick(ctx);
         #[cfg(windows)]
@@ -2079,12 +2126,25 @@ impl Desk {
         self.dj_tick(ctx);
         self.friends_tick(ctx);
         self.sleep_poll(Some(ctx));
+        // Stopping at the end of a song needs that end to be its own.
+        let crossfade = if matches!(self.v.sleep, Some(SleepTimer::EndOfTrack { .. })) {
+            0
+        } else {
+            self.extra.crossfade.min(12)
+        };
+        if self.v.crossfade_sent != Some(crossfade) {
+            self.v.crossfade_sent = Some(crossfade);
+            self.player.set_crossfade(crossfade);
+        }
         ctx.quality = if self.extra.eco || self.pace.simple() && !self.extra.no_tune {
             Quality::Low
         } else {
             Quality::Reduced
         };
         ctx.theme.reduce_motion = self.extra.reduce;
+        ctx.icon_motion = Some(touch::nav_icon);
+        #[cfg(windows)]
+        tray::thumbnail::still(self.extra.reduce);
         for _ in 0..10 {
             let Some(evt) = self.waiting.pop_front().or_else(|| self.rx.try_recv().ok()) else { break };
             match evt {
@@ -2172,19 +2232,9 @@ impl Desk {
                             if self.pages.len() > 32 {
                                 // The way back is short: those are the last to go.
                                 let near = |k: &Route| self.v.past.iter().rev().chain(self.v.forward.iter().rev()).take(12).any(|r| r == k);
-                                self.pages.retain(|k, _| {
-                                    *k == self.route
-                                        || near(k)
-                                        || *k == Route::Profile
-                                        || matches!(k, Route::Home(_) | Route::Library(_))
-                                        || k.uri() == LIKED
-                                        || (matches!(k, Route::Search(_))
-                                            && (self.v.past.contains(k)
-                                                || self.v.forward.contains(k)))
-                                        || Some(k) == self.v.restore.as_ref()
-                                        || Some(k) == self.v.pending_play.as_ref()
-                                        || self.v.apple.wants.contains(k)
-                                });
+                                let mut pages = std::mem::take(&mut self.pages);
+                                pages.retain(|k, _| near(k) || self.page_stays(k));
+                                self.pages = pages
                             }
                             if self.v.edit_when_ready.as_deref() == Some(r.uri()) && self.route == r
                             {
@@ -2342,6 +2392,23 @@ impl Desk {
                     self.save();
                     self.jobs.send(Event::Scanned(!self.v.unsaved))
                 }
+                Event::Portrait(picked) => self.take_portrait(ctx, picked),
+                Event::Settled(uri) => {
+                    self.reload(Route::Profile);
+                    if self.pages.contains_key(&Route::User(uri.clone())) {
+                        self.reload(Route::User(uri))
+                    }
+                }
+                Event::Cursor(Some(import)) => {
+                    self.extra.bar.cursor = meter::PICTURE;
+                    self.take_import(ctx, import)
+                }
+                Event::Cursor(None) => ctx.toast(
+                    Some(Icon::Warning),
+                    tr("This image can't be read. Try a PNG, JPG, WebP or SVG."),
+                ),
+                Event::DockPicture(ok) => self.take_dock_picture(ctx, ok),
+                Event::DockFont(name) => self.take_dock_font(ctx, name),
                 Event::Scanned(ok) => {
                     self.v.scanning = false;
                     if std::mem::take(&mut self.v.rescan) {
@@ -2490,44 +2557,10 @@ impl Desk {
                     }
                 }
                 Event::PersonChanged(username, name, change, done) => self.person_changed(ctx, username, &name, change, done),
-                Event::ProfileSaved(username, name, result) => {
-                    match result {
-                        Ok(()) => {
-                            for page in self.pages.values_mut() {
-                                match Arc::make_mut(page) {
-                                    Page::User(u)
-                                        if u.is_current_user || u.username == username =>
-                                    {
-                                        u.display_name = name.clone()
-                                    }
-                                    Page::Profile(p)
-                                        if p.username == username || p.username.is_empty() =>
-                                    {
-                                        p.display_name = name.clone()
-                                    }
-                                    _ => {}
-                                }
-                            }
-                            self.v.menu = None;
-                            self.v.menu_exit = None;
-                            ctx.set_focus(None);
-                            ctx.toast(Some(Icon::Check), tr("Profile updated"));
-                            ctx.request_repaint();
-                        }
-                        Err(()) => {
-                            if let Some(crate::menus::Menu::ProfileEdit { saving, error, .. }) =
-                                self.v.menu.as_mut()
-                            {
-                                *saving = false;
-                                *error = true;
-                            }
-                            ctx.request_repaint();
-                        }
-                    }
-                }
             }
         }
         self.art.trim(ctx);
+        self.fade_traces(ctx, true);
         self.sync_canvas(ctx);
         self.resolve(ctx);
         if self.v.starts.is_some() {
@@ -2539,6 +2572,8 @@ impl Desk {
         }
         if self.local.error_serial != self.v.error_serial {
             self.v.error_serial = self.local.error_serial;
+            let (what, status) = trouble(self.local.error.as_deref().unwrap_or_default());
+            connect::diagnostic(what, status);
             ctx.toast(
                 Some(Icon::Warning),
                 friendly(self.local.error.as_deref().unwrap_or_default()),
@@ -2553,6 +2588,8 @@ impl Desk {
             ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
         }
         self.sync_tray();
+        self.sync_dock(ctx);
+        self.tidy_studio(ctx);
         if ctx.time > 0.5 {
             self.v.snapshot_ready = true
         }

@@ -74,6 +74,38 @@ pub struct CustomTheme {
     pub cover_space: Option<f32>,
     pub refraction: Option<f32>,
     pub edge_light: Option<f32>,
+    /// What everything is made of that is glass otherwise.
+    pub solid: Option<Color>,
+    /// How many stars there are behind everything.
+    pub stars: Option<f32>,
+    /// How much it rains behind everything.
+    pub rain: Option<f32>,
+    /// How much the cover in the player is a disc with a planet around it.
+    pub orbit: Option<f32>,
+    /// How much the cover gives the background and the panels its color.
+    pub dye: Option<f32>,
+    /// Where the places, the player and the search stand.
+    pub layout: Option<Layout>,
+}
+
+/// An arrangement of the window that is not the usual one. See [`crate::plans`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    /// The song is a disc on the left, and the places stand on an orbit around it.
+    Dial,
+    /// The page has the whole window. The places are a line of icons on the right and the player
+    /// floats below.
+    Island,
+    /// The cover is an eclipse between the controls. It rises on the Home page, below the places.
+    Eclipse,
+    /// The song is a line of light over the whole window, with covers that stand on it.
+    Horizon,
+    /// The places and the song are a column on the left of a window with rain on it.
+    Pane,
+    /// A line of light cuts the window: the song on one side, the pages on the other.
+    Blade,
+    /// An eye made of letters is behind the pages, with the player above and the places below.
+    Letters,
 }
 
 type Size = (&'static str, fn(&mut CustomTheme) -> &mut Option<f32>, f32, f32);
@@ -151,7 +183,7 @@ impl CustomTheme {
         for (_, field, ..) in SIZES {
             *field(&mut self) = None
         }
-        Self { blur: None, ..self }
+        Self { blur: None, layout: None, ..self }
     }
     pub fn has_custom_bg(&self) -> bool {
         self.bg_top.is_some() || self.bg_bottom.is_some()
@@ -240,10 +272,15 @@ impl CustomTheme {
             ..Default::default()
         };
         let (a, b) = (self.over(usual), to.over(usual));
+        let part = |a: Option<f32>, b: Option<f32>| Some(a.unwrap_or(0.) * (1. - t) + b.unwrap_or(0.) * t).filter(|v| *v > 0.);
         macro_rules! blend {
             ($($field:ident)*) => { Self {
                 $($field: match (a.$field, b.$field) { (Some(a), Some(b)) => Some(a.lerp(b, t)), (_, b) => b },)*
                 wallpaper_opacity: Some(self.wallpaper_alpha() * (1. - t) + to.wallpaper_alpha() * t),
+                stars: part(self.stars, to.stars),
+                rain: part(self.rain, to.rain),
+                orbit: part(self.orbit, to.orbit),
+                dye: part(self.dye, to.dye),
                 ..b
             } };
         }
@@ -261,7 +298,7 @@ impl CustomTheme {
             button_active_bg button_active_bg_bottom button_active_color tag_bg play_bg play_bg_bottom play_color
             icon_color icon_hover_bg panel surface_bg surface_bg_bottom surface_border surface_opacity
             glass_tint glass_opacity blur radius button_radius cover_radius gap library_width row_height
-            cover_size cover_space refraction edge_light)
+            cover_size cover_space refraction edge_light solid stars rain orbit dye layout)
     }
 }
 
@@ -276,6 +313,9 @@ thread_local! {
     /// What was shown when the theme changed, and how much of the way to the new one is done.
     static FADE: Cell<Option<(CustomTheme, f32)>> = const { Cell::new(None) };
     static COLORS: RefCell<ThemeColors> = RefCell::new(ThemeColors::default());
+    /// The color a theme with `--dye` has from the cover, and the ground it has without one.
+    static DYE: Cell<Option<Color>> = const { Cell::new(None) };
+    static UNDYED: Cell<Color> = const { Cell::new(Color::BLACK) };
     /// Whether the picture of the theme cannot be read.
     static PICTURE_MISSING: Cell<bool> = const { Cell::new(false) };
     static SKIN: Cell<Skin> = const { Cell::new(Skin::Glass) };
@@ -333,7 +373,7 @@ pub const USUAL_BG: [Color; 2] = [Color::hex(0x4a3a82), Color::hex(0x161430)];
 fn over_theme(own: CustomTheme, palette: CustomTheme) -> CustomTheme {
     let theme = THEME.get();
     let all = own.over(theme).over(palette);
-    if spotify() || apple() || own.has_custom_bg() || BACKDROP.get() && theme.has_custom_bg() {
+    if spotify() || apple() || theme.solid.is_some() || own.has_custom_bg() || BACKDROP.get() && theme.has_custom_bg() {
         return all;
     }
     if BACKDROP.get() {
@@ -354,10 +394,21 @@ fn refresh_active() {
         COLORS.with(|cell| cell.borrow().to_theme())
     };
     let theme = resolve_shown(over_theme(OWN.get(), palette));
-    let shown = match FADE.get() {
+    let mut shown = match FADE.get() {
         Some((from, t)) => from.toward(theme, t * t * (3. - 2. * t)),
         None => theme,
     };
+    if let Some(strong) = shown.dye.filter(|_| SKIN.get() == Skin::Glass) {
+        UNDYED.set(shown.bg_top.unwrap_or(crate::look::BASE_TOP));
+        if let Some(dye) = DYE.get() {
+            (shown.bg_top, shown.bg_bottom) = (Some(dye), Some(dye));
+            // What is on has a light tone of the same color, so it is told apart from the words.
+            let (hue, sat, _) = dye.to_hsv();
+            let light = Color::from_hsv(hue, (sat * 0.72).min(0.42), 1.);
+            shown.accent = Some(shown.accent.map_or(light, |c| c.lerp(light, strong)));
+            shown.solid = shown.solid.map(|c| c.lerp(dye.lerp(Color::WHITE, 0.055), strong))
+        }
+    }
     ACTIVE_THEME.with(|cell| *cell.borrow_mut() = shown);
 }
 
@@ -407,6 +458,28 @@ pub fn set_colors(colors: ThemeColors) {
     refresh_active();
 }
 
+/// The arrangement of the window that the theme asks for.
+pub fn layout() -> Option<Layout> {
+    active().layout.filter(|_| SKIN.get() == Skin::Glass)
+}
+/// The color of the window from the cover, for a theme that wants one.
+pub fn set_dye(color: Option<Color>) {
+    if DYE.replace(color) != color {
+        refresh_active()
+    }
+}
+/// The ground of the window without the color of the cover.
+pub fn undyed() -> Color {
+    UNDYED.get()
+}
+/// How much the cover in the player is a disc with a planet around it.
+pub fn orbit() -> f32 {
+    active().orbit.filter(|_| SKIN.get() == Skin::Glass).unwrap_or(0.)
+}
+/// Whether the theme has plain surfaces and no glass.
+pub fn solid() -> bool {
+    SKIN.get() == Skin::Glass && active().solid.is_some()
+}
 /// Whether the Spotify version of the interface is drawn.
 pub fn spotify() -> bool {
     SKIN.get() == Skin::Spotify
@@ -441,7 +514,7 @@ pub fn set_light(on: bool) {
 
 pub fn apply_to_context(ctx: &mut Context, default_accent: Color) {
     let t = active();
-    ctx.theme.accent = t.accent.unwrap_or(default_accent);
+    ctx.theme.accent = crate::look::tone().or(t.accent).unwrap_or(default_accent);
     ctx.theme.control_corner = t.button_radius.map_or(Corner::Capsule, Corner::Radius);
     if let Some(tint) = t.glass_tint.or(t.glass_opacity) {
         ctx.theme.glass_tint = tint.clamp(0.0, 1.0);
@@ -1246,6 +1319,49 @@ fn apply_var(t: &mut CustomTheme, name: &str, val: &str) -> bool {
         "--surface-opacity" | "--card-opacity" => {
             if let Some(v) = parse_opacity(val) {
                 t.surface_opacity = Some(v);
+                return true;
+            }
+        }
+        "--solid" => {
+            if let Some(c) = parse_color(val) {
+                t.solid = Some(Color { a: 1., ..c });
+                return true;
+            }
+        }
+        "--stars" => {
+            if let Some(v) = parse_opacity(val) {
+                t.stars = Some(v);
+                return true;
+            }
+        }
+        "--rain" => {
+            if let Some(v) = parse_opacity(val) {
+                t.rain = Some(v);
+                return true;
+            }
+        }
+        "--orbit" => {
+            if let Some(v) = parse_opacity(val) {
+                t.orbit = Some(v);
+                return true;
+            }
+        }
+        "--layout" => {
+            t.layout = match val.trim() {
+                "dial" => Some(Layout::Dial),
+                "island" => Some(Layout::Island),
+                "eclipse" => Some(Layout::Eclipse),
+                "horizon" => Some(Layout::Horizon),
+                "pane" => Some(Layout::Pane),
+                "blade" => Some(Layout::Blade),
+                "letters" => Some(Layout::Letters),
+                _ => return false,
+            };
+            return true;
+        }
+        "--dye" => {
+            if let Some(v) = parse_opacity(val) {
+                t.dye = Some(v);
                 return true;
             }
         }

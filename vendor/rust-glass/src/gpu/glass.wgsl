@@ -261,7 +261,7 @@ fn vs_half(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> 
 
 @fragment
 fn fs_half(in: VOut) -> @location(0) vec4f {
-    let c = shade(glasses[in.i], in.p);
+    let c = shade(in.i, in.p);
     // The target has fewer steps than the scene. Noise below one step hides them, as in `present`.
     let n = fract(52.9829189 * fract(dot(in.pos.xy, vec2f(0.06711056, 0.00583715)))) - 0.5;
     return vec4f(c.rgb + n / 255.0, c.a);
@@ -269,38 +269,52 @@ fn fs_half(in: VOut) -> @location(0) vec4f {
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4f {
-    let g = glasses[in.i];
     let p = in.p;
-    return shade(g, p) * mask_coverage(g.mask, p) * clip_coverage(g.clip, p);
+    return shade(in.i, p) * mask_coverage(glasses[in.i].mask, p) * clip_coverage(glasses[in.i].clip, p);
+}
+
+// The shadow under the glass, tinted by the light that passed through it. It
+// covers more pixels than the glass itself, so it reads only what it needs:
+// on integrated graphics that takes longer than the math.
+fn shadow(i: u32, f: Field, p: vec2f) -> vec4f {
+    let strong = glasses[i].shadow;
+    if (strong <= 0.001) {
+        return vec4f(0.0);
+    }
+    let down = vec2f(0.0, glasses[i].shadow_y);
+    let ds = field_d(glasses[i].shape_start, glasses[i].shape_count, glasses[i].fuse, p - down);
+    let soft = 1.0 / (1.0 + exp(ds / (glasses[i].shadow_radius * 0.38)));
+    let contact = exp(-max(f.d, 0.0) / (1.2 * G.ppp)) * min(glasses[i].dark_edge, 0.3) * 0.30;
+    let a = clamp(strong * soft + contact * glasses[i].opacity, 0.0, 1.0);
+    let tint = glasses[i].shadow_tint;
+    var rgb = vec3f(0.0);
+    if (tint > 0.0 && a > 0.004 && G.quality < 1.5) {
+        // Light that crossed the body: from the middle, widely spread.
+        let q = p - f.n * (max(f.d, 0.0) + f.half * 0.95);
+        let spread_px = max(f.half * 1.6, 10.0 * G.ppp);
+        let bg = vibrance(sample_wide(mix(q, glasses[i].origin, 0.55), spread_px), 2.4);
+        rgb = min(bg * bg * 1.05, vec3f(1.0)) * tint;
+    }
+    return vec4f(rgb * a, a);
 }
 
 // The glass at pixel `p`, premultiplied, before masks and clip.
-fn shade(g: Glass, p: vec2f) -> vec4f {
-    let f = field(g.shape_start, g.shape_count, g.fuse, p);
+fn shade(i: u32, p: vec2f) -> vec4f {
+    let f = field(glasses[i].shape_start, glasses[i].shape_count, glasses[i].fuse, p);
+    let cov = edge_aa(f.d);
+    if (cov <= 0.0) {
+        return shadow(i, f, p) * (1.0 - glasses[i].gone.x);
+    }
+    let g = glasses[i];
     let d = f.d;
     let n = f.n;
-    let cov = edge_aa(d);
-
-    // Shadow, under the glass and tinted by the light that passed through it.
     var under = vec4f(0.0);
-    if (cov < 1.0 && g.shadow > 0.001) {
-        let ds = field_d(g.shape_start, g.shape_count, g.fuse, p - vec2f(0.0, g.shadow_y));
-        let soft = 1.0 / (1.0 + exp(ds / (g.shadow_radius * 0.38)));
-        let contact = exp(-max(d, 0.0) / (1.2 * G.ppp)) * min(g.dark_edge, 0.3) * 0.30;
-        let a = clamp(g.shadow * soft + contact * g.opacity, 0.0, 1.0);
-        var rgb = vec3f(0.0);
-        if (g.shadow_tint > 0.0 && a > 0.004 && G.quality < 1.5) {
-            // Light that crossed the body: from the middle, widely spread.
-            let q = p - n * (max(d, 0.0) + f.half * 0.95);
-            let spread_px = max(f.half * 1.6, 10.0 * G.ppp);
-            let bg = vibrance(sample_wide(mix(q, g.origin, 0.55), spread_px), 2.4);
-            rgb = min(bg * bg * 1.05, vec3f(1.0)) * g.shadow_tint;
-        }
-        under = vec4f(rgb * a, a);
+    if (cov < 1.0) {
+        under = shadow(i, f, p);
     }
 
     var out = under;
-    if (cov > 0.0) {
+    {
         let depth = max(-d, 0.0);
         let op = g.opacity;
 

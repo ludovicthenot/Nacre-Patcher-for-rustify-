@@ -26,6 +26,7 @@ pub struct TextEdit<'a> {
     corner: Option<f32>,
     bare: bool,
     plain: bool,
+    text_only: bool,
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -150,7 +151,13 @@ fn word_at(s: &str, i: usize) -> (usize, usize) {
 impl<'a> TextEdit<'a> {
     /// Creates a one line field that edits `text`.
     pub fn new(text: &'a mut String) -> Self {
-        Self { text, hint: "", icon: None, password: false, rows: 1, width: None, clear_button: false, corner: None, bare: false, plain: false }
+        Self { text, hint: "", icon: None, password: false, rows: 1, width: None, clear_button: false, corner: None, bare: false, plain: false, text_only: false }
+    }
+    /// Focuses the field `id` with the caret behind its `text`.
+    pub fn focus_end(ctx: &mut crate::context::Context, id: crate::Id, text: &str) {
+        let blink = ctx.time;
+        ctx.set(id, Edit { cursor: text.len(), anchor: text.len(), scroll: 0.0, blink, word: None });
+        ctx.set_focus(Some(id));
     }
     /// Shows `hint` while the field is empty.
     pub fn hint(mut self, hint: &'a str) -> Self {
@@ -198,6 +205,12 @@ impl<'a> TextEdit<'a> {
     pub fn search(mut self) -> Self {
         self.icon = Some(Icon::Search);
         self.clear_button = true;
+        self
+    }
+    /// Draws only the text and the caret, for a surface that is the field
+    /// itself. The hint is still read out, and the icon keeps its space.
+    pub fn text_only(mut self) -> Self {
+        self.text_only = true;
         self
     }
 }
@@ -474,7 +487,7 @@ impl Widget for TextEdit<'_> {
         let hov = ui.ctx.animate_bool(id.with("h"), r.hovered, Tuning::SNAP);
         let accent = ui.ctx.theme.accent;
         let mut s = ui.surface;
-        if self.plain {
+        if self.plain || self.text_only {
         } else if ui.surface.is_glass() {
             if !self.bare {
                 let c = s.fill_color();
@@ -527,7 +540,7 @@ impl Widget for TextEdit<'_> {
                 p.line(origin + vec2(s0, y), origin + vec2(s1, y), 1.4, text_color.fade(0.8));
             }
         }
-        if shown.is_empty() && composing.is_none() {
+        if shown.is_empty() && composing.is_none() && !self.text_only {
             p.text(origin, &hint, s.secondary_color());
         }
         p.text(origin, &l, text_color);
@@ -536,7 +549,7 @@ impl Widget for TextEdit<'_> {
             p.fill(Rect { min: c + vec2(-1.0, 1.0), max: c + vec2(1.0, ch - 1.0) }, 1.0, accent);
         }
         ui.clip = old_clip;
-        if let Some(i) = self.icon {
+        if let Some(i) = self.icon.filter(|_| !self.text_only) {
             let y = if multi { r.rect.min.y + 11.0 + line * 0.5 } else { r.rect.center().y };
             let c = s.secondary_color();
             ui.painter().icon(vec2(r.rect.min.x + 22.0, y), 16.0, i, c);
@@ -564,7 +577,7 @@ impl Widget for TextEdit<'_> {
             p.fill(cr.shrink(1.5), Corner::Capsule, bg);
             p.icon(c, 12.0, Icon::Close, fg);
         }
-        if ui.ctx.theme.focus_ring && f > 0.01 {
+        if ui.ctx.theme.focus_ring && f > 0.01 && !self.text_only {
             ui.painter().stroke(r.rect.expand(2.0), corner, 2.0, accent.alpha(0.55 * f.clamp(0.0, 1.0)));
         }
         let role = if self.password {

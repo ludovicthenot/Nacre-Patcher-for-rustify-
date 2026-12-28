@@ -363,6 +363,8 @@ pub(crate) struct EqRuntime {
     limit: f32,
     release: f32,
     capture: bool,
+    /// What the song was multiplied with. Pictures of the sound do not depend on it.
+    pub(crate) loudness: f32,
 }
 fn make_fx_channels(fs: f32, channels: usize) -> Vec<EffectChannel> {
     let echo_len = (fs * 0.30).ceil() as usize + 4;
@@ -437,6 +439,7 @@ impl EqRuntime {
             limit: 1.,
             release: 1. - (-1. / (0.100 * fs)).exp(),
             capture: false,
+            loudness: 1.,
         };
         rt.update();
         rt.update_fx_coeffs();
@@ -655,7 +658,8 @@ impl EqRuntime {
             *x = self.process(c, *x);
         }
         if self.capture {
-            self.shared.tap.push(frame);
+            let k = 1. / self.loudness;
+            self.shared.tap.push(&[frame[0] * k, frame.get(1).unwrap_or(&frame[0]) * k]);
         }
         for x in frame.iter_mut() {
             *x *= volume;

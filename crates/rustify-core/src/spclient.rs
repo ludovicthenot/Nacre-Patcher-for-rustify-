@@ -619,33 +619,50 @@ impl SpClient {
             .await
     }
 
-    /// `[verified]` POST /identity/v3/user/username/{username} with a protobuf
-    /// `mask: ["name"]` update, as the desktop/web profile editor does.
-    pub async fn edit_profile_name(&self, username: &str, name: &str) -> Result<(), SpotifyError> {
-        let mut paths = Vec::new();
-        field_string(&mut paths, 1, "name");
-        let mut value = Vec::new();
-        field_string(&mut value, 1, name);
-        let mut profile = Vec::new();
-        field_bytes(&mut profile, 2, &value);
-        let mut body = Vec::new();
-        field_bytes(&mut body, 1, &paths);
-        field_bytes(&mut body, 2, &profile);
-        let url = format!(
-            "{SPCLIENT_BASE}/identity/v3/user/username/{}",
-            encode_segment(username)
-        );
-        self.api
+    /// Changes the display name: `UpdateUserProfile{mask{"name"}=1,
+    /// profile{name{value=1}=2}=2}`.
+    pub async fn set_display_name(&self, username: &str, name: &str) -> Result<(), SpotifyError> {
+        let url = format!("{SPCLIENT_BASE}{PATH_IDENTITY_USER_USERNAME}{}", encode_segment(username));
+        self.api.post_bytes_with_headers(&url, display_name_request(name), &PROTO_HEADERS).await.map(drop)
+    }
+
+    /// Uploads a JPEG and makes it the profile photo.
+    pub async fn set_profile_image(&self, username: &str, jpeg: Vec<u8>) -> Result<(), SpotifyError> {
+        let answer = self
+            .api
             .post_bytes_with_headers(
-                &url,
-                body,
-                &[
-                    ("Content-Type", "application/x-protobuf"),
-                    ("Accept", "application/json"),
-                ],
+                PROFILE_IMAGE_UPLOAD,
+                jpeg,
+                &[("Content-Type", "image/jpeg"), ("Accept", "application/json")],
             )
-            .await?;
-        Ok(())
+            .await
+            .map_err(|e| at("upload", e))?;
+        let answer: Value = serde_json::from_slice(&answer)?;
+        let token = answer["uploadToken"].as_str().filter(|t| !t.is_empty()).ok_or_else(|| SpotifyError::Status {
+            status: 200,
+            body: "token: none in the answer".into(),
+        })?;
+        // Like the official app: nothing in the body, so no type for one.
+        let client = self.client_token_cached().await.ok();
+        let mut headers = vec![
+            ("Accept", "application/json"),
+            ("App-Platform", "Win32"),
+            ("Spotify-App-Version", rustify_proto::DESKTOP_VERSION),
+        ];
+        if let Some(client) = &client {
+            headers.push(("Client-Token", client.as_str()));
+        }
+        self.api
+            .post_bytes_with_headers(&profile_image_url(username, token), Vec::new(), &headers)
+            .await
+            .map(drop)
+            .map_err(|e| at("link", e))
+    }
+
+    pub async fn remove_profile_image(&self, username: &str) -> Result<(), SpotifyError> {
+        self.api
+            .delete(&format!("{SPCLIENT_BASE}{PATH_IDENTITY_PROFILE_IMAGE}{}", encode_segment(username)))
+            .await
     }
 
     /// `[verified]` GET /user-profile-view/v3/profile/{username}?playlist_limit=...
@@ -1671,6 +1688,36 @@ pub fn parse_autoplay_context(raw: &[u8]) -> Result<AutoplayContext, SpotifyErro
     Ok(AutoplayContext { uri, title, tracks })
 }
 
+const PROTO_HEADERS: [(&str, &str); 3] = [
+    ("Content-Type", "application/x-protobuf"),
+    ("Accept", "application/x-protobuf"),
+    ("App-Platform", "Win32"),
+];
+
+/// The upload token goes into the address the way Spotify gave it. Escaping it
+/// would make it another token.
+fn profile_image_url(username: &str, token: &str) -> String {
+    format!("{SPCLIENT_BASE}{PATH_IDENTITY_PROFILE_IMAGE}{}/{token}", encode_segment(username))
+}
+
+/// Notes in the error which of several requests failed.
+fn at(step: &str, e: SpotifyError) -> SpotifyError {
+    match e {
+        SpotifyError::Status { status, body } => SpotifyError::Status { status, body: format!("{step}: {body}") },
+        e => e,
+    }
+}
+
+fn display_name_request(name: &str) -> Vec<u8> {
+    let (mut mask, mut value, mut profile, mut out) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    field_string(&mut mask, 1, "name");
+    field_string(&mut value, 1, name);
+    field_bytes(&mut profile, 2, &value);
+    field_bytes(&mut out, 1, &mask);
+    field_bytes(&mut out, 2, &profile);
+    out
+}
+
 fn blocking_url(me: &str, username: &str) -> String {
     format!("{SPCLIENT_BASE}/socialgraph/v4/{}/is-blocking/{}", encode_segment(me), encode_segment(username))
 }
@@ -1705,6 +1752,35 @@ mod tests {
         for (state, hidden) in [(json!("VISIBLE_CAN_HIDE"), Some(false)), (json!(2), Some(true)), (json!("NOT_ELIGIBLE"), None), (json!(3), None), (Value::Null, None)] {
             assert_eq!(hidden_state(&json!({ "state": state })), hidden);
         }
+    }
+
+    /// Without an account the answer must be "who are you", not "how long".
+    #[tokio::test]
+    #[ignore = "asks Spotify"]
+    async fn an_empty_post_says_its_length() {
+        let url = profile_image_url("nobody", "abc");
+        let answer = ApiClient::new("x").post_bytes_with_headers(&url, Vec::new(), &[]).await;
+        assert!(matches!(answer, Err(SpotifyError::Status { status: 401, .. })), "{answer:?}");
+    }
+
+    #[test]
+    fn the_upload_token_stays_as_it_came() {
+        let url = profile_image_url("zoé b", "AQ:x+y/z==");
+        assert!(url.ends_with("/identity/v3/profile-image/zo%C3%A9%20b/AQ:x+y/z=="), "{url}");
+        let sent = reqwest::Url::parse(&url).unwrap();
+        assert!(sent.path().ends_with("/AQ:x+y/z=="), "{sent}");
+    }
+
+    #[test]
+    fn a_new_name_only_changes_the_name() {
+        let bytes = display_name_request("Zo\u{e9}");
+        let fields = parse_fields(&bytes).unwrap();
+        let mask = parse_fields(fields[0].bytes).unwrap();
+        assert_eq!((fields[0].num, mask[0].num, mask[0].bytes), (1, 1, &b"name"[..]));
+        let profile = parse_fields(fields[1].bytes).unwrap();
+        assert_eq!((fields[1].num, fields.len(), profile.len(), profile[0].num), (2, 2, 1, 2));
+        let value = parse_fields(profile[0].bytes).unwrap();
+        assert_eq!((value[0].num, value[0].bytes), (1, "Zo\u{e9}".as_bytes()));
     }
 
     #[test]

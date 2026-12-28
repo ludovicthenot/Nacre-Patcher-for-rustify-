@@ -81,6 +81,32 @@ impl Headless {
         })
     }
 
+    /// Lets go of what a window that nobody sees does not need.
+    pub fn rest(&mut self) {
+        for u in self.ctx.uploads.drain(..) {
+            self.renderer.upload_image(u);
+        }
+        for id in self.ctx.removed_images.drain(..) {
+            self.renderer.remove_image(id);
+        }
+        self.renderer.rest();
+    }
+
+    /// Tells what the GPU keeps in memory: the bytes in use, the bytes that are
+    /// reserved for them, and every kind of resource with its count and bytes.
+    pub fn memory(&self) -> (u64, u64, Vec<(String, usize, u64)>) {
+        let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        let Some(r) = self.gpu.device.generate_allocator_report() else { return (0, 0, Vec::new()) };
+        let mut kinds = std::collections::BTreeMap::<String, (usize, u64)>::new();
+        for a in &r.allocations {
+            let k = kinds.entry(a.name.clone()).or_default();
+            *k = (k.0 + 1, k.1 + a.size);
+        }
+        let mut kinds: Vec<_> = kinds.into_iter().map(|(name, (n, size))| (name, n, size)).collect();
+        kinds.sort_by_key(|k| std::cmp::Reverse(k.2));
+        (r.total_allocated_bytes, r.total_reserved_bytes, kinds)
+    }
+
     /// Returns the name and backend of the GPU in use.
     pub fn describe(&self) -> String {
         self.gpu.describe()
@@ -204,7 +230,73 @@ impl Headless {
 mod tests {
     use super::*;
     use crate::prelude::*;
+    use crate::paint::Feather;
 
+    /// What eight layers over the whole of a large window cost, by the kind of their shape.
+    #[test]
+    #[ignore = "times shapes on a graphics adapter"]
+    fn cost_of_layers() {
+        struct Page(usize, crate::ImageId, f32);
+        impl App for Page {
+            fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+                let a = ctx.screen;
+                self.2 += 0.01;
+                let l = ctx.text.layout("The quick brown fox jumps over the lazy dog and runs away", &TextStyle::new(14.));
+                let mut p = ctx.background();
+                let mask = p.add_mask(a.shrink(4.), 20., false, Feather { top: 40., bottom: 40., ..Default::default() });
+                let c = Color::white(0.02 + self.2.fract() * 0.001);
+                let one = Rect::from_min_size(Vec2::ZERO, vec2(1., 1.));
+                for _ in 0..8 {
+                    match self.0 {
+                        1 => p.fill(a, 0., c),
+                        2 => p.fill(a, 20., c),
+                        3 => p.gradient(a, 20., c, Color::white(0.), vec2(0., 1.)),
+                        4 => p.with_mask(mask, |p| p.fill(a, 0., c)),
+                        5 => p.shadow(a.shrink(40.), 20., 30., c),
+                        6 => p.image(a, 20., self.1, one, c),
+                        7 => p.with_mask(mask, |p| {
+                            for n in 0..(a.height() / 18.) as usize {
+                                for m in 0..(a.width() / 400.) as usize {
+                                    p.text(vec2(m as f32 * 400., n as f32 * 18.), &l, c)
+                                }
+                            }
+                        }),
+                        8 => {
+                            for n in 0..200 {
+                                let at = vec2((n % 20) as f32 * 85., (n / 20) as f32 * 105.);
+                                p.image(Rect::from_min_size(at, vec2(80., 100.)), 12., self.1, one, c)
+                            }
+                        }
+                        9 => {
+                            for n in 0..200 {
+                                let at = vec2((n % 20) as f32 * 85., (n / 20) as f32 * 105.);
+                                p.shadow(Rect::from_min_size(at, vec2(80., 100.)), 12., 10., c)
+                            }
+                        }
+                        _ => (),
+                    }
+                }
+            }
+        }
+        let mut host = Headless::new(2560, 1600, 1.5).unwrap();
+        println!("{}", host.describe());
+        host.set_full_redraw(true);
+        let id = host.ctx.add_image(300, 300, (0..360_000).map(|n| (n * 7 % 251) as u8).collect());
+        let mut empty = 0.;
+        for (n, name) in ["nothing", "fills", "round fills", "gradients", "with a mask", "shadows", "one image", "text", "covers", "small shadows"].iter().enumerate() {
+            let mut page = Page(n, id, 0.);
+            let mut times: Vec<f32> = (0..160).map(|_| {
+                host.step(&mut page, 0.004, &[]);
+                host.info.last.gpu_ms.unwrap_or(0.)
+            }).skip(60).collect();
+            times.sort_by(f32::total_cmp);
+            let ms = times[50];
+            if n == 0 {
+                empty = ms
+            }
+            println!("{name:>14}: {ms:.2} ms, a layer {:.2}", (ms - empty) / 8.)
+        }
+    }
     /// Glass over stripes, clear or blurred.
     struct Pane(f32);
     impl App for Pane {

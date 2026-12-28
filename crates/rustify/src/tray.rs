@@ -8,7 +8,6 @@ pub enum Command {
     ToggleLike,
     Next,
     Previous,
-    #[cfg_attr(windows, allow(dead_code))]
     Quit,
 }
 
@@ -68,6 +67,12 @@ pub fn enabled() -> bool {
 
 pub fn exiting() -> bool {
     imp::exiting()
+}
+
+/// Puts a command in line with those of the menu.
+#[cfg(windows)]
+pub fn request(command: Command) {
+    imp::push(command)
 }
 
 #[cfg(windows)]
@@ -1093,7 +1098,7 @@ mod imp {
         }
     }
 
-    fn push(command: Command) {
+    pub fn push(command: Command) {
         if let Ok(mut queue) = QUEUE.lock() {
             if queue.len() < 8 {
                 queue.push_back(command);
@@ -1102,8 +1107,18 @@ mod imp {
         super::wake();
     }
 
+    /// Whoever asks to quit wants it to happen, so it does not depend on one
+    /// way: the window closes, the app itself looks at the command, and when
+    /// both are stuck the process ends.
     fn quit(raw: isize) {
-        EXITING.store(true, Ordering::Relaxed);
+        if !EXITING.swap(true, Ordering::Relaxed) {
+            let _ = std::thread::Builder::new().name("quit".into()).spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(4));
+                use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+                let _ = unsafe { TerminateProcess(GetCurrentProcess(), 0) };
+            });
+        }
+        push(Command::Quit);
         let _ = unsafe { PostMessageW(Some(hwnd(raw)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
     }
 
@@ -1134,8 +1149,7 @@ mod imp {
             return LRESULT(0);
         }
         if msg == QUIT {
-            EXITING.store(true, Ordering::Relaxed);
-            let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
+            quit(window.0 as isize);
             return LRESULT(0);
         }
         if msg == SHOW && !EXITING.load(Ordering::Relaxed) {

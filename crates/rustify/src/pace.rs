@@ -19,6 +19,11 @@ const HANDOVER: f32 = 0.5;
 const LEAST: f32 = 58.;
 /// The share of frames that has to come too late for that.
 const LATE: f32 = 0.2;
+/// Seconds that a motion of the whole window may take what it needs. A panel that opens or a page that
+/// comes in is over by then, and changing the pace halfway through is what makes it look rough.
+const SWEEP: f32 = 0.8;
+/// The share of such a frame that the graphics card, or the processor, should at most need for itself.
+const TIGHT: f32 = 0.85;
 
 #[derive(Debug)]
 pub struct Pace {
@@ -43,28 +48,47 @@ pub struct Pace {
     limit: f32,
     /// Time of the last frame that was taken.
     fed: f64,
+    /// Milliseconds that a frame takes which draws most of the window anew, 0 before the first one.
+    sweep: f32,
+    /// Seconds since the first of those that came one after another, none while there are none.
+    swept: Option<f32>,
 }
 impl Default for Pace {
     fn default() -> Self {
-        Self { gpu: 0., cpu: 0., every: 1, simple: false, half: false, over: 0., under: 0., patience: 4., late: 0., refresh: 0., limit: 0., fed: -1. }
+        Self { gpu: 0., cpu: 0., every: 1, simple: false, half: false, over: 0., under: 0., patience: 4., late: 0., refresh: 0., limit: 0., fed: -1., sweep: 0., swept: None }
     }
 }
 impl Pace {
-    /// Takes the last frame. `limit` is the least time between two frames that the listener chose.
-    pub fn feed(&mut self, info: &FrameInfo, limit: Option<Duration>, time: f64) {
+    /// Takes the last frame. `limit` is the least time between two frames that the listener chose, and
+    /// `window` how many pixels there are.
+    pub fn feed(&mut self, info: &FrameInfo, limit: Option<Duration>, time: f64, window: f32) {
         // A page that is laid out twice is still one frame.
         if std::mem::replace(&mut self.fed, time) == time {
             return;
         }
         let (last, refresh, limit) = (info.last, info.refresh_hz, limit.map_or(0., |l| l.as_secs_f32() * 1000.));
         if (refresh, limit) != (self.refresh, self.limit) {
-            *self = Self { gpu: self.gpu, cpu: self.cpu, refresh, limit, fed: time, ..Default::default() }
+            *self = Self { gpu: self.gpu, cpu: self.cpu, sweep: self.sweep, refresh, limit, fed: time, ..Default::default() }
         }
         // A window that rests costs nothing, however long its next frame takes.
         if last.interval_ms <= 0. || last.interval_ms > 250. || info.gpu.redrawn_px == 0 || refresh <= 0. {
+            self.swept = None;
             return;
         }
         let dt = last.interval_ms / 1000.;
+        if info.gpu.redrawn_px as f32 > window * 0.5 {
+            let took = last.gpu_ms.unwrap_or(0.).max(last.ui_ms + last.encode_ms);
+            // Follows a dearer page at once and a cheaper one slowly. A single slow frame says little.
+            let new = took.min(self.sweep * 1.5 + 2.);
+            self.sweep += (new - self.sweep) * if new > self.sweep { 0.35 } else { 0.05 };
+            let gone = self.swept.map_or(0., |t| t + dt);
+            self.swept = Some(gone);
+            if gone < SWEEP {
+                return;
+            }
+        } else {
+            self.swept = None
+        }
         let mix = 1. - (-dt / 0.25).exp();
         // One slow frame, as when a page is laid out for the first time, says little.
         let smooth = |old: f32, new: f32| if old == 0. { new } else { old + (new.min(old * 3. + 0.5) - old) * mix };
@@ -126,6 +150,11 @@ impl Pace {
     }
     /// The least time between two frames.
     pub fn interval(&self) -> Option<Duration> {
+        if self.swept.is_some_and(|t| t < SWEEP) && self.refresh > 0. {
+            let most = (self.refresh / LEAST).floor().max(1.);
+            let every = (self.sweep / TIGHT * self.refresh / 1000.).ceil().clamp(1., most);
+            return (every > 1.).then(|| Duration::from_secs_f32((every - 0.3) / self.refresh));
+        }
         // A little less than whole refreshes, or a late timer would miss the one it is meant for.
         ((self.every > 1 || self.half) && self.refresh > 0.).then(|| Duration::from_secs_f32(self.gap() - 0.3 / self.refresh))
     }
@@ -176,7 +205,7 @@ mod tests {
             info.last.gpu_ms = known.then_some(gpu);
             info.last.ui_ms = cpu;
             info.gpu.redrawn_px = 1;
-            pace.feed(&info, limit, pace.fed + 1.);
+            pace.feed(&info, limit, pace.fed + 1., 10.);
             t += interval / 1000.
         }
     }
@@ -281,14 +310,40 @@ mod tests {
         let mut info = FrameInfo { refresh_hz: 60., ..Default::default() };
         (info.last.interval_ms, info.last.gpu_ms, info.gpu.redrawn_px) = (140., Some(12.), 1);
         let time = p.fed + 1.;
-        (0..4).for_each(|_| p.feed(&info, None, time));
+        (0..4).for_each(|_| p.feed(&info, None, time, 10.));
         assert!(!p.simple(), "laid out four times");
 
         run(&mut p, 144., (30., 22., 2.), 10.);
         assert!(p.interval().is_some() && p.simple());
-        p.feed(&FrameInfo::default(), None, p.fed + 1.);
+        p.feed(&FrameInfo::default(), None, p.fed + 1., 10.);
         assert_eq!((p.interval(), p.simple()), (None, false), "nothing is known about this display");
         assert_eq!(p.summary(), "refresh rate unknown, fine glass");
+    }
+    #[test]
+    fn a_motion_of_the_whole_window_keeps_its_pace() {
+        // What a frame of a panel that folds takes, and how often one should be shown then.
+        for (refresh, gpu, every) in [(240., 2.8, 1.), (240., 5.6, 2.), (240., 11., 4.), (60., 5.6, 1.), (144., 5.6, 1.)] {
+            let mut p = Pace::default();
+            let mut paces = Vec::new();
+            for motion in 0..4 {
+                // Music plays, and only a small part is drawn.
+                run(&mut p, refresh, (0.8, 0.7, 1.), 2.);
+                let before = p.interval();
+                for _ in 0..(0.5 * refresh / every) as usize {
+                    let mut info = FrameInfo { refresh_hz: refresh, ..Default::default() };
+                    (info.last.interval_ms, info.last.gpu_ms, info.last.ui_ms) = (every * 1000. / refresh, Some(gpu), 2.);
+                    info.gpu.redrawn_px = 9;
+                    p.feed(&info, None, p.fed + 1., 10.);
+                    if motion == 3 {
+                        paces.push(p.interval())
+                    }
+                }
+                run(&mut p, refresh, (0.8, 0.7, 1.), 0.1);
+                assert!(p.interval() == before && !p.simple(), "{refresh} Hz: nothing of it stays");
+            }
+            let want = (every > 1.).then(|| Duration::from_secs_f32((every - 0.3) / refresh));
+            assert!(paces.iter().all(|p| *p == want), "{refresh} Hz, {gpu} ms: {paces:?}");
+        }
     }
     #[test]
     fn light_in_the_lyrics_keeps_step_with_the_display() {
@@ -330,7 +385,7 @@ mod tests {
             run(&mut p, 144., (30., 30., 60.), 0.01);
             let mut rest = FrameInfo { refresh_hz: 144., ..Default::default() };
             rest.last.ui_ms = 300.;
-            p.feed(&rest, None, p.fed + 1.);
+            p.feed(&rest, None, p.fed + 1., 10.);
             assert_eq!((p.interval(), p.simple()), (None, false));
         }
     }

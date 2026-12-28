@@ -24,7 +24,13 @@ const PICTURE: f32 = 24.;
 const LEAD: f32 = (PLACE + PICTURE) * 0.5 + 8.;
 /// What this theme lets people change.
 pub const SETTINGS: &[appearance::Setting] = &[appearance::Setting::slider("cover-color", "Color from the cover", (0., 100.), 100., "%")];
-const PLACES: [(Icon, &str, Route); 3] = [(Icon::Palette, "Themes", Route::Themes), (Icon::Clock, "Recents", Route::Recents(0)), (Icon::Folder, "Local files", Route::Files)];
+const PLACES: [(Icon, &str, Route); 5] = [
+    (Icon::Palette, "Themes", Route::Themes),
+    (Icon::Clock, "Recents", Route::Recents(0)),
+    (Icon::Folder, "Local files", Route::Files),
+    (Icon::Shell, nacre::NAME, Route::Nacre),
+    (Icon::Gear, "Settings", Route::Settings),
+];
 
 /// Color of the panels.
 pub fn panel_color() -> Color {
@@ -105,17 +111,19 @@ impl Desk {
         let (edge, room) = self.fit_library(ctx, most, side, self.v.expanded || full_page);
         let slide = |ctx: &mut Context, name: &str, on: bool| ctx.animate_bool(Id::new(name), on, SLIDE).clamp(0., 1.);
         let fold = slide(ctx, "library-fold", self.v.rail);
+        self.stage_opens(ctx.time, expand);
 
         // The buttons of the window are in the line with the search. The big player has them in the strip above it.
         let line = if chrome::own_frame() { 0. } else { strip };
         chrome::set_line(lerp(TOP, 34., expand));
         let (top, bottom) = (line + TOP, s.bottom() - BAR);
         let h = bottom - top;
-        let shelf = rect(gap, top, lerp(self.library_width(room), RAIL, fold), h);
+        let open_w = self.library_width(room);
+        let shelf = rect(gap, top, lerp(open_w, RAIL, fold), h).snap(ctx.pixels_per_point);
         // Without room for a page next to it the side panel lies on top of the page.
         let side_w = self.side_width();
         let covers = s.width() - RAIL - side_w - 4. * gap < PAGE_MIN;
-        let side = Rect { min: vec2(s.right() - gap - side_w, lerp(top, strip + gap, expand)), max: vec2(s.right() - gap, lerp(bottom, s.bottom() - gap, expand)) };
+        let side = Rect { min: vec2(s.right() - gap - side_w, lerp(top, strip + gap, expand)), max: vec2(s.right() - gap, bottom) };
         let place = self.mix_place(s, shelf.right(), (top, bottom), mix_t, mix_full);
         let overlay = mix_editor && place.docked.left() - shelf.right() - 2. * gap < 310.;
         let right = if full_page || overlay {
@@ -129,6 +137,10 @@ impl Desk {
         };
         // On whole pixels, or a panel that opens next to the page moves all that is on it by one.
         let main = Rect { min: vec2(shelf.right() + gap, top), max: vec2(right - gap, bottom) }.snap(ctx.pixels_per_point);
+        let beside = if pane_mode && !covers { side_w + gap } else { reserved };
+        let grows = shelf.right() - gap - if self.v.rail { RAIL } else { open_w } + (s.right() - right) - beside;
+        let folded = if self.v.rail && !self.v.library_narrow && !self.v.library_stuck { open_w - RAIL } else { 0. };
+        set_page_grows(ctx, if mix_editor { 0. } else { grows }, folded);
         let over = if covers && pane_mode && !mix_editor { side } else { Rect::default() };
         self.v.floating = [Rect { min: vec2(0., bottom), max: s.max }, over, Rect::default(), Rect::default(), if mix_editor { place.now } else { Rect::default() }];
 
@@ -138,7 +150,7 @@ impl Desk {
             if !full_page {
                 slab("library", shelf).presence(1. - expand).show(ctx, |ui| {
                     ui.clip = ui.clip.intersect(shelf);
-                    if fold > 0.5 { self.spotify_rail(ui) } else { self.spotify_shelf(ui) }
+                    self.spotify_column(ui, open_w, fold)
                 });
                 self.library_drop_target(ctx, shelf, corner());
             }
@@ -172,20 +184,6 @@ impl Desk {
                 self.mix_panel(ui)
             });
         }
-        if expand < 0.999 {
-            let mut bar = self.v.floating[0];
-            if css::see_through() {
-                // It floats below the page, or below everything where that is too narrow for it.
-                let page = main.width() >= 760.;
-                let (left, right) = if page { (main.left(), main.right()) } else { (gap, s.right() - gap) };
-                bar = rect(left, bar.top(), right - left, BAR)
-            }
-            region(ctx, "player", bar, |ui| {
-                ui.opacity = 1. - expand;
-                picture::plate(ui, "player-glass", bar.shrink2(vec2(0., 6.)), corner() + 4.);
-                self.spotify_bar(ui, bar)
-            });
-        }
         if expand > 0.001 {
             let color = self.cover_color(song.as_ref().map(|t| (&t.art, t.color)));
             if css::see_through() {
@@ -194,9 +192,22 @@ impl Desk {
                 ctx.background().gradient(s, 0., color.lerp(BLACK, 0.35).fade(expand), color.lerp(BLACK, 0.82).fade(expand), vec2(0., 1.))
             }
             let right = if pane_mode { side.left() } else { s.right() };
-            let area = Rect { min: vec2(SIDE, strip + 16.), max: vec2(right - SIDE, s.bottom() - 16.) };
-            self.stage(ctx, area, area, expand)
+            let area = Rect { min: vec2(gap, strip + gap), max: vec2(right - gap, bottom) };
+            self.full(ctx, area, expand)
         }
+        // It stays while the big player opens out of it, on the color of the song by then.
+        let mut bar = self.v.floating[0];
+        if css::see_through() {
+            // It floats below the page, or below everything where that is too narrow for it.
+            let page = main.width() >= 760.;
+            let (left, right) = if page { (main.left(), main.right()) } else { (gap, s.right() - gap) };
+            let (left, right) = (lerp(left, gap, expand), lerp(right, s.right() - gap, expand));
+            bar = rect(left, bar.top(), right - left, BAR)
+        }
+        region(ctx, "player", bar, |ui| {
+            picture::plate(ui, "player-glass", bar.shrink2(vec2(0., 6.)), corner() + 4.);
+            self.spotify_bar(ui, bar)
+        });
         if pane_mode {
             slab("inspector", side).show(ctx, |ui| self.side_panel(ui));
             if !covers && expand < 0.001 {
@@ -350,14 +361,15 @@ impl Desk {
             self.history_buttons(ui, sub(a, 12., 16., 72., 32.));
             // The picture of the listener stands before the buttons of the window.
             let me = w - chrome::buttons(ui.ctx, self.v.fullscreen).width() - 8. - PLACE;
-            let names = [0, 1, 2].map(|n| n as f32 * (PLACE + APART) + Self::named_place(ui, n)).into_iter().fold(0., f32::max);
+            let places = self.shown_places();
+            let names = places.iter().enumerate().map(|(n, i)| n as f32 * (PLACE + APART) + Self::named_place(ui, *i)).fold(0., f32::max);
             // Listening activity sits left of the picture, and the places stop before it.
             let edge = me - 8. - 36. - 8.;
             // In the middle, and shorter where that leaves no room for the names on its other side. In a
             // small window it goes to the left, and in the smallest there is room for the pictures alone.
             let usual = (w * 0.36).clamp(220., 474.);
             let middle = 2. * (edge - names) - w - 72.;
-            let field = usual.min(middle.max(320.)).min(edge - 3. * PLACE - 2. * APART - 160.).round();
+            let field = usual.min(middle.max(320.)).min(edge - places.len() as f32 * (PLACE + APART) - 160.).round();
             let x = ((w - field - 56.) * 0.5).min(edge - names - 8. - field - 56.).max(96.).round();
             let b = sub(a, x, 8., 48., 48.);
             let (r, h) = hit(ui, "Home", b, tr("Home"));
@@ -365,7 +377,7 @@ impl Desk {
             let round = if css::see_through() { Corner::Radius(14.) } else { button_corner(b.height()) };
             ui.painter().fill(b.expand(h), round, card_color().lerp(WHITE, 0.05 * h));
             picture::rim(&mut ui.painter(), b.expand(h), round);
-            ui.painter().icon(b.center(), 24., Icon::Home, if on { text_color() } else { muted_color().lerp(text_color(), h) });
+            touch::nav_icon(ui, r.id, r.hovered, b.center(), 24., Icon::Home, if on { text_color() } else { muted_color().lerp(text_color(), h) });
             if r.clicked() {
                 self.visit(Route::home())
             }
@@ -382,6 +394,10 @@ impl Desk {
             self.top_places(ui, sub(a, x, 8., (edge - x).max(PLACE), PLACE))
         })
     }
+    /// The places that have a button. The themes have none while they are switched off.
+    fn shown_places(&self) -> Vec<usize> {
+        (0..PLACES.len()).filter(|n| self.extra.themes || PLACES[*n].2 != Route::Themes).collect()
+    }
     /// Width of the button at `n` with its name.
     fn named_place(ui: &mut Ui, n: usize) -> f32 {
         LEAD + ui.ctx.measure(tr(PLACES[n].1), 15., Weight::Semibold).x.ceil() + 19.
@@ -392,10 +408,12 @@ impl Desk {
         // Fades over most of the way, so that nothing is left to vanish at its end.
         let veil = |t: f32| smoothstep(0., 0.8, t);
         let mut chosen = None;
-        let mut all: Vec<_> = PLACES
+        let mut all: Vec<_> = self
+            .shown_places()
             .into_iter()
             .enumerate()
-            .map(|(n, (i, name, route))| {
+            .map(|(n, place)| {
+                let (i, name, route) = PLACES[place].clone();
                 let b = sub(a, n as f32 * (PLACE + APART), 0., PLACE, PLACE);
                 // They take the pointer up to the middle between two of them, and over the whole bar, so
                 // that there is nothing to miss.
@@ -404,24 +422,25 @@ impl Desk {
                 let out = r.hovered || ui.ctx.shows_focus(r.id);
                 let tuning = if out { Tuning::SMOOTH } else { Tuning::new(0.42, 1.) };
                 let t = ui.ctx.animate_bool(r.id.with("name"), out, tuning).max(0.);
-                let on = self.route == route || route == Route::Themes && matches!(self.route, Route::Theme(_));
+                let on = sidebar_index(&self.route) == sidebar_index(&route);
+                self.v.marks.place(&route, b, 1.);
                 if r.clicked() {
                     chosen = Some(route)
                 }
-                let named = Self::named_place(ui, n);
+                let named = Self::named_place(ui, place);
                 let whole = named.min(a.right() - b.left());
                 if r.hovered && whole < named {
                     tooltip(ui.ctx, r.id, b, tr(name))
                 }
                 let color = if on { accent_color() } else { css::active().icon_color.unwrap_or_else(muted_color).lerp(text_color(), h) };
-                (out, t, i, tr(name), b, gel, color, whole)
+                (out, t, i, tr(name), b, gel, color, whole, r.id)
             })
             .collect();
         // The one that comes lies above those that go.
         all.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
         // How far the names reach by now, from where they begin, and how much they hide.
         let names: Vec<(f32, f32, f32)> = all.iter().map(|p| (p.4.left(), p.4.left() + lerp(PLACE, p.7, p.1), veil(p.1))).collect();
-        for (_, t, i, name, b, gel, color, whole) in all {
+        for (out, t, i, name, b, gel, color, whole, id) in all {
             if t > 0.003 {
                 let pill = Rect { max: vec2(b.left() + lerp(PLACE, whole, t), b.bottom()), ..b };
                 let (corner, shown) = (button_corner(PLACE), veil(t));
@@ -439,14 +458,35 @@ impl Desk {
             let near = b.center().x - PICTURE * 0.5;
             let hidden = names.iter().filter(|n| n.0 < b.left()).map(|n| smoothstep(near - 8., near, n.1) * n.2).fold(0., f32::max);
             let seen = 1. - hidden * (1. - t.min(1.));
-            ui.painter().icon(b.center(), PICTURE * gel.scale, i, color.fade(seen))
+            if i == Icon::Shell {
+                // The mark of Nacre Patcher is its own drawing, and a wave goes through its ribs.
+                let sweep = ui.ctx.animate_bool(id.with("sweep"), out, Tuning::new(0.62, 1.));
+                let mut shell = std::mem::take(&mut self.v.mark);
+                shell.mark(ui, b.center(), (PICTURE + 3.) * gel.scale, sweep, color.lerp(WHITE, 0.35).fade(seen));
+                self.v.mark = shell
+            } else {
+                touch::nav_icon(ui, id, out, b.center(), PICTURE * gel.scale, i, color.fade(seen))
+            }
         }
         if let Some(route) = chosen {
             self.visit(route)
         }
     }
-    fn spotify_shelf(&mut self, ui: &mut Ui) {
-        let a = ui.available();
+    /// The library, `wide` points wide when it is open and folded to covers once `t` is 1. The covers
+    /// of the list go straight to their places, and what is above them takes turns.
+    fn spotify_column(&mut self, ui: &mut Ui, wide: f32, t: f32) {
+        let (a, opacity) = (ui.available(), ui.opacity);
+        ui.opacity = opacity * library::apart(t);
+        let n = (t > 0.5) as usize;
+        self.v.list_top[n] = if n == 1 { self.spotify_rail(ui, rect(a.left(), a.top(), RAIL, a.height())) } else { self.spotify_shelf(ui, rect(a.left(), a.top(), wide, a.height())) };
+        ui.opacity = opacity;
+        let [open, folded] = self.v.list_top;
+        // Before its first turn the height of the other one is not known.
+        let top = if open <= 0. { folded } else if folded <= 0. { lerp(open, 104., t) } else { lerp(open, folded, t) };
+        self.items(ui, Rect { min: vec2(a.left(), a.top() + top), max: a.max }, wide, t)
+    }
+    /// Returns where the list below it begins.
+    fn spotify_shelf(&mut self, ui: &mut Ui, a: Rect) -> f32 {
         let w = a.width() - 32.;
         let shift = self.spotify_download_header(ui, a);
         let b = sub(a, 16., 14. + shift, w, 36.);
@@ -466,7 +506,7 @@ impl Desk {
         let ease = |x: f32| x.clamp(0., 1.) * x.clamp(0., 1.) * (3. - 2. * x.clamp(0., 1.));
         let (aside, shown) = (24. * ease(t * 2.), ease(t * 2. - 1.));
         let c = muted_color().lerp(text_color(), h).fade(shown);
-        ui.painter().icon(vec2(b.left() - 8. + 16. * shown, b.center().y), 16., Icon::PanelClose, c);
+        gesture::alive(ui, r.id, r.hovered, f32::INFINITY, vec2(b.left() - 8. + 16. * shown, b.center().y), 16., Icon::PanelClose, c);
         text(ui, sub(b, aside, 0., most - aside, 36.), title, 16., Weight::Bold, WHITE);
         if r.hovered {
             tooltip(ui.ctx, r.id, r.rect, label)
@@ -485,7 +525,8 @@ impl Desk {
             let (r, h) = hit(ui, "whole-library", c, label);
             let t = ui.ctx.animate_bool(r.id.with("on"), whole, Tuning::SNAP);
             ui.painter().fill(c, button_corner(c.height()), card_color().fade(h));
-            ui.painter().icon(c.center(), 16., Icon::Widen, muted_color().lerp(text_color(), h.max(t)));
+            let click = look::since_click(ui.ctx, &r);
+            gesture::alive(ui, r.id, r.hovered, click, c.center(), 16., Icon::Widen, muted_color().lerp(text_color(), h.max(t)));
             if r.hovered {
                 tooltip(ui.ctx, r.id, r.rect, label)
             }
@@ -522,14 +563,14 @@ impl Desk {
         if r.clicked() {
             ui.ctx.toggle_popup(Self::sort_id())
         }
-        self.items(ui, Rect { min: vec2(a.left(), a.top() + y + 40.), max: a.max }, false)
+        y + 40.
     }
-    fn spotify_rail(&mut self, ui: &mut Ui) {
-        let a = ui.available();
+    /// Returns where the covers below it begin.
+    fn spotify_rail(&mut self, ui: &mut Ui, a: Rect) -> f32 {
         let b = sub(a, a.width() * 0.5 - 20., 12., 40., 40.);
         let (r, h) = hit(ui, "unfold", b, tr("Open library"));
         ui.painter().icon(b.center(), 24., Icon::Books, muted_color().fade(1. - h));
-        ui.painter().icon(b.center(), 24., Icon::PanelOpen, text_color().fade(h));
+        gesture::alive(ui, r.id, r.hovered, f32::INFINITY, b.center(), 24., Icon::PanelOpen, text_color().fade(h));
         if r.hovered {
             beside(ui, r.id, b, tr("Open library"))
         }
@@ -542,7 +583,7 @@ impl Desk {
             beside(ui, r.id, c, tr("Create playlist or folder"))
         }
         let shift = self.spotify_rail_download(ui, Rect { min: a.min + vec2(0., 104.), max: a.max });
-        self.items(ui, Rect { min: vec2(a.left(), a.top() + 104. + shift), max: a.max }, true)
+        104. + shift
     }
     /// The plus that opens the menu for new playlists. It turns into a cross while that is open.
     fn create_button(&mut self, ui: &mut Ui, a: Rect, words: bool) -> Response {
@@ -573,7 +614,7 @@ impl Desk {
             ui.painter().fill(a, corner(), if css::see_through() { Color::black(0.4) } else { color });
             picture::rim(&mut ui.painter(), a, corner());
             let pad = if a.width() < 700. { 24. } else { 64. };
-            self.verse(ui, a.shrink2(vec2(pad, 16.)), song, self.audio.position_ms, true);
+            self.verse(ui, a.shrink2(vec2(pad, 16.)), song, self.audio.position_ms, true, false, false);
             if icon(ui, "close-lyrics", sub(a, a.width() - 48., 12., 36., 36.), Icon::Close, tr("Close panel"), false) {
                 self.v.pane = Pane::None
             }
@@ -587,7 +628,7 @@ impl Desk {
         }
         let side = w * 0.3;
         let art = sub(a, 12., 12., 56., 56.);
-        self.now_cover(ui, art);
+        self.bar_art(ui, art);
         let r = hit(ui, "expand", art, tr("Expand player")).0;
         if r.clicked() {
             self.expand_player()
@@ -607,9 +648,11 @@ impl Desk {
         self.track_line_tempo(ui, sub(a, 80., 20., side - 88., 48.), 14., tempo.as_ref());
         let mid = (w * 0.4).min(722.);
         self.transport(ui, vec2(a.center().x, a.top() + 27.), 0.78);
+        let line = sub(a, (w - mid) * 0.5, 45., mid, 32.);
         if !speaking {
-            self.progress(ui, sub(a, (w - mid) * 0.5, 45., mid, 32.));
+            self.progress(ui, line);
         }
+        self.v.marks.bar = Some(line);
         // What the other tools leave next to the timeline. The slider gets shorter before it goes.
         let dj = if self.dj_access == Some(true) { 42. } else { 0. };
         let room = (w - 146. - dj - (w + mid) * 0.5 - 8.).min(134.);
@@ -618,8 +661,10 @@ impl Desk {
         self.more_button(ui, sub(a, x, 23., 34., 34.), loud);
         if loud {
             x -= room;
-            self.volume(ui, sub(a, x, 23., room - 6., 34.))
+            let b = sub(a, x, 23., room - 6., 34.);
+            self.volume(ui, b)
         }
+        self.v.marks.panes = Some(sub(a, x - 102., 23., 68., 34.));
         for (i, label, pane) in [(Icon::Connect, "Devices", Pane::Connect), (Icon::MusicQueue, "Queue", Pane::Queue), (Icon::Lyrics, "Lyrics", Pane::Lyrics)] {
             x -= 34.;
             if icon(ui, label, sub(a, x, 23., 34., 34.), i, tr(label), self.v.pane == pane) {

@@ -243,13 +243,21 @@ pub fn key_chip_width(ui: &mut Ui, key: &str) -> f32 {
 }
 /// The key of a song on the Camelot wheel, in the color of its place there.
 pub fn key_chip(ui: &mut Ui, a: Rect, t: &Tempo) {
+    key_chip_lit(ui, a, t, 0.)
+}
+/// [`key_chip`] with a ring that goes out from it, from 1 to 0.
+pub fn key_chip_lit(ui: &mut Ui, a: Rect, t: &Tempo, lit: f32) {
     if t.key.is_empty() {
         return;
     }
     let place = t.key.trim_end_matches(['A', 'B']).parse::<f32>().unwrap_or(0.);
     let color = t.color.map_or_else(|| Color::from_hsv(place / 12., 0.45, 1.), Color::hex);
     let b = sub(a, 0., (a.height() - 17.) * 0.5, key_chip_width(ui, &t.key), 17.);
-    ui.painter().fill(b, 4., color);
+    if lit > 0.001 {
+        let out = 7. * (1. - lit);
+        ui.painter().stroke(b.expand(out), 4. + out, 1.6, color.fade(lit))
+    }
+    ui.painter().fill(b, 4., color.lerp(Color::WHITE, 0.6 * lit));
     let l = ui.layout_text(&t.key, &TextStyle::new(11.).weight(Weight::Bold));
     ui.painter().text(b.center() - l.size * 0.5, &l, Color::BLACK)
 }
@@ -277,16 +285,20 @@ pub fn mix_play(ui: &mut Ui, a: Rect, playing: bool, loading: bool) -> bool {
 fn mix_button(ui: &mut Ui, a: Rect, on: bool) -> bool {
     let (r, h) = hit(ui, "mix", a, tr("Mix"));
     let b = PressEffect::update(ui.ctx, &r, 1.).rect;
+    let t = ui.ctx.animate_bool(r.id.with("on"), on, Tuning::SMOOTH);
     let mut p = ui.painter();
     p.fill(b, Corner::Capsule, Color::white(0.1 + 0.08 * h));
     if !on {
         picture::rim(&mut p, b, Corner::Capsule)
     }
-    if on {
-        p.stroke(b.expand(1.), Corner::Capsule, 3., Color::white(0.14));
-        p.stroke(b.shrink(2.), Corner::Capsule, 2., Color::white(0.68));
+    if t > 0.005 {
+        let shown = t.min(1.);
+        p.stroke(b.expand(1. + 5. * (1. - t)), Corner::Capsule, 3., Color::white(0.14 * shown));
+        p.stroke(b.shrink(2.), Corner::Capsule, 2., Color::white(0.68 * shown));
     }
-    for (dx, dy) in [(16., -2.), (21., 3.), (26., -4.)] {
+    // The faders change places when it is switched.
+    for (dx, off, to) in [(16., -2., 4.), (21., 3., -4.), (26., -4., 2.)] {
+        let dy = off + (to - off) * t;
         let x = b.left() + dx;
         p.line(vec2(x, b.center().y - 7.), vec2(x, b.center().y + 7.), 1.2, WHITE);
         p.fill(Rect::from_center_size(vec2(x, b.center().y + dy), vec2(4., 2.)), 0.5, WHITE);
@@ -536,8 +548,8 @@ impl Desk {
         }
         ui.space(12.)
     }
-    /// The transition between two rows of the table, `GAP` high.
-    pub fn transition_chip(&mut self, ui: &mut Ui, id: Id, a: Rect, list: &str, [from, to]: [&Track; 2]) {
+    /// The transition between two rows of the table, `GAP` high once it is `open`.
+    pub fn transition_chip(&mut self, ui: &mut Ui, id: Id, a: Rect, list: &str, [from, to]: [&Track; 2], open: f32) {
         if !a.intersects(&ui.clip) {
             return;
         }
@@ -550,21 +562,26 @@ impl Desk {
         let available = mixable(from) && mixable(to);
         let label = tr(if available { transition_name(stored.as_ref()) } else { "Content cannot be mixed" });
         let w = ui.ctx.measure(label, 13.5, Weight::Medium).x + 24.;
-        let b = sub(a, 0., 4., w, 28.);
-        let line = |y: f32| sub(a, 19., y, 1., 3.5);
+        // It grows with its name, and out of the line between the two songs.
+        let w = ui.ctx.animate(id.with("width"), w, Tuning::new(0.3, 1.));
+        let opacity = ui.opacity;
+        ui.opacity *= ((open - 0.3) / 0.7).clamp(0., 1.);
+        let b = sub(a, 0., 4. * open, w, 28. * open);
+        let line = |y: f32| sub(a, 19., y * open, 1., 3.5 * open);
         ui.painter().fill(line(0.), 0., Color::white(0.1));
         ui.painter().fill(line(32.5), 0., Color::white(0.1));
         let (r, h) = hit(ui, id, b, &tf("Transition: {name}", &[("name", label)]));
-        let bg = if editing { Color::WHITE } else { Color::white(0.1 + 0.07 * h) };
-        ui.painter().fill(b, 8., bg);
-        let c = if editing { Color::hex(0x121212) } else if available { text_color() } else { MUTED };
-        let l = ui.layout_text(label, &TextStyle::new(13.5).weight(Weight::Medium));
-        ui.painter().text(vec2(b.left() + 12., (b.center().y - l.size.y * 0.5).round()), &l, c);
+        let edits = ui.ctx.animate_bool(id.with("edits"), editing, Tuning::SNAP).clamp(0., 1.);
+        ui.painter().fill(b, 8. * open, Color::white(0.1 + 0.07 * h).lerp(Color::WHITE, edits));
+        let c = if available { text_color() } else { MUTED }.lerp(Color::hex(0x121212), edits);
+        let words = Rect { min: vec2(b.left() + 12., b.top()), max: vec2(b.right().max(b.left() + 24.), b.bottom()) };
+        motion::roll(ui, id.with("name"), words, label, 0, 13.5, Weight::Medium, c, false);
+        ui.opacity = opacity;
         if !available && r.hovered {
             ui.ctx.cursor = rust_glass::context::Cursor::NotAllowed;
             tooltip(ui.ctx, r.id, b, label);
         }
-        if r.clicked() && available {
+        if r.clicked() && available && open > 0.5 {
             if self.remote_target().is_some() {
                 ui.ctx.toast(Some(Icon::Info), tr("Not available while connected to this device"));
             } else if editing {

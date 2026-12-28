@@ -45,10 +45,15 @@ impl Desk {
         let base = own.unwrap_or(100.);
         let (range, now) = (span(base), (base * pace).round());
         let (mut value, mut all, mut done) = (now, every, false);
+        let beat = Some(own.unwrap_or(100.) * pace).filter(|_| self.audio.is_playing());
         popup_at(ctx, id, from, Some(at), SongMenu::WIDTH, |ui| {
             let line = |ui: &mut Ui, h: f32| row(ui, h).shrink2(vec2(8., 0.));
             let a = line(ui, 48.);
             let title = if own.is_some() { format!("{now:.0} {}", tr("BPM")) } else { tr("Tempo").to_string() };
+            // It beats as fast as the song does, also while the tempo is being changed.
+            let id = ui.make_id("metronome");
+            gesture::metronome(ui, id, vec2(a.left() + 13., a.top() + 24.), 27., accent_color(), beat);
+            let a = sub(a, 36., 0., a.width() - 36., a.height());
             text(ui, sub(a, 0., 4., a.width() - 70., 24.), &title, 17., Weight::Bold, WHITE);
             let about = match own {
                 Some(own) if pace != 1. => tf("Recorded at {bpm} BPM", &[("bpm", &format!("{own:.0}"))]),

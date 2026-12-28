@@ -118,6 +118,7 @@ impl Language {
         Self::ALL.get(i).copied().unwrap_or_default()
     }
 
+    #[cfg_attr(windows, allow(dead_code))]
     pub fn from_locale(locale: &str) -> Self {
         let locale = locale.trim().to_ascii_lowercase();
         let mut parts = locale.split(['_', '-', '.', '@']);
@@ -193,6 +194,20 @@ fn first_language(list: &str) -> &str {
     list.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_').find(|s| !s.is_empty()).unwrap_or("")
 }
 
+impl Language {
+    /// The texts of Nacre Patcher. They are English in the languages that lack them.
+    fn nacre(self) -> &'static str {
+        match self {
+            Self::French => include_str!("nacre/fr.json"),
+            Self::German => include_str!("nacre/de.json"),
+            Self::Spanish => include_str!("nacre/es.json"),
+            Self::Polish => include_str!("nacre/pl.json"),
+            Self::Russian => include_str!("nacre/ru.json"),
+            _ => "{}",
+        }
+    }
+}
+
 type Catalog = HashMap<String, String>;
 
 fn catalog(lang: Language) -> Option<&'static Catalog> {
@@ -202,6 +217,7 @@ fn catalog(lang: Language) -> Option<&'static Catalog> {
         let mut map: Catalog = serde_json::from_str(a).expect("language catalog a");
         let more: Catalog = serde_json::from_str(b).expect("language catalog b");
         map.extend(more);
+        map.extend(serde_json::from_str::<Catalog>(lang.nacre()).expect("catalog of Nacre Patcher"));
         map
     }))
 }
@@ -509,6 +525,7 @@ mod tests {
     #[test]
     fn every_language_has_translations() {
         let base = catalog(Language::Russian).expect("catalog");
+        let extra: Catalog = serde_json::from_str(Language::Russian.nacre()).unwrap();
         for language in Language::ALL {
             if language == Language::English {
                 continue;
@@ -516,8 +533,11 @@ mod tests {
             let map = catalog(language).expect("catalog");
             assert!(map.len() > 100, "{language:?} catalog too small");
             assert!(!map.values().any(|v| v.contains('|')), "{language:?} shows a note of a key");
-            assert_eq!(map.len(), base.len(), "{language:?} key count");
-            for key in base.keys() {
+            // The words of Nacre Patcher are there in five languages, elsewhere they stay English.
+            let whole = !language.nacre().is_empty() && language.nacre() != "{}";
+            let wanted: Vec<_> = base.keys().filter(|k| whole || !extra.contains_key(*k)).collect();
+            assert_eq!(map.len(), wanted.len(), "{language:?} key count");
+            for key in wanted {
                 let value = map
                     .get(key)
                     .unwrap_or_else(|| panic!("{language:?} missing {key:?}"));
