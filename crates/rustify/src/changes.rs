@@ -11,39 +11,38 @@ pub enum Change {
     Edit(String, String, String),
     Public(String, bool),
     Delete(String),
-    Add(String, Track),
+    Add(String, Arc<[Track]>),
     Remove(String, String),
     Move(String, String, Position),
     Place(String, Root),
-    /// The own profile: its address, a new name and what happens to the photo.
-    Profile(String, Option<String>, Photo),
 }
-use portrait::Photo;
 use Change::*;
+/// Spotify takes no more songs for a playlist in one request.
+const ADD_AT_ONCE: usize = 100;
 pub struct Undo {
     pages: Pages,
     keys: Vec<Route>,
     delete: Option<String>,
     message: &'static str,
     membership: Option<(String, bool)>,
-    profile: Option<(String, Option<String>, Option<ImageSet>)>,
+    liked: Option<(String, bool)>,
 }
 impl Change {
     fn message(&self) -> &'static str {
         match self {
             Like(_, true) => tr("Added to Liked Songs"),
             Like(_, false) => tr("Removed from Liked Songs"),
-            Save(i, true) if i.kind == LibraryKind::Artist => tr("Following"),
+            Save(i, true) if i.kind == LibraryKind::Artist => tr("Following|done"),
             Save(i, false) if i.kind == LibraryKind::Artist => tr("Unfollowed"),
             Save(_, true) => tr("Saved to Your Library"),
             Save(_, false) => tr("Removed from Your Library"),
-            Follow(_, true) => tr("Following"),
+            Follow(_, true) => tr("Following|done"),
             Follow(_, false) => tr("Unfollowed"),
             Pin(_, true) => tr("Pinned"),
             Pin(_, false) => tr("Unpinned"),
             Create(_, true) => tr("Folder created"),
             Create(_, false) => tr("Playlist created"),
-            Edit(..) | Profile(..) => tr("Changes saved"),
+            Edit(..) => tr("Changes saved"),
             Public(_, true) => tr("Made public"),
             Public(_, false) => tr("Made private"),
             Delete(_) => tr("Removed from library"),
@@ -99,28 +98,21 @@ impl Change {
             Public(u, on) => actions::set_playlist_public(a, user, &u, on).await?,
             Delete(u) if u.contains(":folder:") => actions::delete_folder(a, user, &u).await?,
             Delete(u) => actions::delete_playlist(a, user, &u).await?,
-            Add(u, t) => actions::add_to_playlist(a, &u, &[t.uri], Position::Bottom, None).await?,
+            Add(u, ts) => {
+                let uris: Vec<String> = ts.iter().map(|t| t.uri.clone()).collect();
+                for part in uris.chunks(ADD_AT_ONCE) {
+                    actions::add_to_playlist(a, &u, part, Position::Bottom, None).await?
+                }
+            }
             Remove(u, id) => actions::remove_from_playlist(a, &u, &[id]).await?,
             Move(u, id, pos) => actions::move_playlist_items(a, &u, &[id], pos).await?,
             Place(u, pos) => actions::move_in_rootlist(a, user, &[u], pos).await?,
-            Profile(_, name, photo) => {
-                let sp = SpClient::new(a.clone());
-                match photo {
-                    Photo::Keep => (),
-                    Photo::New(p) => sp.set_profile_image(user, p.jpeg.to_vec()).await?,
-                    Photo::Remove => sp.remove_profile_image(user).await?,
-                }
-                if let Some(name) = name {
-                    sp.set_display_name(user, &name).await?
-                }
-            }
         }
         Ok(None)
     }
     fn keys(&self) -> Vec<Route> {
         match self {
             Follow(u, _) => vec![Route::User(u.clone())],
-            Profile(u, ..) => vec![Route::User(u.clone()), Route::Profile],
             Like(..) => vec![Route::item(LIKED), Route::library()],
             Add(u, _) | Remove(u, _) | Move(u, ..) | Edit(u, ..) | Public(u, _)
                 if !u.contains(":folder:") =>
@@ -136,19 +128,11 @@ impl Change {
                 if let Follow(_, value) = self {
                     p.is_following = *value
                 }
-                if let Profile(_, name, photo) = self {
-                    dress(&mut p.display_name, &mut p.image, name, photo)
-                }
-            }
-            Page::Profile(p) => {
-                if let Profile(_, name, photo) = self {
-                    dress(&mut p.display_name, &mut p.avatar, name, photo)
-                }
             }
             Page::Library(lib) => {
                 let items = &mut lib.items;
                 match self {
-                    Save(i, true) if root => items.insert(0, i.clone()),
+                    Save(i, true) if root => items.insert(0, LibraryItem { added_at: session::iso(session::now_ms()), ..i.clone() }),
                     Save(i, false) => items.retain(|x| x.uri != i.uri),
                     Delete(u) => items.retain(|x| x.uri != *u),
                     Create(n, f) if root => items.insert(
@@ -161,6 +145,7 @@ impl Change {
                                 LibraryKind::Playlist
                             },
                             subtitle: tr("Saving…").into(),
+                            added_at: session::iso(session::now_ms()),
                             ..Default::default()
                         },
                     ),
@@ -206,9 +191,11 @@ impl Change {
                         l.title = n.clone();
                         l.description = d.clone()
                     }
-                    Add(_, t) => {
-                        l.tracks.push(t.clone());
-                        l.uids.push(String::new())
+                    Add(_, ts) => {
+                        for t in ts.iter() {
+                            l.tracks.push(t.clone());
+                            l.uids.push(String::new())
+                        }
                     }
                     Remove(_, id) | Move(_, id, _)
                         if !id.is_empty() && l.uids.len() == l.tracks.len() =>
@@ -241,41 +228,6 @@ impl Change {
         }
     }
 }
-/// What went wrong, short enough to be read out: the step, the status and the
-/// reason when Spotify gave one.
-fn why(e: &SpotifyError) -> String {
-    let SpotifyError::Status { status, body } = e else { return "network".into() };
-    let (step, body) = match body.split_once(": ") {
-        Some((step, rest)) if matches!(step, "upload" | "link" | "token") => (step, rest),
-        _ => ("profile", body.as_str()),
-    };
-    let reason = serde_json::from_str::<serde_json::Value>(body)
-        .ok()
-        .and_then(|v| Some(v["reason"].as_str()?.chars().filter(|c| !c.is_control()).take(48).collect::<String>()))
-        .filter(|r| !r.is_empty());
-    match reason {
-        Some(reason) => format!("{step} {status}, {reason}"),
-        None => format!("{step} {status}"),
-    }
-}
-#[cfg(test)]
-#[test]
-fn a_refusal_names_its_step() {
-    let refused = |body: &str| SpotifyError::Status { status: 403, body: body.into() };
-    assert_eq!(why(&refused(r#"upload: {"reason":"Missing scope","status":"failed"}"#)), "upload 403, Missing scope");
-    assert_eq!(why(&refused("link: ")), "link 403");
-    assert_eq!(why(&refused("<html>: long page")), "profile 403");
-}
-fn dress(shown: &mut String, art: &mut ImageSet, name: &Option<String>, photo: &Photo) {
-    if let Some(name) = name {
-        shown.clone_from(name)
-    }
-    match photo {
-        Photo::Keep => (),
-        Photo::New(p) => *art = p.art(),
-        Photo::Remove => *art = ImageSet::default(),
-    }
-}
 impl Desk {
     pub fn change(&mut self, ctx: &mut Context, c: Change) {
         if self.pending.is_some() {
@@ -283,7 +235,7 @@ impl Desk {
             return;
         }
         let mut keys = c.keys();
-        if !matches!(c, Like(..) | Follow(..) | Add(..) | Remove(..) | Move(..) | Profile(..)) {
+        if !matches!(c, Like(..) | Follow(..) | Add(..) | Remove(..) | Move(..)) {
             keys.extend(
                 self.pages
                     .keys()
@@ -299,6 +251,11 @@ impl Desk {
                 c.preview(Arc::make_mut(p), r == &Route::library())
             }
         }
+        let liked = if let Like(t, _) = &c {
+            Some((t.uri.clone(), self.likes.contains(&t.uri)))
+        } else {
+            None
+        };
         if let Like(t, val) = &c {
             if *val {
                 self.likes.insert(t.uri.clone());
@@ -318,17 +275,7 @@ impl Desk {
         } else {
             None
         };
-        let profile = if let Profile(u, name, photo) = &c {
-            let old = match old.get(&Route::Profile).map(AsRef::as_ref) {
-                Some(Page::Profile(p)) if !matches!(photo, Photo::Keep) => Some(p.avatar.clone()),
-                _ => None,
-            };
-            Some((u.clone(), name.clone(), old))
-        } else {
-            None
-        };
         self.pending = Some(Undo {
-            profile,
             pages: old,
             keys,
             delete: if let Delete(u) = &c {
@@ -338,30 +285,34 @@ impl Desk {
             },
             message: c.message(),
             membership,
+            liked,
         });
         let j = self.jobs.clone();
         tokio::spawn(async move {
-            let profile = matches!(c, Profile(..));
-            let result = c.apply(&j).await.map_err(|e| {
-                if profile {
-                    tr("Spotify did not accept the change ({why}).").replace("{why}", &why(&e))
-                } else {
-                    tr("Couldn’t save changes. Refreshing from Spotify.").to_owned()
-                }
-            });
+            let result = match tokio::time::timeout(Duration::from_secs(40), c.apply(&j)).await {
+                Ok(Ok(new)) => Ok(new),
+                _ => Err(tr("Couldn’t save changes. Refreshing from Spotify.")),
+            };
             j.send(Event::Changed(result));
         });
     }
-    pub fn finish_change(&mut self, ctx: &mut Context, res: Result<Option<String>, String>) {
+    pub fn finish_change(&mut self, ctx: &mut Context, res: Result<Option<String>, &'static str>) {
         let Some(undo) = self.pending.take() else {
             return;
         };
-        let mut add_after: Option<(String, Track)> = None;
+        let mut add_after: Option<(String, Arc<[Track]>)> = None;
         match res {
             Err(msg) => {
                 self.v.create_add_track = None;
                 if let Some((u, value)) = undo.membership {
                     self.v.membership.insert(u, value);
+                }
+                if let Some((u, was)) = undo.liked {
+                    if was {
+                        self.likes.insert(u);
+                    } else {
+                        self.likes.remove(&u);
+                    }
                 }
                 self.pages.extend(undo.pages);
                 if let Some(Page::List(l)) = self.pages.get(&Route::item(LIKED)).map(AsRef::as_ref)
@@ -372,11 +323,6 @@ impl Desk {
             }
             Ok(new) => {
                 ctx.toast(Some(Icon::Check), undo.message);
-                if let Some((uri, name, old)) = undo.profile {
-                    // The pages already show it. Spotify needs a moment.
-                    self.jobs.settle_profile(uri, name, old);
-                    return;
-                }
                 if let Some(u) = undo.delete {
                     self.pages.remove(&Route::item(&u));
                     self.pages.remove(&Route::Library(u.clone()));
@@ -385,8 +331,8 @@ impl Desk {
                     }
                 }
                 if let Some(u) = new {
-                    if let Some(track) = self.v.create_add_track.take() {
-                        add_after = Some((u, track));
+                    if let Some(tracks) = self.v.create_add_track.take() {
+                        add_after = Some((u, tracks));
                     } else {
                         self.go(Route::item(&u))
                     }
@@ -398,8 +344,8 @@ impl Desk {
                 self.reload(k)
             }
         }
-        if let Some((u, track)) = add_after {
-            self.change(ctx, Change::Add(u, track));
+        if let Some((u, tracks)) = add_after {
+            self.change(ctx, Change::Add(u, tracks));
         }
     }
     pub fn like(&mut self, ctx: &mut Context, t: &Track) {

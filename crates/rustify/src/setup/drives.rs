@@ -53,7 +53,7 @@ fn space(path: &HSTRING) -> Option<(u64, u64)> {
     (total > 0).then_some((free, total))
 }
 
-pub fn check_space(dir: &Path, required: u64) -> Result<(), String> {
+pub(super) fn check_space(dir: &Path, required: u64) -> Result<(), String> {
     if let Some(parent) = dir.ancestors().find(|p| p.is_dir()) {
         if space(&HSTRING::from(parent.as_os_str())).is_some_and(|(free, _)| free < required) {
             return Err(tf(
@@ -267,7 +267,7 @@ impl Picker {
         let icon = self.icons.unwrap()[drive.is_some_and(|d| d.removable) as usize];
         ui.painter()
             .image(sub(a, 9., 5., 38., 38.), 0., icon, UV, Color::WHITE);
-        text(
+        text_snug(
             ui,
             sub(a, 54., 6., a.width() - 84., 21.),
             &label,
@@ -546,7 +546,7 @@ impl Drive {
 
 fn meter(ui: &mut Ui, a: Rect, fraction: f32, used: f32) {
     let color = if used >= 0.95 {
-        DANGER
+        PINK
     } else if used >= 0.9 {
         Color::hex(0xffbf63)
     } else {

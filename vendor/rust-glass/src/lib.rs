@@ -38,6 +38,7 @@
 pub mod accessibility;
 pub mod animation;
 pub mod app;
+mod clipboard;
 pub mod color;
 pub mod context;
 pub mod geometry;
@@ -46,9 +47,7 @@ mod raster;
 pub mod headless;
 pub mod icon;
 pub mod input;
-pub mod liquid;
 pub mod material;
-pub mod overlay;
 pub mod paint;
 pub mod text;
 pub mod theme;
@@ -66,7 +65,7 @@ pub use context::{Context, Id, Order, Response, Sense, Waker};
 pub use geometry::{Rect, Vec2, rect, vec2};
 pub use icon::Icon;
 pub use material::{Corner, Glass, GlassShape, Material};
-pub use paint::{ImageId, Knot, Painter};
+pub use paint::{ImageId, Painter};
 pub use theme::{Surface, Theme};
 pub use ui::{Ui, Widget};
 /// The windowing library rust-glass runs on, for [`App::window_created`].
@@ -86,7 +85,7 @@ pub mod prelude {
     pub use crate::widgets::list::{SettingsRow, nav_list, section, table};
     pub use crate::widgets::menu::{ComboBox, MenuButton, MenuItem, context_menu};
     pub use crate::widgets::panel::{Panel, region};
-    pub use crate::widgets::popup::{popup, tooltip};
+    pub use crate::widgets::popup::{PopupFrom, popup, popup_cover, popup_shown, tooltip};
     pub use crate::widgets::progress::{Gauge, ProgressBar, Spinner};
     pub use crate::widgets::scroll::ScrollArea;
     pub use crate::widgets::segmented::Segmented;

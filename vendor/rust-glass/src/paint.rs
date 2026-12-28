@@ -6,7 +6,7 @@ use std::rc::Rc;
 use bytemuck::{Pod, Zeroable};
 
 use crate::color::Color;
-use crate::geometry::{Rect, Vec2, lerp, vec2};
+use crate::geometry::{Rect, Vec2, lerp, smoothstep, vec2};
 use crate::icon::Icon;
 use crate::material::{Corner, Glass, Material};
 use crate::text::{TextEngine, TextLayout};
@@ -25,7 +25,8 @@ pub(crate) struct ShapeInst {
     pub kind: u32,
     pub mask: u32,
     pub power: f32,
-    pub pad: f32,
+    /// Turns a fill, a shadow or an image around its center, in radians.
+    pub turn: f32,
 }
 
 #[repr(C)]
@@ -38,7 +39,9 @@ pub(crate) struct MaskInst {
     pub feather: [f32; 4],
     /// Number of the mask this one is combined with. 0 is none.
     pub parent: u32,
-    pub pad: [u32; 3],
+    /// Fade along the whole outline, inwards.
+    pub soft: f32,
+    pub pad: [u32; 2],
 }
 
 #[repr(C)]
@@ -95,7 +98,11 @@ pub(crate) struct GlassInst {
     /// The inside of the body drawn at half resolution, in pixels. Set by the
     /// renderer; empty when the glass is drawn at full resolution.
     pub interior: [f32; 4],
+    pub gone: [f32; 4],
 }
+
+/// The blur radius from which on [`Material::veil`] has nothing to do, in points.
+const VEIL_BLUR: f32 = 8.0;
 
 const RRECT: u32 = 0;
 const GLYPH: u32 = 1;
@@ -103,45 +110,10 @@ const SPRITE: u32 = 2;
 const IMAGE: u32 = 3;
 const NV12: u32 = 7;
 const WAVES: u32 = 8;
-const FLOOD: u32 = 9;
-const TILT: u32 = 10;
-
-/// How a letter looks in [`Painter::text_kinetic`].
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Ink {
-    /// Part of the letter in the second color, from the top.
-    pub fill: f32,
-    /// Distance above the line, in font sizes.
-    pub lift: f32,
-    /// Extra size of the word it belongs to. 0.1 is ten percent larger.
-    pub grow: f32,
-    /// Letters with the same number grow around their common middle.
-    pub word: usize,
-    /// Takes the place of the second color for this letter.
-    pub tint: Option<Color>,
-    /// A light that comes from the left instead of from the top: where it has
-    /// got to and how soft its edge is, in layout points. Replaces `fill`.
-    pub front: Option<(f32, f32)>,
-}
+pub(crate) const LEANING: u32 = 9;
+pub(crate) const SOFT_IMAGE: u32 = 10;
 const ARC: u32 = 4;
 const LINE: u32 = 5;
-
-/// A point of a [`Painter::path`], with the width and color the path has there.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Knot {
-    /// Where it is, in points.
-    pub at: Vec2,
-    /// Width of the path here, in points. It may be zero.
-    pub width: f32,
-    /// Color of the path here.
-    pub color: Color,
-}
-impl Knot {
-    /// Creates a [`Knot`].
-    pub const fn new(at: Vec2, width: f32, color: Color) -> Self {
-        Self { at, width, color }
-    }
-}
 
 /// Handle to an uploaded image. Index 0 is a white pixel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -178,21 +150,66 @@ pub(crate) struct DrawData {
     pub quality: crate::gpu::Quality,
 }
 
+/// Something that was painted, see [`Context::marks`](crate::Context::marks).
+#[cfg(feature = "marks")]
+#[derive(Clone, Debug)]
+pub struct Mark {
+    /// What it is.
+    pub what: Painted,
+    /// Bounds in points.
+    pub rect: Rect,
+    /// Nothing of it shows outside of this.
+    pub clip: Rect,
+    /// Its opacity, from 0 to 1.
+    pub alpha: f32,
+    /// The layer it is in. Only marks of one layer are in the order they were painted.
+    pub layer: usize,
+}
+/// The kinds of a [`Mark`].
+#[cfg(feature = "marks")]
+#[derive(Clone, Debug)]
+pub enum Painted {
+    /// These words.
+    Text(Rc<str>),
+    /// An icon, by its name.
+    Icon(&'static str),
+    /// A fill, a picture or glass.
+    Cover,
+}
+
 #[derive(Default)]
 pub(crate) struct Paint {
+    #[cfg(feature = "marks")]
+    pub marks: Vec<Mark>,
     pub ppp: f32,
     pub layers: Vec<LayerList>,
     pub data: DrawData,
     /// Global material adjustments, from the theme.
     pub glass_tint: f32,
     pub reduce_transparency: bool,
+    pub flat: Option<Color>,
     pub software: bool,
     pub increase_contrast: bool,
+    /// See [`Context::set_negative`](crate::Context::set_negative).
+    pub negative: bool,
+}
+
+/// A grey as bright as the other was dark. Colors stay what they are.
+fn opposite(c: [f32; 4]) -> [f32; 4] {
+    let [r, g, b, a] = c;
+    if r.max(g).max(b) - r.min(g).min(b) > 0.15 {
+        return c;
+    }
+    // A thin veil of black shows more than one of white.
+    let a = if a < 0.3 && r > 0.5 { a * 0.7 } else { a };
+    [1.0 - r, 1.0 - g, 1.0 - b, a]
 }
 
 impl Paint {
     pub fn begin(&mut self, ppp: f32) {
         self.ppp = ppp;
+        #[cfg(feature = "marks")]
+        self.marks.clear();
         for l in &mut self.layers {
             l.shapes.clear();
             l.glasses.clear();
@@ -268,7 +285,10 @@ impl Paint {
 }
 
 /// Marks a shape that does not care which image is bound.
-const ANY_IMAGE: ImageId = ImageId(u32::MAX);
+pub(crate) const ANY_IMAGE: ImageId = ImageId(u32::MAX);
+
+/// The largest corner radius of glass drawn as a plain surface.
+pub(crate) const FLAT_RADIUS: f32 = 8.0;
 
 /// Draws shapes, text, images and glass into one layer. Get one from
 /// [`Ui::painter`](crate::Ui::painter) or
@@ -286,6 +306,50 @@ pub struct Painter<'a> {
     pub opacity: f32,
     /// Inside [`Context::hidden`](crate::Context::hidden): nothing is painted.
     pub(crate) hidden: bool,
+    /// See [`Painter::turned`].
+    pub(crate) turn: f32,
+}
+
+/// How much of a cluster has the second color of [`Painter::text_sung`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Lit {
+    /// All of it, by this much.
+    Part(f32),
+    /// Up to `at`, in points from the left of the layout. The colors blend within `soft` points on
+    /// both sides of it. Where that is negative the text is sung from right to left.
+    Edge {
+        /// Middle of the blend.
+        at: f32,
+        /// Half its width.
+        soft: f32,
+    },
+}
+/// How a cluster looks while it is sung, see [`Painter::text_sung`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sung {
+    /// How much of it is sung.
+    pub lit: Lit,
+    /// How far it rises, in em.
+    pub lift: f32,
+    /// How much larger it is, around `center` on the baseline.
+    pub grow: f32,
+    /// In points from the left of the layout.
+    pub center: f32,
+}
+impl Default for Sung {
+    fn default() -> Self {
+        Self { lit: Lit::Part(0.0), lift: 0.0, grow: 0.0, center: 0.0 }
+    }
+}
+impl Sung {
+    /// The same for a layout that lies `dx` points further to the right and is `size` times as large.
+    pub fn beside(self, dx: f32, size: f32) -> Self {
+        let lit = match self.lit {
+            Lit::Edge { at, soft } => Lit::Edge { at: at - dx, soft },
+            lit => lit,
+        };
+        Self { lit, lift: self.lift / size, center: self.center - dx, grow: self.grow }
+    }
 }
 
 /// How far the edges of a mask fade out, in points. 0 is a hard edge.
@@ -320,16 +384,36 @@ impl Painter<'_> {
             kind: RRECT,
             mask: self.mask,
             power: 2.0,
-            pad: 0.0,
+            turn: 0.0,
         }
     }
 
-    fn push(&mut self, s: ShapeInst, image: ImageId) {
+    #[cfg(feature = "marks")]
+    fn mark(&mut self, what: Painted, rect: Rect, alpha: f32) {
+        self.paint.marks.push(Mark { what, rect, clip: self.clip, alpha, layer: self.layer })
+    }
+
+    fn push(&mut self, mut s: ShapeInst, image: ImageId) {
         if self.hidden || (s.color[3] <= 0.0 && s.color2[3] <= 0.0) {
             return;
         }
+        #[cfg(feature = "marks")]
+        if matches!(s.kind, RRECT | IMAGE | NV12 | SOFT_IMAGE) && s.stroke == 0.0 && s.soft == 0.0 {
+            let [x0, y0, x1, y1] = s.rect.map(|v| v / self.paint.ppp);
+            self.mark(Painted::Cover, Rect { min: vec2(x0, y0), max: vec2(x1, y1) }, s.color[3].max(s.color2[3]));
+        }
+        // Pictures and shadows are the same in light and dark.
+        if self.paint.negative && s.soft == 0.0 && matches!(s.kind, RRECT | GLYPH | ARC | LINE) {
+            (s.color, s.color2) = (opposite(s.color), opposite(s.color2));
+        }
         let e = if s.kind == RRECT { s.soft * 2.5 } else { 0.0 } + s.stroke;
-        let e = if s.kind == crate::liquid::LIQUID { 1e4 } else { e };
+        if matches!(s.kind, RRECT | IMAGE) {
+            s.turn = self.turn
+        }
+        // The near side of a leaning one is larger.
+        let e = if s.kind == LEANING { e + 0.25 * (s.rect[2] - s.rect[0]).max(s.rect[3] - s.rect[1]) } else { e };
+        // The corners of a turned one reach further.
+        let e = if s.turn != 0.0 { e * 1.5 + 0.5 * (s.rect[2] - s.rect[0]).max(s.rect[3] - s.rect[1]) } else { e };
         let c = s.clip;
         let (x0, x1) = (s.rect[0].min(s.rect[2]) - e, s.rect[0].max(s.rect[2]) + e);
         let (y0, y1) = (s.rect[1].min(s.rect[3]) - e, s.rect[1].max(s.rect[3]) + e);
@@ -364,10 +448,20 @@ impl Painter<'_> {
             invert: invert as u32 as f32,
             feather: [f.left * s, f.top * s, f.right * s, f.bottom * s],
             parent: self.mask,
-            pad: [0; 3],
+            soft: 0.,
+            pad: [0; 2],
         };
         self.paint.data.masks.push(m);
         self.paint.data.masks.len() as u32
+    }
+
+    /// Like [`Painter::add_mask`], but fades by `soft` points along the whole
+    /// outline, so that a round shape is as soft everywhere. A [`Feather`]
+    /// only knows the straight sides.
+    pub fn add_soft_mask(&mut self, rect: Rect, corner: impl Into<Corner>, soft: f32) -> u32 {
+        let mask = self.add_mask(rect, corner, false, Feather::default());
+        self.paint.data.masks[mask as usize - 1].soft = soft * self.paint.ppp;
+        mask
     }
 
     /// Runs `f` with `mask` applied to everything it paints.
@@ -402,14 +496,6 @@ impl Painter<'_> {
         self.push(s, ANY_IMAGE);
     }
 
-    /// Draws a body of liquid glass that hangs from the upper edge of the
-    /// window. Only an [`Overlay`](crate::overlay::Overlay) shows it.
-    pub fn liquid(&mut self, liquid: &crate::liquid::Liquid) {
-        let mut s = self.base(liquid.rect, Color::WHITE);
-        liquid.write(&mut s, self.paint.ppp);
-        self.push(s, liquid.picture.unwrap_or(ANY_IMAGE));
-    }
-
     /// Draws the outline of a rectangle, centered on its edge.
     pub fn stroke(&mut self, rect: Rect, corner: impl Into<Corner>, width: f32, color: Color) {
         let mut s = self.base(rect, color);
@@ -426,66 +512,12 @@ impl Painter<'_> {
         self.push(s, ANY_IMAGE);
     }
 
-    /// Like [`Self::shadow`], for a shadow below something opaque. Nothing is
-    /// drawn inside `covered`, where it could not be seen and only cost time.
-    pub fn shadow_around(&mut self, rect: Rect, corner: impl Into<Corner>, softness: f32, color: Color, covered: Rect) {
-        let [x0, y0, x1, y1] = self.px(covered);
-        // Whole pixels, so every pixel belongs to one side only.
-        let (x0, y0, x1, y1) = (x0.ceil(), y0.ceil(), x1.floor(), y1.floor());
-        if self.opacity < 0.999 || x1 - x0 < 64.0 || y1 - y0 < 64.0 {
-            return self.shadow(rect, corner, softness, color);
-        }
-        let mut s = self.base(rect, color);
-        self.round(&mut s, rect, corner.into());
-        s.soft = softness * self.paint.ppp;
-        let clip = s.clip;
-        const FAR: f32 = 1e6;
-        for side in [[-FAR, -FAR, FAR, y0], [-FAR, y1, FAR, FAR], [-FAR, y0, x0, y1], [x1, y0, FAR, y1]] {
-            s.clip = [clip[0].max(side[0]), clip[1].max(side[1]), clip[2].min(side[2]), clip[3].min(side[3])];
-            if s.clip[0] < s.clip[2] && s.clip[1] < s.clip[3] {
-                self.push(s, ANY_IMAGE);
-            }
-        }
-    }
-
     /// Draws a line from `from` to `to` with round ends.
     pub fn line(&mut self, from: Vec2, to: Vec2, width: f32, color: Color) {
         let mut s = self.base(Rect { min: from, max: to }, color);
         s.stroke = (width * 0.5 * self.paint.ppp).max(0.35);
         s.kind = LINE;
         self.push(s, ANY_IMAGE);
-    }
-
-    /// Draws one line through all `knots`, with round ends and joints. Width
-    /// and color run from one to the next. No pixel is covered twice, so the
-    /// line may be translucent or lie under a soft mask.
-    pub fn path(&mut self, knots: &[Knot]) {
-        let ppp = self.paint.ppp;
-        let far = |a: Vec2, b: Vec2| (b - a).length() * ppp > 0.02;
-        let mut start = Vec2::ZERO;
-        let mut i = 0;
-        while i + 1 < knots.len() {
-            // Points in the same place have no direction.
-            let Some(n) = (i + 1..knots.len()).find(|&n| far(knots[i].at, knots[n].at)) else { break };
-            let (a, b) = (knots[i], knots[n]);
-            let after = (n + 1..knots.len()).find(|&k| far(b.at, knots[k].at)).map(|k| knots[k].at);
-            // Two pieces share a joint along the line between them.
-            let end = after.map_or(Vec2::ZERO, |c| {
-                let sum = (b.at - a.at).normalized() + (c - b.at).normalized();
-                if sum.length() > 0.05 { sum.normalized() } else { Vec2::ZERO }
-            });
-            let mut s = self.base(Rect { min: a.at, max: b.at }, a.color);
-            s.color2 = b.color.fade(self.opacity).to_array();
-            s.uv = [start.x, start.y, end.x, end.y];
-            s.radius = [a.width.max(0.) * 0.5 * ppp, b.width.max(0.) * 0.5 * ppp];
-            s.stroke = s.radius[0].max(s.radius[1]);
-            s.pad = 1.0;
-            s.kind = LINE;
-            if s.stroke > 0.0 {
-                self.push(s, ANY_IMAGE);
-            }
-            (start, i) = (end, n);
-        }
     }
 
     /// Draws an arc with round ends around `center`. Angles are in radians,
@@ -538,77 +570,64 @@ impl Painter<'_> {
         self.push(s, image);
     }
 
-    /// Draws an image that spreads out of `origin`. It has come `reach` points
-    /// far and gets opaque over the last `front` points. `drift` bends the
-    /// picture: the phase of the movement and how far it goes.
+    /// Draws an image as a plate that leans in space, by `lean.x` radians around its horizontal axis and
+    /// by `lean.y` around its vertical one, seen from `eye` points away. A positive `lean.x` moves the
+    /// upper edge back, and a positive `lean.y` the right one. A light lies on it, as strong as `glare`,
+    /// that wanders while it leans by up to `most`.
     #[allow(clippy::too_many_arguments)]
-    pub fn image_flood(
+    pub fn leaning(&mut self, rect: Rect, image: ImageId, uv: Rect, tint: Color, lean: Vec2, eye: f32, most: f32, glare: f32) {
+        let mut s = self.base(rect, tint);
+        s.uv = [uv.min.x, uv.min.y, uv.max.x, uv.max.y];
+        s.color2 = [lean.x, lean.y, eye * self.paint.ppp, glare];
+        s.radius = [most, 0.0];
+        s.kind = LEANING;
+        self.push(s, image);
+    }
+
+    /// Draws an image with progressive vertical blur, top dark scrim, and tint fade in one pass
+    /// by sampling its GPU mipmap pyramid with bicubic filtering.
+    ///
+    /// - `tint`: page tint color (`tint.a` is the overall opacity of the drawn image).
+    /// - `base_blur`, `bottom_blur`: uniform and lower-edge blur radii in points.
+    /// - `blur_start`, `tint_start`: normalized vertical positions (`0..1`) where the bottom blur
+    ///   and bottom tint gradient begin.
+    /// - `fade`: uniform blend (`0..1`) toward `tint.rgb`.
+    /// - `scrim_height`, `scrim_alpha`: top darkening gradient height in points and top opacity.
+    #[allow(clippy::too_many_arguments)]
+    pub fn soft_image(
         &mut self,
         rect: Rect,
         image: ImageId,
         uv: Rect,
         tint: Color,
-        origin: Vec2,
-        reach: f32,
-        front: f32,
-        drift: [f32; 2],
+        base_blur: f32,
+        bottom_blur: f32,
+        blur_start: f32,
+        tint_start: f32,
+        fade: f32,
+        scrim_height: f32,
+        scrim_alpha: f32,
     ) {
-        if self.paint.software {
-            // The software renderer has no radial front, so it fades instead.
-            let far = (rect.min - origin).length().max((rect.max - origin).length());
-            let shown = (reach / (far + front)).clamp(0.0, 1.0);
-            return self.image(rect, 0.0, image, uv, tint.fade(shown));
+        if tint.a * self.opacity <= 0.0 {
+            return;
         }
         let ppp = self.paint.ppp;
         let mut s = self.base(rect, tint);
         s.uv = [uv.min.x, uv.min.y, uv.max.x, uv.max.y];
-        s.radius = [origin.x * ppp, origin.y * ppp];
-        s.stroke = reach * ppp;
-        s.soft = front.max(1.0) * ppp;
-        s.color2 = [drift[0], drift[1], 0.0, 0.0];
-        s.kind = FLOOD;
+        s.color2 = [base_blur.max(0.0) * ppp, bottom_blur.max(0.0) * ppp, blur_start, fade.clamp(0.0, 1.0)];
+        s.radius = [scrim_height.max(0.0) * ppp, scrim_alpha.clamp(0.0, 1.0)];
+        s.power = tint_start;
+        s.kind = SOFT_IMAGE;
         self.push(s, image);
     }
 
-    /// Draws an image on a card that turns in space. `tilt` holds the angles in
-    /// radians: `x` nods, `y` turns sideways.
-    pub fn image_tilted(
-        &mut self,
-        rect: Rect,
-        corner: impl Into<Corner>,
-        image: ImageId,
-        uv: Rect,
-        tint: Color,
-        tilt: Vec2,
-    ) {
-        if self.paint.software {
-            return self.image(rect, corner, image, uv, tint);
-        }
-        let mut s = self.base(rect, tint);
-        self.round(&mut s, rect, corner.into());
-        s.uv = [uv.min.x, uv.min.y, uv.max.x, uv.max.y];
-        s.color2 = [tilt.x, tilt.y, 0.0, 0.0];
-        // Only widens the area that gets redrawn: a near edge grows.
-        s.soft = 0.12 * rect.width().max(rect.height()) * self.paint.ppp;
-        s.kind = TILT;
-        self.push(s, image);
-    }
-
-    /// Draws a whole image turned by `angle` radians around its middle.
-    pub fn image_rolled(&mut self, rect: Rect, image: ImageId, tint: Color, angle: f32) {
-        let whole = Rect { min: Vec2::ZERO, max: Vec2::splat(1.0) };
-        if self.paint.software {
-            return self.image(rect, 0.0, image, whole, tint);
-        }
-        let mut s = self.base(rect, tint);
-        self.round(&mut s, rect, Corner::Circular(0.0));
-        s.uv = [0.0, 0.0, 1.0, 1.0];
-        // The last number leaves out the light on the edge of a card.
-        s.color2 = [0.0, 0.0, angle, 1.0];
-        // Only widens the area that gets redrawn: a corner sticks out.
-        s.soft = 0.5 * rect.width().max(rect.height()) * self.paint.ppp;
-        s.kind = TILT;
-        self.push(s, image);
+    /// Turns the fills, gradients, outlines, shadows and images that `f` paints
+    /// by `angle` radians to the right, each around its own center. The clip
+    /// and the masks stay where they are, and so does everything else.
+    pub fn turned(&mut self, angle: f32, f: impl FnOnce(&mut Painter)) {
+        let old = std::mem::replace(&mut self.turn, angle);
+        f(self);
+        self.turn = old
     }
 
     /// Draws laid out text with its top left corner at `position`.
@@ -626,36 +645,19 @@ impl Painter<'_> {
         scale: f32,
         origin: Vec2,
     ) {
-        self.text_scaled_fill(position, layout, [color; 2], scale, origin, |_| (0.0, 0.0));
+        self.text_sung(position, layout, [color; 2], scale, origin, |_| Sung::default());
     }
 
-    /// Fills text downwards from the first color to the second. The callback
-    /// takes a cluster's UTF-8 byte offset and returns (fraction, lift in em).
-    /// Glyphs on each baseline share the same vertical coordinate system.
-    pub fn text_scaled_fill(
+    /// Text that turns from the first color into the second while it is sung. `look` takes the
+    /// UTF-8 offset of a cluster.
+    pub fn text_sung(
         &mut self,
         position: Vec2,
         layout: &Rc<TextLayout>,
         colors: [Color; 2],
         scale: f32,
         origin: Vec2,
-        progress: impl Fn(usize) -> (f32, f32),
-    ) {
-        self.text_kinetic(position, layout, colors, scale, origin, |byte| {
-            let (fill, lift) = progress(byte);
-            Ink { fill, lift, ..Ink::default() }
-        })
-    }
-
-    /// Like [`Self::text_scaled_fill`], for text whose words also change size.
-    pub fn text_kinetic(
-        &mut self,
-        position: Vec2,
-        layout: &Rc<TextLayout>,
-        colors: [Color; 2],
-        scale: f32,
-        origin: Vec2,
-        ink: impl Fn(usize) -> Ink,
+        look: impl Fn(usize) -> Sung,
     ) {
         let (pos, l, c, about) = (position, layout, colors[0], origin);
         if self.hidden || c.a.max(colors[1].a) * self.opacity <= 0.002 {
@@ -664,10 +666,7 @@ impl Painter<'_> {
         let ppp = self.paint.ppp;
         let moving = (scale - 1.0).abs() > 1e-3;
         let want = l.font_size * ppp * scale;
-        // Without a GPU, growing text is scaled from fewer sizes: cutting new
-        // letters for every frame would take longer than the frame lasts.
-        let grid = if self.paint.software { 3.0 } else { 0.5 };
-        let px = if moving { (want / grid).round().max(1.0) * grid } else { l.font_size * ppp };
+        let px = if moving { (want * 2.0).round().max(2.0) * 0.5 } else { l.font_size * ppp };
         let residual = if moving { want / px } else { 1.0 };
         let about_px = about * ppp;
         // Text wholly outside the clip is not rasterized at all, and glyphs
@@ -679,10 +678,12 @@ impl Painter<'_> {
         if !bounds.expand(margin).intersects(&clip) {
             return;
         }
+        #[cfg(feature = "marks")]
+        self.mark(Painted::Text(l.text.clone()), bounds, c.a.max(colors[1].a) * self.opacity);
         let near = clip.expand(margin);
-        // Middle of the word that is being looked at, in layout points.
-        let mut word: Option<(usize, f32, f32)> = None;
-        for (n, g) in l.glyphs.iter().enumerate() {
+        // From points in the layout to pixels on the screen.
+        let across = |x: f32| (about.x + (pos.x + x - about.x) * scale) * ppp;
+        for g in &l.glyphs {
             let at_pt = about + (pos + g.pos - about) * scale;
             if !near.contains(at_pt) {
                 continue;
@@ -697,51 +698,39 @@ impl Painter<'_> {
             let Some((e, o)) = self.text.glyph(g, px, at) else { continue };
             // Shift the already rasterized quad, keeping kerning, joins and
             // atlas keys unchanged as a cluster rises and settles.
-            let Ink { fill, lift, grow, word: number, tint, front } = ink(g.start);
-            let second = tint.unwrap_or(colors[1]);
-            // Where the light from the left ends, scaled like the letters.
-            let mut reach = front.map(|(x, soft)| ((about.x + (pos.x + x - about.x) * scale) * ppp, soft * scale * ppp));
-            let rise = lift * want;
+            let sung = look(g.start);
             let mut min = if moving { at + (o - at + e.offset) * residual } else { o + e.offset };
-            min.y -= rise;
             let mut max = min + e.size * residual;
-            let mut edge = at.y - rise + (fill * 1.26 - 0.92) * want;
-            if grow != 0.0 {
-                if word.is_none_or(|(w, line, _)| w != number || line != g.pos.y) {
-                    let rest = &l.glyphs[n..];
-                    let same = |o: &crate::text::Glyph| ink(o.start).word == number && o.pos.y == g.pos.y;
-                    let count = rest.iter().take_while(|o| same(o)).count().max(1);
-                    let end = rest
-                        .get(count)
-                        .filter(|o| o.pos.y == g.pos.y)
-                        .map_or(rest[count - 1].pos.x + l.font_size * 0.5, |o| o.pos.x);
-                    word = Some((number, g.pos.y, (g.pos.x + end) * 0.5));
-                }
-                let middle = vec2(word.map_or(g.pos.x, |w| w.2), g.pos.y - l.font_size * 0.34);
-                let pivot = (about + (pos + middle - about) * scale) * ppp - vec2(0.0, rise);
-                let k = 1.0 + grow;
-                min = pivot + (min - pivot) * k;
-                max = pivot + (max - pivot) * k;
-                edge = pivot.y + (edge - pivot.y) * k;
-                if let Some((x, _)) = &mut reach {
-                    *x = pivot.x + (*x - pivot.x) * k;
-                }
+            if sung.grow != 0.0 {
+                let about = vec2(across(sung.center), at.y);
+                (min, max) = (min + (min - about) * sung.grow, max + (max - about) * sung.grow);
             }
+            min.y -= sung.lift * want;
+            max.y -= sung.lift * want;
             let mut s = self.base(Rect::default(), c);
             s.rect = [min.x, min.y, max.x, max.y];
             s.uv = e.uv;
             s.kind = if e.color { SPRITE } else { GLYPH };
-            if let Some((x, soft)) = reach.filter(|_| !e.color) {
-                // A negative feather tells the shader to go from the left.
-                s.radius = [x, -soft.max(1.0)];
-                s.color2 = second.fade(self.opacity).to_array();
-            } else if fill >= 1.0 {
-                s.color = second.fade(self.opacity).to_array();
-            } else if fill > 0.0 && !e.color {
-                // Glyphs don't use corner radii. Store the edge and its
-                // feather in pixels so no extra text pass or mask is needed.
-                s.radius = [edge, (0.15 * want).max(1.0)];
-                s.color2 = second.fade(self.opacity).to_array();
+            match sung.lit {
+                Lit::Part(part) if part > 0.0 => {
+                    s.color = colors[0].lerp(colors[1], part.min(1.0)).fade(self.opacity).to_array();
+                }
+                Lit::Part(_) => (),
+                Lit::Edge { at, soft } => {
+                    let (x, reach) = (across(at), (soft.abs() * scale * ppp).max(0.5));
+                    // On the left is what was sung, from right to left it is the other way round.
+                    let [left, right] = if soft < 0.0 { colors } else { [colors[1], colors[0]] };
+                    let pick = |c: Color| c.fade(self.opacity).to_array();
+                    if x - reach >= max.x || e.color && x >= (min.x + max.x) * 0.5 {
+                        s.color = pick(left);
+                    } else if x + reach <= min.x || e.color {
+                        s.color = pick(right);
+                    } else {
+                        // Glyphs don't use corner radii, so the edge and half its width go there.
+                        (s.color, s.color2) = (pick(right), pick(left));
+                        s.radius = [x, reach];
+                    }
+                }
             }
             self.push(s, ANY_IMAGE);
         }
@@ -758,6 +747,8 @@ impl Painter<'_> {
         if self.hidden || !Rect::from_center_size(center, Vec2::splat(size)).intersects(&self.clip) {
             return;
         }
+        #[cfg(feature = "marks")]
+        self.mark(Painted::Icon(icon.name()), Rect::from_center_size(center, Vec2::splat(size)), color.a * self.opacity);
         let c = color;
         let want = size * self.paint.ppp;
         // Even pixel sizes; small residual scale while animating.
@@ -770,6 +761,33 @@ impl Painter<'_> {
         }
         let mut s = self.base(Rect::default(), c);
         s.rect = [min.x, min.y, min.x + want, min.y + want];
+        s.uv = e.uv;
+        s.kind = GLYPH;
+        self.push(s, ANY_IMAGE);
+    }
+
+    /// [`Icon::Shuffle`] while its arrows go forward once and the next ones take their place, from 0
+    /// to 1. At both ends it looks like the icon.
+    pub fn shuffle(&mut self, center: Vec2, size: f32, part: f32, color: Color) {
+        use crate::icon::shuffle;
+        let step = (part.clamp(0.0, 1.0) * shuffle::STEPS as f32).round() as u32;
+        if step == 0 || step == shuffle::STEPS {
+            return self.icon(center, size, Icon::Shuffle, color);
+        }
+        if self.hidden || !Rect::from_center_size(center, Vec2::splat(size * 1.4)).intersects(&self.clip) {
+            return;
+        }
+        // The same grid as that of the icon, so that nothing jumps when it stops.
+        let want = size * self.paint.ppp;
+        let px = ((want / 2.0).round() * 2.0).max(4.0);
+        let Some(e) = self.text.arrows(step, px as u32) else { return };
+        let mut min = center * self.paint.ppp - Vec2::splat(want * 0.5);
+        if (want - px).abs() < 0.51 {
+            min = vec2(min.x.round(), min.y.round());
+        }
+        let around = shuffle::margin(px as u32) as f32 * want / px;
+        let mut s = self.base(Rect::default(), color);
+        s.rect = [min.x - around, min.y - around, min.x + want + around, min.y + want + around];
         s.uv = e.uv;
         s.kind = GLYPH;
         self.push(s, ANY_IMAGE);
@@ -797,11 +815,48 @@ impl Painter<'_> {
         self.opacity = opacity;
     }
 
+    /// Glass as a plain surface, see [`Theme::flat`](crate::Theme::flat).
+    fn flat_glass(&mut self, g: &Glass, face: Color) {
+        const RADIUS: f32 = FLAT_RADIUS;
+        let m = &g.material;
+        let there = g.presence * g.opacity;
+        // A lens only bends what is painted already. Without a color of its own nothing is left of it.
+        let lens = m.glass_tint_response < 0.1;
+        for sh in &g.shapes {
+            let tint = sh.tint.or(m.tint);
+            let color = match tint {
+                Some(t) if lens => t.alpha(1.0),
+                Some(t) => face.lerp(t.alpha(1.0), t.a),
+                None if lens => continue,
+                None => face,
+            };
+            let corner = match sh.corner {
+                Corner::Radius(r) => Corner::Radius(r.min(RADIUS)),
+                corner => corner,
+            };
+            // Controls lie flat, only what floats over the content casts a shadow.
+            if m.shadow > 0.2 {
+                let under = sh.rect.translate(vec2(0.0, m.shadow_y * 0.5));
+                self.shadow(under, corner, m.shadow_radius, Color::black(0.5 * there));
+            }
+            self.fill(sh.rect, corner, color.fade(there));
+        }
+    }
+
     /// Paints a glass element. It bends and blurs everything painted before
     /// it, on this layer and below.
     pub fn glass(&mut self, g: &Glass) {
-        if self.hidden || g.presence <= 0.001 || g.shapes.is_empty() || self.opacity <= 0.001 {
+        if self.hidden || g.presence.min(g.opacity) <= 0.001 || g.shapes.is_empty() || self.opacity <= 0.001 {
             return;
+        }
+        if let Some(face) = self.paint.flat {
+            return self.flat_glass(g, face);
+        }
+        #[cfg(feature = "marks")]
+        if !self.paint.software {
+            for sh in &g.shapes {
+                self.mark(Painted::Cover, sh.rect, g.presence.min(g.opacity) * self.opacity);
+            }
         }
         let s = self.paint.ppp;
         let m: &Material = &g.material;
@@ -813,8 +868,9 @@ impl Painter<'_> {
                 let lens = m.glass_tint_response < 0.1 || m.blur <= 0.01;
                 let opacity = if lens { 0.10 } else if self.paint.reduce_transparency { 1.0 } else { 0.80 };
                 let tint = sh.tint.or(m.tint).unwrap_or(base.alpha(opacity));
-                self.fill(sh.rect, sh.corner, tint.fade(g.presence));
-                self.stroke(sh.rect, sh.corner, 1.0, Color::white(0.25*g.presence));
+                let there = g.presence * g.opacity;
+                self.fill(sh.rect, sh.corner, tint.fade(there));
+                self.stroke(sh.rect, sh.corner, 1.0, Color::white(0.25 * there));
             }
             return;
         }
@@ -835,13 +891,16 @@ impl Painter<'_> {
             let tint = sh.tint.or(m.tint).unwrap_or(Color::TRANSPARENT);
             // Do not let a missing tint drag neighbours towards black.
             let tint = if tint.a <= 0.0 { m.tint.unwrap_or(Color::WHITE).alpha(0.0) } else { tint };
+            // The white thumbs of switches and sliders are white on light surfaces too.
+            let thumb = tint.luma() > 0.9;
+            let tint = if self.paint.negative && !thumb { opposite(tint.to_array()) } else { tint.to_array() };
             self.paint.data.gshapes.push(GShapeInst {
                 center: [c.x * s, c.y * s],
                 half: [size.x * 0.5 * s, size.y * 0.5 * s],
                 radius: [rad.x * s, rad.y * s],
                 power: n,
                 pad: 0.0,
-                tint: tint.to_array(),
+                tint,
             });
         }
         // The curved part cannot be wider than the element, and the bend scales
@@ -851,7 +910,7 @@ impl Painter<'_> {
         let depth = m.depth * k;
         let refraction = m.refraction * k.max(0.35) * presence;
 
-        let d = g.darkness;
+        let d = if self.paint.negative { 1.0 - g.darkness } else { g.darkness };
         let mut lo = lerp(m.light_range.0, m.dark_range.0, d);
         let mut hi = lerp(m.light_range.1, m.dark_range.1, d);
         let solid = (solid_ui * 0.9).max(frost * 0.72);
@@ -866,6 +925,9 @@ impl Painter<'_> {
             hi = lerp(hi, lerp(1.0, 0.18, d), solid);
         }
         let blur = m.blur * (1.0 + frost * 1.5) * (1.0 - 0.62 * clear) + 12.0 * solid_ui;
+        let veil = m.veil * (1.0 - smoothstep(0.0, VEIL_BLUR, blur));
+        lo = lerp(lo, lerp(0.94, 0.09, d), veil);
+        hi = lerp(hi, lerp(1.0, 0.17, d), veil);
         let bounds = g.bounds();
         let grow = m.shadow_radius * 2.0 + m.shadow_y.abs() + 3.0;
         let shadow = (m.shadow * (1.0 + g.shadow_boost)).min(0.6);
@@ -915,6 +977,7 @@ impl Painter<'_> {
             glow: glow * presence,
             glow_radius: glow_radius * s,
             interior: [0.0; 4],
+            gone: [1.0 - g.opacity, 0.0, 0.0, 0.0],
         };
         let l = &mut self.paint.layers[self.layer];
         l.order.push((true, l.glasses.len() as u32, ImageId(0)));

@@ -10,10 +10,8 @@ use std::{
 use updater::{update_primary, update_secondary, CURRENT_VERSION};
 
 mod drives;
-pub use drives::check_space;
 pub(crate) mod install;
-mod launcher;
-pub mod patch;
+pub(crate) use install::{downloads_dir, same_target};
 
 static INSTALLED: OnceLock<bool> = OnceLock::new();
 
@@ -41,16 +39,6 @@ pub fn handoff(ctx: &mut Context, child: &mut Option<Child>) {
 
 pub fn startup() -> Option<Result<(), String>> {
     let exe = std::env::current_exe().ok()?;
-    if patch::is_launcher(&exe) {
-        crate::i18n::set(crate::i18n::Language::detect());
-        return Some(launcher::run_window(false));
-    }
-    // Shows the window of the launcher without installing anything.
-    #[cfg(debug_assertions)]
-    if std::env::args_os().any(|a| a == "--launcher-demo") {
-        crate::i18n::set(crate::i18n::Language::detect());
-        return Some(launcher::run_window(true));
-    }
     let arg = std::env::args_os().nth(1);
     let remove = arg.as_deref() == Some("--uninstall".as_ref());
     let from_player = arg.as_deref() == Some("--install".as_ref());
@@ -63,8 +51,8 @@ pub fn startup() -> Option<Result<(), String>> {
         let _ = INSTALLED.set(install::sync_version(&exe));
         return None;
     }
-    crate::i18n::set(crate::i18n::Language::detect());
-    let existing = install::registered();
+    // A copy on a drive that is gone can be neither updated nor removed, so Setup starts afresh.
+    let existing = install::registered().filter(|exe| exe.parent().is_some_and(Path::is_dir));
     if remove && !install::installed(&exe) {
         return Some(Err(tr("Rustify is not installed here.").into()));
     }
@@ -88,7 +76,7 @@ pub fn startup() -> Option<Result<(), String>> {
                 tr("Rustify Setup")
             }
             .into(),
-            icon: Some(chrome::app_icon()),
+            icon: Some(crate::icons::AppIcon::default().picture(64)),
             size: (610., 506.),
             min_size: (562., 478.),
             low_power: true,
@@ -108,6 +96,7 @@ struct Setup {
     glow: Option<ImageId>,
     since: Option<f64>,
     task: Option<mpsc::Receiver<Result<(), String>>>,
+    browsing: Option<mpsc::Receiver<Option<String>>>,
     finishing: bool,
     started: f64,
     drives: drives::Picker,
@@ -137,7 +126,36 @@ impl Setup {
         ctx.request_repaint();
     }
 
+    fn browse(&mut self) {
+        use rust_glass::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if self.browsing.is_some() {
+            return;
+        }
+        let owner = match self.window.as_ref().and_then(|w| w.window_handle().ok()).map(|h| h.as_raw()) {
+            Some(RawWindowHandle::Win32(raw)) => raw.hwnd.get(),
+            _ => 0,
+        };
+        let (tx, rx) = mpsc::channel();
+        self.browsing = Some(rx);
+        std::thread::spawn(move || tx.send(native::pick_folder_over(owner)));
+    }
+
     fn poll(&mut self, ctx: &mut Context) {
+        match self.browsing.as_ref().map(|rx| rx.try_recv()) {
+            Some(Err(mpsc::TryRecvError::Empty)) => ctx.request_repaint_after(Duration::from_millis(50)),
+            Some(selected) => {
+                self.browsing = None;
+                if let Ok(Some(selected)) = selected {
+                    let mut path = PathBuf::from(selected);
+                    if path.file_name().is_none_or(|n| !n.eq_ignore_ascii_case("Rustify")) {
+                        path.push("Rustify");
+                    }
+                    self.dir = path.display().to_string();
+                    self.error.clear();
+                }
+            }
+            None => {}
+        }
         let Some(rx) = &self.task else { return };
         if !ctx.theme.reduce_motion && ctx.time - self.started < 0.42 {
             ctx.request_repaint();
@@ -194,10 +212,12 @@ impl Setup {
                 MUTED,
             );
         } else {
-            ui.in_rect("path", sub(a, 0., 175., w - 112., 42.), |ui| {
+            let browse = button_width(ui, tr("Browse…"), 14., 32., 102.).min(w * 0.5);
+            let field = w - browse - 10.;
+            ui.in_rect("path", sub(a, 0., 175., field, 42.), |ui| {
                 let prev = ui.ctx.theme.body_size;
                 ui.ctx.theme.body_size = 13.5;
-                let changed = ui.add(TextEdit::new(&mut self.dir).width(w - 112.)).changed;
+                let changed = ui.add(TextEdit::new(&mut self.dir).width(field)).changed;
                 ui.ctx.theme.body_size = prev;
                 if changed {
                     self.error.clear();
@@ -206,26 +226,21 @@ impl Setup {
             if pill(
                 ui,
                 "browse",
-                sub(a, w - 102., 175., 102., 40.),
+                sub(a, w - browse, 175., browse, 40.),
                 tr("Browse…"),
                 None,
                 false,
             ) {
-                if let Some(selected) = native::pick_folder() {
-                    let mut path = PathBuf::from(selected);
-                    if path
-                        .file_name()
-                        .is_none_or(|n| !n.eq_ignore_ascii_case("Rustify"))
-                    {
-                        path.push("Rustify");
-                    }
-                    self.dir = path.display().to_string();
-                    self.error.clear();
-                }
+                self.browse();
+                ui.ctx.request_repaint();
             }
         }
-        ui.in_rect("desktop", sub(a, 0., 234., w, 32.), |ui| {
-            ui.checkbox(&mut self.desktop, tr("Create a desktop shortcut"));
+        // Next to the drive there is not much room for its label.
+        let (label, room) = (tr("Create a desktop shortcut"), w - 234.);
+        let style = TextStyle::new(ui.ctx.theme.body_size).wrap(room - 31.);
+        let high = ui.layout_text(label, &style).size.y.max(28.);
+        ui.in_rect("desktop", sub(a, 0., (248. - high * 0.5).round(), room, high), |ui| {
+            ui.add(Checkbox::new(&mut self.desktop, label).width(room));
         });
         self.drives.button(
             ui,
@@ -258,7 +273,7 @@ impl Setup {
         };
         welcome_header(ui, title, &subtitle, t, busy);
         if self.remove {
-            center(
+            center_snug(
                 ui,
                 sub(a, 0., 165., w, 32.),
                 tr("Your music, account and preferences will stay on this PC."),
@@ -266,7 +281,7 @@ impl Setup {
                 Weight::Medium,
                 WHITE,
             );
-            center(
+            center_snug(
                 ui,
                 sub(a, 0., 201., w, 26.),
                 &self.dir,
@@ -283,7 +298,7 @@ impl Setup {
             } else {
                 tr("Installing Rustify…")
             };
-            center(
+            center_snug(
                 ui,
                 sub(a, 0., 265., w, 32.),
                 msg,
@@ -297,13 +312,13 @@ impl Setup {
             return;
         }
         if !self.error.is_empty() {
-            center(
+            center_snug(
                 ui,
                 sub(a, 0., 273., w, 29.),
                 &self.error,
                 14.,
                 Weight::Medium,
-                DANGER,
+                PINK,
             );
         }
         let label = if self.remove {
@@ -313,8 +328,8 @@ impl Setup {
         } else {
             tr("Install")
         };
-        let primary = sub(a, 142., 306., w - 142., 58.);
-        if update_secondary(ui, sub(a, 0., 306., 130., 58.), tr("Cancel")) {
+        let (secondary, primary) = updater::two_buttons(ui, a, tr("Cancel"));
+        if update_secondary(ui, secondary, tr("Cancel")) {
             ui.ctx.host_commands.push(HostCommand::Close);
         }
         if update_primary(ui, primary, label, false, 0., false) {
@@ -337,9 +352,11 @@ impl App for Setup {
     fn setup(&mut self, ctx: &mut Context) {
         ctx.theme.dark = true;
         ctx.theme.body_size = 15.;
+        ctx.theme.scroll_bars = false;
         ctx.theme.control_height = 40.;
         ctx.theme.accent = Color::hex(0x518fff);
-        ctx.theme.focus_ring = true;
+        load_fonts(ctx);
+        fonts(ctx, Skin::Glass);
         ctx.quality = Quality::Reduced;
         self.glow = Some(glow(ctx));
         if !self.remove {
@@ -352,7 +369,7 @@ impl App for Setup {
         if self.task.is_none() && ctx.input.take_key(Key::Escape) {
             ctx.host_commands.push(HostCommand::Close);
         }
-        background(ctx, self.glow.unwrap(), look::GLOW);
+        background(ctx, self.glow.unwrap(), 0x8056fa);
         let now = ctx.time;
         let t = if ctx.theme.reduce_motion {
             1.
@@ -370,6 +387,38 @@ impl App for Setup {
         if let Some(window) = &self.window {
             chrome::controls(ctx, window);
         }
+    }
+}
+
+#[cfg(all(test, feature = "lab"))]
+#[test]
+#[ignore = "needs a GPU"]
+fn audit_of_the_setup() {
+    use rust_glass::{headless::Headless, input::Event as E};
+    struct Preview(updater::News, ImageId);
+    impl App for Preview {
+        fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
+            background(ctx, self.1, 0x8364ff);
+            self.0.show(ctx);
+        }
+    }
+    for name in ["install", "again", "remove", "error", "updated"] {
+        crate::lab::walk::audit::screen_in_all_languages(&format!("setup-{name}"), || {
+            let mut host = Headless::new(610, 506, 1.).unwrap();
+            host.ctx.set_accessibility(true);
+            let mut app = Setup { dir: r"C:\Users\Listener\AppData\Local\Programs\Rustify".into(), desktop: true, drives: drives::Picker::preview(), existing: name == "again", remove: name == "remove", ..Default::default() };
+            if name == "error" {
+                app.error = tr("Installed. Couldn’t start Rustify. Try the Start menu.").into()
+            }
+            app.setup(&mut host.ctx);
+            if name == "updated" {
+                host.settle(&mut Preview(updater::News::default(), app.glow.unwrap()), 1.)
+            } else {
+                host.step(&mut app, 0.02, &[E::Focus(true)]);
+                host.settle(&mut app, 0.8)
+            }
+            host
+        })
     }
 }
 
@@ -456,7 +505,7 @@ fn setup_screens() {
     struct Preview(updater::News, ImageId, bool);
     impl App for Preview {
         fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
-            background(ctx, self.1, look::GLOW);
+            background(ctx, self.1, 0x8364ff);
             self.2 = self.0.show(ctx);
         }
     }

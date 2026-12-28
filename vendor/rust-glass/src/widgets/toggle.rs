@@ -1,7 +1,6 @@
 //! Switch.
 
 use crate::accessibility::{Action, Role};
-use crate::animation::Tuning;
 use crate::color::Color;
 use crate::context::{Cursor, Response, Sense};
 use crate::geometry::{Rect, vec2};
@@ -9,7 +8,7 @@ use crate::input::Key;
 use crate::material::Corner;
 use crate::text::TextStyle;
 use crate::ui::{Ui, Widget};
-use crate::widgets::thumb::{load_thumb, store_thumb, thumb_glass, thumb_rect};
+use crate::widgets::thumb::{FOLLOW, TRAVEL, load_thumb, store_thumb, thumb_glass, thumb_rect};
 
 /// On and off.
 pub struct Toggle<'a> {
@@ -45,8 +44,9 @@ impl<'a> Toggle<'a> {
 impl Widget for Toggle<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let k = self.scale;
-        let size = vec2(60.0, 27.0) * k;
-        let rest = vec2(36.0, 23.0) * k;
+        let flat = ui.ctx.theme.flat.is_some();
+        let size = if flat { vec2(42.0, 24.0) } else { vec2(60.0, 27.0) } * k;
+        let rest = if flat { vec2(20.0, 20.0) } else { vec2(36.0, 23.0) } * k;
         let lifted = vec2(52.0, 35.0) * k;
         let st = TextStyle::new(ui.ctx.theme.body_size);
         let text = (!self.label.is_empty()).then(|| ui.layout_text(self.label, &st));
@@ -58,7 +58,7 @@ impl Widget for Toggle<'_> {
         let track = Rect::from_min_size(vec2(rect.max.x - size.x, rect.center().y - size.y * 0.5), size)
             .snap(ui.ctx.pixels_per_point);
         let mut r = ui.interact(id, rect, Sense::Drag);
-        ui.ctx.focusable(id);
+        ui.focusable(id);
         if r.hovered {
             ui.ctx.cursor = Cursor::Pointer;
         }
@@ -66,11 +66,11 @@ impl Widget for Toggle<'_> {
         let ox = track.min.x;
         let x0 = pad + rest.x * 0.5;
         let x1 = track.width() - pad - rest.x * 0.5;
-        let mut d = load_thumb(ui.ctx, id);
+        let mut d = load_thumb(ui.ctx, id, (x0, x1), 2);
         let before = *self.on;
         let drag = d.drag(ui.ctx, &r, ox, x0..=x1, 5.0 * k, 1.0);
         let mid = (x0 + x1) * 0.5;
-        if r.released {
+        if r.released && !ui.ctx.input.canceled {
             *self.on = drag.drop_x.map_or(!before, |x| x > mid);
         }
         if (r.focused && (ui.ctx.input.take_key(Key::Space) || ui.ctx.input.take_key(Key::Enter)))
@@ -87,45 +87,25 @@ impl Widget for Toggle<'_> {
         if r.changed && d.lift.value < 0.3 {
             d.lift.value = 0.31;
         }
-        let follow =
-            if drag.held.is_some() && drag.moving { Tuning::new(0.14, 0.9) } else { Tuning::new(0.32, 0.80) };
+        let follow = if drag.held.is_some() && drag.moving { FOLLOW } else { TRAVEL };
         let f = d.step(ui.ctx, target, follow, r.held, rest, lifted);
         store_thumb(ui.ctx, id, d);
 
         let t = ((d.pos.value - x0) / (x1 - x0)).clamp(0.0, 1.0);
         let off = ui.surface.strong_fill_color();
+        // A white knob would be lost on white.
         let knob = ui.surface.thumb_color();
+        let knob = if self.tint.luma() > 0.9 { knob.lerp(Color::hex(0x1c1c1e), t) } else { knob };
         let thumb = thumb_rect(ui.ctx, vec2(ox + d.pos.value, track.center().y), &f);
         let glass = thumb_glass(ui.ctx, thumb, &f, knob, k);
         let tc = ui.surface.text_color();
-        // Switching on sends a single ring outwards.
-        let flipped = id.with("flipped");
-        if r.changed {
-            let at = if *self.on { ui.ctx.time } else { f64::NEG_INFINITY };
-            ui.ctx.set(flipped, at);
-        }
-        let now = ui.ctx.time;
-        let ring = ui.ctx.try_get::<f64>(flipped).map_or(1.0, |at| ((now - at) / 0.55).min(1.0) as f32);
-        let ring = if ui.ctx.theme.reduce_motion { 1.0 } else { ring };
-        if ring < 1.0 {
-            ui.ctx.request_repaint();
-        }
         let on_c = self.tint;
         let mut p = ui.painter();
         if let Some(l) = &text {
             p.text(vec2(rect.min.x, rect.center().y - l.size.y * 0.5), l, tc);
         }
         p.fill(track, Corner::Capsule, off);
-        if t > 0.0 {
-            // The thumb pours the color out behind it.
-            let edge = (ox + d.pos.value + rest.x * 0.5 + pad).min(track.max.x);
-            let poured = Rect { min: track.min, max: vec2(edge, track.max.y) };
-            p.fill(poured, Corner::Capsule, on_c.fade((t * 5.0).min(1.0)));
-        }
-        if ring < 1.0 {
-            let out = 1.0 - (1.0 - ring).powi(3);
-            p.stroke(track.expand(9.0 * k * out), Corner::Capsule, 2.0 * (1.0 - out) + 0.3, on_c.fade(0.7 * (1.0 - ring)));
-        }
+        p.fill(track, Corner::Capsule, on_c.fade(t));
         p.glass(&glass);
         ui.focus_ring(id, track, Corner::Capsule);
         r

@@ -24,11 +24,8 @@ impl ToastState {
 }
 
 pub(crate) fn show_toasts(ctx: &mut Context) {
-    let held = ctx.toasts_held();
-    let (mut list, waiting): (Vec<_>, Vec<_>) =
-        ctx.take_toasts().into_iter().partition(|t| !held || t.born.is_some());
+    let mut list = ctx.take_toasts();
     if list.is_empty() {
-        ctx.put_toasts(waiting);
         return;
     }
     let layer = ctx.layer(Id::new("toasts"), Order::Toast);
@@ -46,7 +43,7 @@ pub(crate) fn show_toasts(ctx: &mut Context) {
         }
         let age = now - t.born.unwrap_or(now);
         let show = age < 2.6 && i + 4 > n;
-        let tune = ctx.tuning(if show { Tuning::new(0.46, 0.70) } else { Tuning::new(0.30, 1.0) });
+        let tune = ctx.tuning(if show { Tuning::APPEAR } else { Tuning::LEAVE });
         moving |= t.t.step(show as u32 as f32, tune, ctx.dt);
         moving |= t.y.step_within(y, ctx.tuning(Tuning::SMOOTH), ctx.dt, POINTS);
         if show {
@@ -87,23 +84,5 @@ pub(crate) fn show_toasts(ctx: &mut Context) {
         }
         p.text(vec2(x + iw, r.center().y - l.size.y * 0.5), &l, c.fade(k));
     }
-    list.extend(waiting);
     ctx.put_toasts(list);
-}
-
-#[test]
-fn a_held_message_waits_and_then_shows_in_full() {
-    let mut ctx = Context::new();
-    ctx.toast(None, "Hello");
-    let mut frame = |time: f64, hold: bool| {
-        ctx.begin_frame(vec2(800.0, 600.0), 1.0, time, &[]);
-        if hold {
-            ctx.hold_toasts();
-        }
-        ctx.end_frame();
-        ctx.toasts.first().map(|t| t.born)
-    };
-    assert_eq!(frame(0.0, true), Some(None));
-    assert_eq!(frame(5.0, true), Some(None));
-    assert_eq!(frame(5.1, false), Some(Some(5.1)));
 }

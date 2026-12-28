@@ -1,13 +1,16 @@
-use super::{SpotifyError, StoredSession};
+use super::SpotifyError;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
 use ring::rand::{SecureRandom, SystemRandom};
 use security_framework::passwords::{generic_password, set_generic_password, PasswordOptions};
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io;
 use zeroize::Zeroizing;
 
-const SERVICE: &str = "com.rustify.Rustify";
+const SERVICE: &str = match crate::user_data::OWN_NAME {
+    Some(name) => name,
+    None => "com.rustify.Rustify",
+};
 #[cfg(not(test))]
 const ACCOUNT: &str = "session-key-v1";
 const AAD: &[u8] = b"rustify-session-keychain-v1";
@@ -16,17 +19,17 @@ const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
 
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
-enum SessionFile {
+enum PrivateFile<T> {
     Protected {
         keychain_v1: String,
     },
     #[serde(skip_serializing)]
-    Legacy(StoredSession),
+    Legacy(T),
 }
 
-pub(super) fn encode(session: &StoredSession) -> Result<Vec<u8>, SpotifyError> {
+pub(super) fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, SpotifyError> {
     let key = load_key(true)?;
-    let mut buffer = Zeroizing::new(serde_json::to_vec(session)?);
+    let mut buffer = Zeroizing::new(serde_json::to_vec(value)?);
     let mut nonce_bytes = [0u8; NONCE_LEN];
     SystemRandom::new()
         .fill(&mut nonce_bytes)
@@ -44,15 +47,15 @@ pub(super) fn encode(session: &StoredSession) -> Result<Vec<u8>, SpotifyError> {
     payload.extend_from_slice(&nonce_bytes);
     payload.extend_from_slice(&buffer);
 
-    Ok(serde_json::to_vec(&SessionFile::Protected {
+    Ok(serde_json::to_vec(&PrivateFile::<T>::Protected {
         keychain_v1: STANDARD.encode(&payload),
     })?)
 }
 
-pub(super) fn decode(bytes: Vec<u8>) -> Result<(StoredSession, bool), SpotifyError> {
+pub(super) fn decode<T: DeserializeOwned>(bytes: Vec<u8>) -> Result<(T, bool), SpotifyError> {
     let bytes = Zeroizing::new(bytes);
     match serde_json::from_slice(&bytes)? {
-        SessionFile::Protected { keychain_v1 } => {
+        PrivateFile::Protected { keychain_v1 } => {
             let mut payload = Zeroizing::new(
                 STANDARD
                     .decode(keychain_v1)
@@ -75,7 +78,7 @@ pub(super) fn decode(bytes: Vec<u8>) -> Result<(StoredSession, bool), SpotifyErr
                 .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
             Ok((serde_json::from_slice(plaintext)?, false))
         }
-        SessionFile::Legacy(session) => Ok((session, true)),
+        PrivateFile::Legacy(value) => Ok((value, true)),
     }
 }
 
@@ -182,7 +185,7 @@ fn load_key(create_if_missing: bool) -> io::Result<Zeroizing<[u8; KEY_LEN]>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::login::{read_session, rotate_session, write_session};
+    use crate::login::{read_session, rotate_session, write_private, StoredSession};
     use std::{fs, path::Path};
 
     fn reset_test_key(key: Option<[u8; KEY_LEN]>) {
@@ -223,7 +226,7 @@ mod tests {
         reset_test_key(None);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("rustify/session.json");
-        write_session(&path, &example()).unwrap();
+        write_private(&path, &example()).unwrap();
         assert_protected(&path, &example());
         assert!(!path.with_extension("json.tmp").exists());
     }
@@ -291,7 +294,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.json");
         let old = example();
-        write_session(&path, &old).unwrap();
+        write_private(&path, &old).unwrap();
         let new = StoredSession {
             refresh_token: "rotated-refresh".into(),
             access_token: "rotated-access".into(),
@@ -318,7 +321,7 @@ mod tests {
         reset_test_key(Some([1u8; KEY_LEN]));
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.json");
-        write_session(&path, &example()).unwrap();
+        write_private(&path, &example()).unwrap();
         let original = fs::read_to_string(&path).unwrap();
 
         reset_test_key(None);
@@ -332,7 +335,7 @@ mod tests {
         reset_test_key(Some([2u8; KEY_LEN]));
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.json");
-        write_session(&path, &example()).unwrap();
+        write_private(&path, &example()).unwrap();
         let original = fs::read_to_string(&path).unwrap();
 
         reset_test_key(Some([3u8; KEY_LEN]));

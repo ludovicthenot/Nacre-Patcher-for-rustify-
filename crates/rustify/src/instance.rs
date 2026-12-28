@@ -2,23 +2,36 @@
 //! window forward instead of creating another copy.
 use std::time::{Duration, Instant};
 
+/// Installed copies are called `Rustify.exe`, downloaded ones carry the version
+/// and platform in their name.
+#[cfg(any(windows, test))]
+fn player_file(path: &std::path::Path) -> bool {
+    let name = path.to_string_lossy().to_ascii_lowercase();
+    let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    name.strip_suffix(".exe")
+        .and_then(|name| name.strip_prefix("rustify"))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', ' ', '(', '_', '.']))
+        && !name.starts_with("rustify-cli")
+}
+
 #[cfg(windows)]
-pub use imp::close_running;
+pub use imp::{close_running, mark};
 pub use imp::Guard;
-#[cfg(windows)]
-pub use imp::process_path;
 
 pub enum Start {
     First(Guard),
     Existing,
 }
 
-pub fn acquire(handoff: bool) -> Start {
+pub fn acquire(handoff: bool, background: bool) -> Start {
     let deadline = Instant::now() + Duration::from_secs(if handoff { 15 } else { 4 });
     let mut last_focus = None;
     loop {
         if let Some(guard) = imp::try_acquire() {
             return Start::First(guard);
+        }
+        if background {
+            return Start::Existing;
         }
         if !handoff
             && last_focus.is_none_or(|at: Instant| at.elapsed() >= Duration::from_millis(250))
@@ -43,7 +56,7 @@ mod imp {
         path::{Path, PathBuf},
     };
     use windows::{
-        core::{BOOL, HSTRING, PWSTR},
+        core::{w, BOOL, HSTRING, PCWSTR, PWSTR},
         Win32::{
             Foundation::{
                 CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM,
@@ -56,14 +69,17 @@ mod imp {
                 PROCESS_TERMINATE,
             },
             UI::WindowsAndMessaging::{
-                AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextW,
+                BringWindowToTop, EnumWindows, GetForegroundWindow, GetPropW, GetWindowTextW,
                 GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW,
-                SetForegroundWindow, ShowWindow, SwitchToThisWindow, SW_RESTORE, SW_SHOW, WM_CLOSE,
+                SetForegroundWindow, SetPropW, ShowWindow, SwitchToThisWindow, SW_RESTORE, SW_SHOW,
+                WM_CLOSE,
             },
         },
     };
 
     const MUTEX: &str = "Local\\Rustify.Player.v1";
+    /// Set on the window of the player, whatever its file is called.
+    const MARK: PCWSTR = w!("Rustify.Player.v1");
 
     pub struct Guard(Option<HANDLE>);
 
@@ -78,10 +94,6 @@ mod imp {
     }
 
     pub fn try_acquire() -> Option<Guard> {
-        // A development build beside the installed app.
-        if cfg!(debug_assertions) && std::env::var_os("RUSTIFY_APART").is_some() {
-            return Some(Guard(None));
-        }
         let name = HSTRING::from(MUTEX);
         unsafe {
             match CreateMutexW(None, false, &name) {
@@ -98,9 +110,25 @@ mod imp {
         }
     }
 
+    /// Lets other copies know the window of this one.
+    pub fn mark(hwnd: isize) {
+        let _ = unsafe { SetPropW(HWND(hwnd as _), MARK, Some(HANDLE(1 as _))) };
+    }
+
     struct Search {
         visible: bool,
         found: Vec<HWND>,
+    }
+
+    /// Whether a program is a copy of Rustify. A window title is not enough: a
+    /// folder or a web page called "Rustify" has the same one.
+    fn is_player(pid: u32) -> bool {
+        // Copies older than the mark. One may have been given any name, but starts from the same file.
+        let same = |path: &Path| {
+            std::env::current_exe().is_ok_and(|own| normalized(&own) == normalized(path))
+        };
+        pid == std::process::id()
+            || process_path(pid).is_some_and(|path| super::player_file(&path) || same(&path))
     }
 
     unsafe extern "system" fn collect(hwnd: HWND, lp: LPARAM) -> BOOL {
@@ -112,6 +140,7 @@ mod imp {
         let len = GetWindowTextW(hwnd, &mut text);
         if len > 0
             && String::from_utf16_lossy(&text[..len as usize]) == "Rustify"
+            && (!GetPropW(hwnd, MARK).is_invalid() || is_player(window_pid(hwnd)))
             && !search.found.contains(&hwnd)
         {
             search.found.push(hwnd);
@@ -147,20 +176,14 @@ mod imp {
 
     fn bring_to_front(hwnd: HWND) -> bool {
         unsafe {
-            if !IsWindowVisible(hwnd).as_bool() {
-                // The open copy has to show its window itself. Shown from here
-                // it would go on taking it for hidden, and its close button
-                // would do nothing.
-                let _ = AllowSetForegroundWindow(window_pid(hwnd));
-                crate::tray::request_show(hwnd.0 as isize);
-                let until = Instant::now() + Duration::from_millis(800);
-                while Instant::now() < until && !IsWindowVisible(hwnd).as_bool() {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-            }
-            if IsIconic(hwnd).as_bool() {
+            // Only the open copy can bring its window back from the tray. If we show
+            // it from here, winit still counts it as hidden and hides it again on the
+            // next change of the window state.
+            if !IsWindowVisible(hwnd).as_bool() && crate::tray::request_show(hwnd.0 as isize) {
+                // Shown by the open copy.
+            } else if IsIconic(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
-            } else if !IsWindowVisible(hwnd).as_bool() {
+            } else {
                 let _ = ShowWindow(hwnd, SW_SHOW);
             }
             let foreground = GetForegroundWindow();
@@ -185,7 +208,7 @@ mod imp {
         }
     }
 
-    pub fn process_path(pid: u32) -> Option<PathBuf> {
+    fn process_path(pid: u32) -> Option<PathBuf> {
         let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
         let mut buffer = [0u16; 32768];
         let mut len = buffer.len() as u32;
@@ -307,7 +330,7 @@ mod imp {
     };
 
     pub struct Guard {
-        _file: File,
+        _file: Option<File>,
     }
 
     fn lock_path() -> PathBuf {
@@ -319,14 +342,22 @@ mod imp {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let file = OpenOptions::new()
+        let file = match OpenOptions::new()
             .create(true)
             .read(true)
             .write(true)
-            .open(path)
-            .ok()?;
+            .open(&path)
+        {
+            Ok(file) => file,
+            Err(e) => {
+                // Without the file nobody can hold the lock. Starting beats
+                // waiting for a player that may not exist and then giving up.
+                eprintln!("cannot open {}: {e}", path.display());
+                return Some(Guard { _file: None });
+            }
+        };
         match file.try_lock() {
-            Ok(()) | Err(TryLockError::Error(_)) => Some(Guard { _file: file }),
+            Ok(()) | Err(TryLockError::Error(_)) => Some(Guard { _file: Some(file) }),
             Err(TryLockError::WouldBlock) => None,
         }
     }
@@ -335,12 +366,16 @@ mod imp {
         #[cfg(target_os = "macos")]
         {
             return Command::new("osascript")
-                .args(["-e", r#"tell application "Rustify" to activate"#])
+                .args(["-e", &format!("tell application \"{}\" to activate", rustify_core::user_data::OWN_NAME.unwrap_or("Rustify"))])
                 .output()
                 .is_ok_and(|out| out.status.success());
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
+            #[cfg(target_os = "linux")]
+            if crate::tray::raise_running() {
+                return true;
+            }
             for (bin, args) in [
                 ("wmctrl", vec!["-a", "Rustify"]),
                 (
@@ -380,5 +415,31 @@ mod imp {
 
     pub fn focus_existing() -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::player_file;
+    use std::path::Path;
+
+    #[test]
+    fn only_rustify_programs_count_as_the_player() {
+        for path in [
+            r"C:\Users\a\AppData\Local\Programs\Rustify\Rustify.exe",
+            r"C:\Users\a\Downloads\Rustify-0.1.7-windows-x86_64.exe",
+            r"C:\Users\a\Downloads\rustify-0.1.7-windows-x86_64 (1).exe",
+        ] {
+            assert!(player_file(Path::new(path)), "{path}");
+        }
+        for path in [
+            r"C:\Windows\explorer.exe",
+            r"C:\Program Files\Rustify\chrome.exe",
+            r"C:\tools\rustify-cli.exe",
+            r"C:\tools\rustifying.exe",
+            r"C:\tools\Rustify",
+        ] {
+            assert!(!player_file(Path::new(path)), "{path}");
+        }
     }
 }
