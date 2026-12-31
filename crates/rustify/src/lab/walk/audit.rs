@@ -307,6 +307,9 @@ async fn audit(a: &mut Audit, skin: Skin, size: (u32, u32)) {
         w.app.0.adjust_theme();
         w.wait().await;
         screens_of(a, &mut w, "appearance", 9).await;
+        w.app.0.adjust_app();
+        w.wait().await;
+        screens_of(a, &mut w, "whole-app", 5).await;
         w.go(Route::Settings).await;
         screens_of(a, &mut w, "settings", 24).await;
         w.desk().extra.eq_pro = true;

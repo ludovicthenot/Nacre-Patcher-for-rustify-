@@ -18,6 +18,8 @@ pub enum Route {
     Theme(String),
     Settings,
     Nacre,
+    /// What was listened to on this computer.
+    Stats,
     Bars,
     /// Where the dock gets its look.
     Studio,
@@ -51,7 +53,7 @@ impl Route {
     }
     /// Whether it needs nothing from Spotify, so that there is no page to load.
     pub fn is_local(&self) -> bool {
-        matches!(self, Self::Settings | Self::Themes | Self::Theme(_) | Self::Nacre | Self::Bars | Self::Studio)
+        matches!(self, Self::Settings | Self::Themes | Self::Theme(_) | Self::Nacre | Self::Stats | Self::Bars | Self::Studio)
     }
     pub fn uri(&self) -> &str {
         match self {
@@ -405,7 +407,10 @@ pub struct MorphBack {
 pub struct ArtistModal {
     pub uri: String,
     pub gallery: usize,
-    pub pending: Option<usize>,
+    /// The picture that was there before.
+    pub before: usize,
+    /// Where the window was asked for.
+    pub from: Option<Vec2>,
     pub dir: f32,
     pub at: f64,
     pub opened: f64,
@@ -748,8 +753,6 @@ pub struct Extras {
     /// The other version, the themes and colors of one's own. Without them the app is as Nacre draws
     /// it. Change it with [`Desk::allow_themes`].
     pub themes: bool,
-    /// The page of the themes shows color themes too.
-    pub color_gallery: bool,
     /// What was worn when they were switched off, for the next time.
     pub worn_before: Option<Box<Worn>>,
     #[serde(default)]
@@ -892,6 +895,11 @@ pub struct Extras {
     /// Japanese, Korean and Chinese in Latin letters below the words.
     #[serde(default)]
     pub lyric_latin: bool,
+    /// Another language below the words, and which one. Empty is that of the app.
+    pub translate: bool,
+    pub translate_to: String,
+    /// What is played is not counted for the page about it.
+    pub no_ledger: bool,
     /// From before there were modes. [`Desk::new`] turns it into one.
     #[serde(skip_serializing)]
     pub no_sweep: bool,
@@ -902,6 +910,8 @@ pub struct Extras {
     /// The version of Nacre Patcher that ran last.
     #[serde(default)]
     pub nacre: String,
+    /// The new version whose notice was closed. The next one is told about again.
+    pub renew_closed: String,
     /// Effects of Nacre Patcher that were switched off.
     pub no_intro: bool,
     pub no_flight: bool,
@@ -916,6 +926,9 @@ pub struct Extras {
     pub bar_before: Option<usize>,
     /// Nacre Dock, the player at the top edge of the screen.
     pub dock: dock::Options,
+    /// The themes of the dock that were saved, and the one that was put on last.
+    pub dock_looks: Vec<dock::looks::Look>,
+    pub dock_look: u32,
     /// Seconds the end of a song overlaps the next one.
     #[serde(default = "normal_crossfade")]
     pub crossfade: u8,
@@ -942,6 +955,10 @@ pub struct Extras {
         deserialize_with = "crate::equalizer::deserialize_effect_index"
     )]
     pub eq_effect: u8,
+    /// How fast songs go around the head: see [`crate::eight`].
+    pub eight_d_pace: Option<u8>,
+    /// Whose story of which year was unveiled already: see [`crate::wrapped::whose`].
+    pub story: u64,
     pub eq_saved: Vec<(String, equalizer::Curve)>,
     pub eq_devices: HashMap<String, equalizer::Profile>,
     pub eq_name: Option<String>,
@@ -965,6 +982,9 @@ pub struct Extras {
     /// Local cover images (playlist URI -> file path inside the data dir).
     #[serde(default)]
     pub playlist_covers: HashMap<String, String>,
+    /// What was written on songs, by playlist. Only here, Spotify does not know of it.
+    #[serde(default)]
+    pub notes: crate::notes::Notes,
     /// Folder track downloads are saved to. `None` means the system Downloads folder.
     #[serde(default)]
     pub download_dir: Option<String>,
@@ -1103,6 +1123,9 @@ pub struct View {
     /// Counts the pictures and fonts that were given to the dock.
     pub dock_skins: u32,
     pub studio: Option<dock::Studio>,
+    pub dock_keys: dock::keys::Recorder,
+    #[cfg(test)]
+    pub eq_effect_at: Rect,
     pub dock_fonts: HashSet<PathBuf>,
     pub on_battery: bool,
     /// Lines of a song for the dock.
@@ -1122,6 +1145,9 @@ pub struct View {
     pub radios: HashMap<String, String>,
     pub remote_ab: connect::RemoteAbRepeat,
     pub mini_requested: bool,
+    /// The window is the small player now.
+    pub mini_shown: bool,
+    pub mini_sleeves: mini::Sleeves,
     pub mini_artwork: mini::MiniArtwork,
     pub mini_lyrics: mini::MiniLyricsCache,
     /// The song or list that was started last, and when. A double press does not pause it.
@@ -1165,7 +1191,7 @@ pub struct View {
     /// Text filtering the settings rows.
     pub settings_query: String,
     /// The icons of the app in the settings, once they were shown.
-    pub app_icons: Option<[rust_glass::ImageId; 6]>,
+    pub app_icons: Option<[rust_glass::ImageId; 8]>,
     /// The button that the menu of sort orders and views grows from.
     pub library_sort: Rect,
     /// The list that played last, and since when which ones did. Spotify learns that later.
@@ -1247,6 +1273,22 @@ pub struct View {
     pub played_known: bool,
     /// By song. `None` while they are worked out.
     pub readings: HashMap<String, Option<Arc<Vec<rustify_core::readings::LineReading>>>>,
+    /// Translations of lyrics, by language and song.
+    pub said: HashMap<String, crate::said::Said>,
+    pub deepl: crate::said::Key,
+    pub recorder: crate::ledger::Recorder,
+    pub stats: crate::stats::Stats,
+    pub wrapped: Option<crate::wrapped::Wrapped>,
+    pub card: Option<crate::card::Share>,
+    pub gigs: Option<crate::gigs::Tour>,
+    /// The picture at the top of the panel on the right.
+    pub poster: crate::poster::Poster,
+    /// The people of a shared playlist, around it.
+    pub table: Option<crate::table::Table>,
+    /// The note that is being written.
+    pub paper: Option<crate::notes::Paper>,
+    /// How the last picture looked.
+    pub card_as: (crate::card::Shape, crate::card::Dress),
     /// The song that went into the played ones last.
     pub played_last: String,
     /// The button the player menu grows from, and whether volume is in reach without it.
@@ -1424,6 +1466,8 @@ pub struct View {
     pub emblem: emblem::Emblem,
     /// The small one in the side menu.
     pub mark: emblem::Emblem,
+    /// The one on the card after an update, only there as long as that is.
+    pub wish: emblem::Emblem,
     /// Crossfade the player was last told to use.
     pub crossfade_sent: Option<u8>,
     pub bar_since: f64,
@@ -1615,7 +1659,7 @@ fn parse_iso_seconds(s: &str) -> Option<i64> {
     Some(days_from_civil(y, m, d) * 86_400 + hh * 3_600 + mm * 60 + ss)
 }
 
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     let y = y - i64::from(m <= 2);
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = y - era * 400;
@@ -1624,7 +1668,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-fn civil_from_days(z: i64) -> (i64, i64, i64) {
+pub fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let z = z + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = z - era * 146_097;

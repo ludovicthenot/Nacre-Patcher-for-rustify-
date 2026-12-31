@@ -354,7 +354,10 @@ impl Desk {
         let still = self.extra.reduce || self.extra.eco || ctx.theme.reduce_motion;
         // The small player of the Apple look has a plain line, so only its big one listens to the music.
         let seen = !css::apple() || self.v.expanded || self.v.tour.is_some() || self.route == Route::Nacre;
-        let alive = self.audio.is_playing() && !still && ctx.input.focused && seen;
+        // The small player is looked at while something else is used, so it goes on in quiet steps.
+        let aside = self.v.mini_shown && !ctx.input.focused;
+        let seen = seen || self.v.mini_shown;
+        let alive = self.audio.is_playing() && !still && (ctx.input.focused || aside) && seen;
         let life = ctx
             .animate_bool(Id::new("beat"), alive, Tuning::new(0.55, 1.))
             .clamp(0., 1.);
@@ -393,7 +396,11 @@ impl Desk {
                 b.drifted = ctx.time;
             }
         }
-        ctx.request_repaint();
+        if aside && ctx.input.pointer.is_none() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(33))
+        } else {
+            ctx.request_repaint()
+        }
     }
 }
 

@@ -1,5 +1,5 @@
 """Turns the frames of the ignored tests `showcase`, `showcase_bars`,
-`showcase_profile`, `showcase_themes`, `dock_showcase` and `launcher_screens` into the pictures of the README.
+`showcase_profile`, `showcase_themes`, `dock_showcase`, `launcher_screens`, `stories_film` and `said_film` into the pictures of the README.
 
     python scripts/showcase.py FRAMES docs/nacre
 """
@@ -73,3 +73,19 @@ film("dock", frames("dock"), 30, lambda im: im.crop((0, 0, im.width, 330)), qual
 film("designs", frames("bars")[::2], 15, designs, quality=70)
 film("launcher", frames("launcher", "launcher-film-*.png"), 30, wide(840), hold=1200, first=112)
 rounded(wide(1600)(Image.open(source / "stills" / "000.png").convert("RGB"))).save(out / "settings.webp", quality=88, method=6)
+
+
+def wrapped():
+    """One scene of each story, two above and three below. They come from the ignored test `stories_film`."""
+    gap, big, small = 20, (790, 498), (520, 328)
+    page = Image.new("RGBA", (1600, big[1] + gap + small[1]), (0, 0, 0, 0))
+    for n, scene in enumerate(["1-3", "0-5", "3-2", "4-2", "2-5"]):
+        size = big if n < 2 else small
+        x = n * (big[0] + gap) if n < 2 else (n - 2) * (small[0] + gap)
+        tile = Image.open(source / f"70-story-1340-{scene}-2.png").convert("RGB").resize(size, Image.LANCZOS)
+        page.paste(tile, (x, 0 if n < 2 else big[1] + gap), corners(size, 22))
+    page.save(out / "wrapped.webp", quality=88, method=6)
+
+
+wrapped()
+rounded(wide(1600)(Image.open(source / "51-said-big.png").convert("RGB"))).save(out / "translated.webp", quality=88, method=6)

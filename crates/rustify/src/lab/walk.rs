@@ -6773,7 +6773,7 @@ async fn icon_of_the_app_in_settings() {
                 w.wait().await;
                 assert_eq!((w.desk().extra.icon, chosen()), (icon, icon));
                 let nodes: Vec<_> = w.host.ctx.access_nodes().iter().filter(|n| n.label.starts_with("App icon: ")).map(|n| n.rect).collect();
-                assert!(nodes.len() == 6 && nodes.iter().all(|r| w.host.ctx.screen.contains(r.min) && w.host.ctx.screen.contains(r.max)), "{name} {tag}: {nodes:?}");
+                assert!(nodes.len() == AppIcon::ALL.len() && nodes.iter().all(|r| w.host.ctx.screen.contains(r.min) && w.host.ctx.screen.contains(r.max)), "{name} {tag}: {nodes:?}");
             }
             w.click("App icon: Dark");
             w.wait().await;
@@ -7482,7 +7482,6 @@ async fn themes_are_a_page() {
     w.app.0.allow_themes(&mut w.host.ctx, true);
     w.wait().await;
     w.desk().extra.custom = None;
-    w.desk().extra.color_gallery = true;
     w.desk().extra.set_color_theme(None);
     w.desk().extra.theme_colors.clear();
     w.desk().extra.theme_settings.clear();
@@ -7492,9 +7491,9 @@ async fn themes_are_a_page() {
     w.wait().await;
     w.save("63-themes-glass");
     let label = |w: &Walk, s: &str| w.host.ctx.access_nodes().iter().any(|n| n.label == s);
-    assert!(w.desk().route == Route::Themes && label(&w, "Liquid Glass") && label(&w, "Spotify"));
+    assert!(w.desk().route == Route::Themes && label(&w, "About “Liquid Glass”") && label(&w, "Orbit"));
     // The page of a theme has pictures, the author and the days.
-    w.click("Liquid Glass");
+    w.click("Details");
     w.wait().await;
     assert!(w.desk().route == Route::Theme("liquid-glass".into()) && !label(&w, "Open file") && !label(&w, "Use theme"));
     w.save("63-theme-page");
@@ -7550,9 +7549,9 @@ async fn themes_are_a_page() {
     w.click("From the music");
     w.wait().await;
     assert!(css::active() == usual);
-    // A color theme needs one press, and its colors come slowly.
+    // A color theme needs one press, and its colors come slowly. They are with what belongs to the theme.
     w.desk().v.settings_query.clear();
-    w.go(Route::Themes).await;
+    w.adjust().await;
     w.scroll_to("Nord", 700.).await;
     w.click("Nord");
     w.frames(5);
@@ -7575,6 +7574,7 @@ async fn themes_are_a_page() {
     w.desk().v.pane = Pane::None;
     w.go(Route::Themes).await;
     // Only those that are here.
+    w.adjust().await;
     w.scroll_to("Colors", 300.).await;
     w.click("Installed");
     w.wait().await;
@@ -7597,29 +7597,33 @@ async fn themes_are_a_page() {
     w.wait().await;
     assert!(w.app.0.route == Route::Theme("nord".into()) && w.app.0.extra.color_theme() == Some("nord"));
     w.go(Route::Themes).await;
+    assert!(w.desk().themes.tab == themes::Tab::Mine, "the way back leads to the colors");
     w.scroll_to("Colors", 300.).await;
     w.click("All");
     w.app.0.use_theme_named(&mut w.host.ctx, "liquid-glass");
     w.wait().await;
+    w.scroll_up().await;
+    w.click("All themes");
+    w.wait().await;
     // The shape of the theme in use is changed on the other tab. Its card and its page lead there. There is
     // no other theme because of that.
     w.scroll_up().await;
-    let card = w.node("Liquid Glass").unwrap().rect;
+    let card = w.node("About “Liquid Glass”").unwrap().rect;
     w.at(card.center());
     w.frames(40);
     w.save("63-themes-over-worn");
-    w.click("Theme settings");
+    w.click("Customize");
     w.wait().await;
-    assert!(w.desk().route == Route::Themes && w.desk().themes.adjusting && !label(&w, "Nord"));
+    assert!(w.desk().route == Route::Themes && w.desk().themes.tab == themes::Tab::Mine && label(&w, "Nord"));
     w.save("63-appearance");
-    w.click("Themes");
+    w.click("All themes");
     w.wait().await;
-    assert!(!w.desk().themes.adjusting && label(&w, "Liquid Glass"));
-    w.click("Liquid Glass");
+    assert!(w.desk().themes.tab == themes::Tab::Shop && label(&w, "About “Liquid Glass”"));
+    w.click("About “Liquid Glass”");
     w.wait().await;
-    w.click("Theme settings");
+    w.click("Customize");
     w.wait().await;
-    assert!(w.desk().route == Route::Themes && w.desk().themes.adjusting);
+    assert!(w.desk().route == Route::Themes && w.desk().themes.tab == themes::Tab::Mine);
     w.scroll_to("Corners of the panels", 400.).await;
     w.save("63-theme-shape");
     let slide = |w: &mut Walk, name: &str, part: f32| {
@@ -7672,7 +7676,7 @@ async fn themes_are_a_page() {
     assert!(w.desk().look == Look::usual(Skin::Glass) && w.desk().extra.shapes["liquid-glass"].is_empty());
     // A color theme of the listener's own begins with the colors that are shown, and is changed on its page.
     w.scroll_up().await;
-    w.click("Themes");
+    w.click("Whole app");
     w.wait().await;
     w.scroll_to("Open folder", 500.).await;
     assert!(w.host.ctx.access_nodes().iter().filter(|n| n.label == "Open folder").count() == 1 && label(&w, "Open file"));
@@ -7683,7 +7687,7 @@ async fn themes_are_a_page() {
     w.scroll_up().await;
     w.save("63-themes-ru");
     i18n::set(i18n::Language::English);
-    w.frames(40);
+    w.adjust().await;
     w.scroll_to("New color theme", 400.).await;
     w.click("New color theme");
     w.wait().await;
@@ -7718,13 +7722,14 @@ async fn themes_are_a_page() {
     }
     w.save("63-theme-page-own");
     // Its card has a way to its page.
-    w.go(Route::Themes).await;
+    w.adjust().await;
     w.scroll_to("My colors", 400.).await;
     w.save("63-themes-own");
     w.click("Dracula");
     w.wait().await;
     assert!(css::active().accent != Some(Color::hex(0xff8800)) && w.desk().route == Route::Themes);
-    w.click("Default");
+    let usual_card = w.top("Default");
+    w.press(usual_card);
     w.wait().await;
     assert!(w.desk().extra.color_theme().is_none() && css::active().accent == usual.accent);
     w.click("My colors");
@@ -7777,7 +7782,7 @@ async fn themes_are_a_page() {
     // A new color theme changes nothing by itself.
     let shown = css::active();
     w.desk().v.pane = Pane::None;
-    w.go(Route::Themes).await;
+    w.adjust().await;
     w.scroll_to("New color theme", 700.).await;
     w.click("New color theme");
     w.wait().await;
@@ -7808,12 +7813,12 @@ async fn themes_are_a_page() {
     assert!(w.desk().extra.color_theme().is_none());
     let mut w = Walk::playing(SMALL).await;
     w.desk().extra.themes = true;
-    w.desk().extra.color_gallery = true;
     w.adjust().await;
     w.save("63-appearance-small");
-    w.click("Themes");
+    w.click("All themes");
     w.wait().await;
     w.save("63-themes-small");
+    w.adjust().await;
     w.scroll_to("New color theme", 300.).await;
     w.save("63-themes-small-below");
     w.go(Route::Theme("spotify".into())).await;
@@ -7873,7 +7878,7 @@ async fn pictures_of_the_themes() {
         }
         // The page where themes and color themes are chosen.
         w.desk().extra.appearance = Appearance::Dark;
-        w.desk().themes.adjusting = false;
+        w.desk().themes.tab = themes::Tab::Shop;
         w.go(Route::Themes).await;
         w.scroll_up().await;
         w.at(Vec2::ZERO);
@@ -7937,7 +7942,6 @@ async fn update_views_in_every_theme() {
 async fn screenshots_for_readme() {
     let mut w = Walk::playing((1340, 844)).await;
     w.desk().extra.themes = true;
-    w.desk().extra.color_gallery = true;
     w.app.0.set_skin(&mut w.host.ctx, Skin::Glass);
     w.desk().extra.appearance = Appearance::Dark;
     w.desk().extra.set_color_theme(None);
@@ -7957,6 +7961,7 @@ async fn screenshots_for_readme() {
     w.wait().await;
     w.save("themes");
 
+    w.adjust().await;
     w.scroll_to("Colors", 150.).await;
     w.at(Vec2::ZERO);
     w.wait().await;

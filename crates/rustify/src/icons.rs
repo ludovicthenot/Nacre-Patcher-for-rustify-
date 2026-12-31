@@ -18,6 +18,10 @@ pub enum AppIcon {
     Midnight,
     /// From before 0.2.2.
     Classic,
+    /// The shell of Nacre Patcher, on dark glass.
+    Nacre,
+    /// The same the other way round: a dark shell on mother-of-pearl.
+    Pearl,
 }
 
 /// One from a later version must not cost the listener all the other settings.
@@ -30,13 +34,15 @@ pub fn known<'de, D: serde::Deserializer<'de>>(from: D) -> Result<AppIcon, D::Er
 pub const TO_CHOOSE: bool = !cfg!(target_os = "macos");
 
 impl AppIcon {
-    pub const ALL: [(Self, &'static str); 6] = [
+    pub const ALL: [(Self, &'static str); 8] = [
         (Self::Glass, "Glass"),
         (Self::Dark, "Dark"),
         (Self::Graphite, "Graphite"),
         (Self::Silver, "Silver"),
         (Self::Midnight, "Midnight"),
         (Self::Classic, "Classic"),
+        (Self::Nacre, "Nacre"),
+        (Self::Pearl, "Pearl"),
     ];
 
     /// A file with pictures of 16 to 256 pixels, from `scripts/app-icons.py`.
@@ -48,6 +54,8 @@ impl AppIcon {
             Self::Graphite => include_bytes!("../../../assets/icons/graphite.ico"),
             Self::Midnight => include_bytes!("../../../assets/icons/midnight.ico"),
             Self::Classic => include_bytes!("../../../assets/icons/classic.ico"),
+            Self::Nacre => include_bytes!("../../../assets/icons/nacre.ico"),
+            Self::Pearl => include_bytes!("../../../assets/icons/pearl.ico"),
         }
     }
     /// 512 pixels.
@@ -60,6 +68,8 @@ impl AppIcon {
             Self::Graphite => include_bytes!("../../../assets/icons/graphite.png"),
             Self::Midnight => include_bytes!("../../../assets/icons/midnight.png"),
             Self::Classic => include_bytes!("../../../assets/icons/classic.png"),
+            Self::Nacre => include_bytes!("../../../assets/icons/nacre.png"),
+            Self::Pearl => include_bytes!("../../../assets/icons/pearl.png"),
         }
     }
     /// The pictures in its file, the smallest first, with their sizes.
@@ -141,18 +151,24 @@ fn show(window: &Window, icon: AppIcon) {
 #[cfg(target_os = "macos")]
 fn show(_window: &Window, _icon: AppIcon) {}
 
-/// Shortcuts have their icon from a file.
+/// Shortcuts have their icon from a file. Windows remembers the picture by the path, and goes on showing the old
+/// one when there is another at the same place. So each picture has a name of its own, and even the usual one is
+/// not taken from the program, which every update replaces.
 #[cfg(windows)]
 fn everywhere(icon: AppIcon) {
     let Ok(exe) = std::env::current_exe() else { return };
     let dir = user_data::data_dir().join("icons");
-    let file = (icon != AppIcon::default()).then(|| dir.join(format!("{icon:?}.ico").to_lowercase()));
-    if let Some(file) = file.as_ref().filter(|f| std::fs::read(f).ok().as_deref() != Some(icon.ico())) {
-        if std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(file, icon.ico())).is_err() {
-            return;
-        }
+    let file = dir.join(file_name(icon));
+    if std::fs::read(&file).ok().as_deref() != Some(icon.ico()) && std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&file, icon.ico())).is_err() {
+        return;
     }
-    let _ = setup::install::show_icon(&exe, &dir, file.as_deref());
+    let _ = setup::install::show_icon(&exe, &dir, Some(&file));
+}
+/// `nacre-1f3a08c2.ico`, another one as soon as a single pixel is.
+#[cfg(windows)]
+fn file_name(icon: AppIcon) -> String {
+    let mark = icon.ico().iter().fold(0x811c_9dc5u32, |h, b| (h ^ *b as u32).wrapping_mul(0x0100_0193));
+    format!("{icon:?}-{mark:08x}.ico").to_lowercase()
 }
 
 /// Whether the folders of the desktop are out of reach.
@@ -219,9 +235,9 @@ impl Desk {
         let hint = if is_enclosed() { tr("The menu of apps keeps its icon, since this package can’t change it.") } else { "" };
         let hint = ui.layout_text(hint, &TextStyle::new(13.).wrap(w - 30.));
         let head = if is_enclosed() { hint.size.y + 48. } else { 44. };
-        let columns = if w < 560. { 3 } else { 6 };
+        let columns = if w < 600. { 4 } else { 8 };
         let line = TILE + 38.;
-        let a = row(ui, head + line * (6 / columns) as f32 + 8.);
+        let a = row(ui, head + line * (AppIcon::ALL.len() / columns) as f32 + 8.);
         ui.painter().fill(a, 13., Color::white(0.044));
         text(ui, sub(a, 15., 12., w - 30., 22.), tr("App icon"), 15., Weight::Medium, WHITE);
         ui.painter().text(vec2(a.left() + 15., a.top() + 36.), &hint, muted_color());
@@ -282,6 +298,48 @@ mod tests {
         assert_eq!(read("\"Midnight\""), Some((AppIcon::Midnight, 2)));
         assert_eq!(read("\"Aurora\""), Some((AppIcon::Glass, 2)));
         assert_eq!(serde_json::from_str::<Extras>(r#"{"zoom":2}"#).unwrap().icon, AppIcon::Glass);
+    }
+
+    /// Asks Windows itself what it shows for a shortcut, after each choice, in the same process: that is where an
+    /// old picture would stay.
+    #[cfg(windows)]
+    #[test]
+    fn windows_shows_the_icon_that_was_chosen() {
+        use windows::core::HSTRING;
+        use windows::Win32::{Graphics::Gdi::*, UI::Shell::*, UI::WindowsAndMessaging::*};
+        let seen = |path: &std::path::Path| unsafe {
+            let mut info = SHFILEINFOW::default();
+            SHGetFileInfoW(&HSTRING::from(path.as_os_str()), Default::default(), Some(&mut info), size_of::<SHFILEINFOW>() as u32, SHGFI_ICON);
+            let mut icon = ICONINFO::default();
+            GetIconInfo(info.hIcon, &mut icon).unwrap();
+            let head = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: 32, biHeight: -32, biPlanes: 1, biBitCount: 32, ..Default::default() };
+            let (mut px, dc) = (vec![0u8; 32 * 32 * 4], GetDC(None));
+            GetDIBits(dc, icon.hbmColor, 0, 32, Some(px.as_mut_ptr().cast()), &mut BITMAPINFO { bmiHeader: head, ..Default::default() }, DIB_RGB_COLORS);
+            ReleaseDC(None, dc);
+            let _ = (DeleteObject(icon.hbmColor.into()), DeleteObject(icon.hbmMask.into()), DestroyIcon(info.hIcon));
+            px
+        };
+        let _apt = setup::install::apartment().unwrap();
+        let dir = std::env::temp_dir().join(format!("rustify-icons-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (exe, link) = (dir.join("Rustify.exe"), dir.join("Rustify.lnk"));
+        std::fs::write(&exe, "a program").unwrap();
+        setup::install::shortcut(&link, &exe, true).unwrap();
+        let mut before = Vec::new();
+        for (icon, name) in AppIcon::ALL.into_iter().chain([AppIcon::ALL[0], AppIcon::ALL[6]]) {
+            let file = dir.join(file_name(icon));
+            std::fs::write(&file, icon.ico()).unwrap();
+            assert!(setup::install::dress(&link, &exe, &dir, Some(&file)).unwrap(), "{name}");
+            let now = seen(&link);
+            assert_ne!(now, before, "{name}");
+            // The arrow of a shortcut lies over its lower left corner, and see-through pixels are rounded.
+            let ours = icon.picture(32).rgba;
+            let far = (0..32 * 32).filter(|i| i / 32 < 14 || i % 32 > 18).filter(|i| ours[i * 4 + 3] == 255);
+            let (sum, count) = far.fold((0u32, 0), |(s, n), i| (s + (0..3).map(|c| now[i * 4 + c].abs_diff(ours[i * 4 + 2 - c]) as u32).sum::<u32>(), n + 3));
+            assert!(sum < count * 3, "{name} differs by {}", sum as f32 / count as f32);
+            before = now
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[cfg(unix)]

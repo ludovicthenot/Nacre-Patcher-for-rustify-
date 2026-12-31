@@ -123,6 +123,6 @@ def wake():
 bars("memory", "Memory after 5 minutes of rest: 398 MB for Rustify 0.2.2, 250 MB with Nacre. Minimized for a while: 235 MB and 3 MB",
      [("Rustify 0.2.2", "after 5 minutes of rest", 398), ("With Nacre", "after 5 minutes of rest", 250),
       ("Rustify 0.2.2", "minimized for a while", 235), ("With Nacre", "minimized for a while", 3)], "MB")
-bars("processor", "Music behind another window: 17 percent of one core before, 0.3 percent now",
-     [("Nacre 1.8.0", "before", 17), ("Since 1.9.0", "now", 0.3)], "%")
+bars("processor", "Music behind another window: 17 percent of one core before, 0.4 percent now",
+     [("Nacre 1.8.0", "before", 17), ("Since 1.9.0", "now", 0.4)], "%")
 wake()

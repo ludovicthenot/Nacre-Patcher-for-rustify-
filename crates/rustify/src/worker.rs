@@ -57,7 +57,7 @@ pub enum Event {
     /// A new picture for the cursor, or none when the file was not readable.
     Cursor(Option<cursor::Import>),
     /// Whether the picture for the dock could be read.
-    DockPicture(bool),
+    DockPicture(Option<String>),
     /// The name of a font that was added.
     DockFont(Option<String>),
     Scanned(bool),
@@ -65,6 +65,15 @@ pub enum Event {
     Forgotten(Vec<String>),
     Cache(Option<u64>),
     ArtistYear(String, Option<u32>),
+    /// All concerts of an artist, and what is known about one.
+    Concerts(String, Vec<rustify_core::concerts::Concert>),
+    Evening(String, Option<rustify_core::concerts::Evening>),
+    /// A link that invites somebody to this playlist.
+    Invited(String, Option<String>),
+    /// Whether an invitation to this playlist was taken.
+    Joined(String, bool),
+    /// Whether this person is out of the playlist.
+    Parted(String, String, bool),
     DjAccess(Option<bool>),
     /// Songs in the history, with their artists.
     Played(Vec<Track>),
@@ -79,6 +88,22 @@ pub enum Event {
     /// The sound of a preview by its address.
     Clip(String, Option<Vec<u8>>),
     Readings(String, Vec<rustify_core::readings::LineReading>),
+    /// The lyrics of a song in another language.
+    /// Everything that was played here.
+    Ledger(Arc<ledger::Ledger>),
+    /// The history of the account was read, or not, or nothing was chosen.
+    Past(Option<Result<Arc<ledger::Ledger>, &'static str>>),
+    /// Songs of that history with their covers, by what the plays call them.
+    Dressed(Vec<ledger::Song>),
+    /// What the account plays most in a time of [`account::Reach`].
+    Tops(account::Reach, Option<Arc<account::Tops>>),
+    /// The cover for a picture that is shared.
+    Shot(Option<Arc<card::Shot>>),
+    /// A picture was copied or kept, or nobody wanted it after all.
+    Card(card::Way, Option<bool>),
+    /// The page of DeepL to open, and then how the sign-in went.
+    DeepL(Result<Option<String>, rustify_core::translate::Trouble>),
+    Said(String, Result<rustify_core::translate::Translated, rustify_core::translate::Trouble>),
     ConnectTracks(Vec<String>, Vec<Track>),
     DownloadProgress(String, String, usize, usize),
     DownloadDone(String, DownloadOutcome),
@@ -130,6 +155,24 @@ pub struct Jobs {
     pub limit: Arc<tokio::sync::Semaphore>,
     pub tracks: Arc<std::sync::Mutex<HashMap<String, Track>>>,
     pub show_sort: Arc<std::sync::Mutex<HashMap<String, EpisodeSort>>>,
+}
+/// A cover that the listener gave to a playlist.
+fn local_cover_bytes(url: &str) -> Option<Vec<u8>> {
+    use std::path::Component;
+    let raw = url.strip_prefix("rustify-cover:")?;
+    let path = PathBuf::from(raw);
+    let covers = rustify_core::user_data::data_dir().join("covers");
+    if !path.is_absolute()
+        || !path.starts_with(&covers)
+        || path.components().any(|c| c == Component::ParentDir)
+    {
+        return None;
+    }
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.file_type().is_file() || meta.len() > 8 * 1024 * 1024 {
+        return None;
+    }
+    std::fs::read(&path).ok()
 }
 impl Jobs {
     pub fn send(&self, event: Event) {
@@ -210,6 +253,41 @@ impl Jobs {
         tokio::spawn(async move {
             let available = rustify_core::dj::available(&j.api).await;
             j.send(Event::DjAccess(available))
+        });
+    }
+    pub fn concerts(&self, artist: String) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let all = rustify_core::concerts::load_all(&Pathfinder::new(j.api.clone()), &artist).await;
+            j.send(Event::Concerts(artist, all.unwrap_or_default()))
+        });
+    }
+    pub fn evening(&self, uri: String) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let found = rustify_core::concerts::load(&Pathfinder::new(j.api.clone()), &uri).await;
+            j.send(Event::Evening(uri, found.ok().flatten()))
+        });
+    }
+    pub fn invite(&self, playlist: String) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let link = rustify_core::together::invite(&j.api, &playlist).await;
+            j.send(Event::Invited(playlist, link.ok()))
+        });
+    }
+    pub fn join(&self, playlist: String, token: String) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let ok = rustify_core::together::join(&j.api, &playlist, &token).await.is_ok();
+            j.send(Event::Joined(playlist, ok))
+        });
+    }
+    pub fn part(&self, playlist: String, username: String) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let ok = rustify_core::together::part(&j.api, &playlist, &username).await.is_ok();
+            j.send(Event::Parted(playlist, username, ok))
         });
     }
     pub fn artist_year(&self, uri: String, total: u64) {
@@ -357,7 +435,7 @@ impl Jobs {
             Route::User(u) => {
                 let mine = u.strip_prefix("spotify:user:").is_some_and(|name| name == self.user);
                 let top = async {
-                    if mine { load_top_content(api).await.ok() } else { None }
+                    if mine { load_top_content(api, "SHORT_TERM", 10, 5).await.ok() } else { None }
                 };
                 let (profile, follow, top) = tokio::join!(
                     load_user_profile(&sp, u),
@@ -367,7 +445,7 @@ impl Jobs {
                 let mut profile = profile?;
                 // The page is worth showing without them, too.
                 let top = match top {
-                    None if profile.is_current_user && !mine => load_top_content(api).await.ok(),
+                    None if profile.is_current_user && !mine => load_top_content(api, "SHORT_TERM", 10, 5).await.ok(),
                     top => top,
                 };
                 if let Some((artists, tracks)) = top {
@@ -382,7 +460,7 @@ impl Jobs {
                 Page::User(profile)
             }
             Route::Recents(n) => Page::Recent(load_recents(&pf, *n, 50).await?),
-            Route::Profile | Route::Settings | Route::Nacre | Route::Bars | Route::Studio => Page::Profile(actions::load_profile(api).await?),
+            Route::Profile | Route::Settings | Route::Nacre | Route::Stats | Route::Bars | Route::Studio => Page::Profile(actions::load_profile(api).await?),
             Route::Files => Page::Files(
                 tokio::task::spawn_blocking(local_files::all_tracks)
                     .await
@@ -428,23 +506,6 @@ impl Jobs {
     }
     /// `full` keeps up to 1280 pixels instead of [`COVER_PX`].
     pub fn image(&self, url: String, avatar: bool, full: bool) {
-        fn local_cover_bytes(url: &str) -> Option<Vec<u8>> {
-            use std::path::Component;
-            let raw = url.strip_prefix("rustify-cover:")?;
-            let path = PathBuf::from(raw);
-            let covers = rustify_core::user_data::data_dir().join("covers");
-            if !path.is_absolute()
-                || !path.starts_with(&covers)
-                || path.components().any(|c| c == Component::ParentDir)
-            {
-                return None;
-            }
-            let meta = std::fs::symlink_metadata(&path).ok()?;
-            if !meta.file_type().is_file() || meta.len() > 8 * 1024 * 1024 {
-                return None;
-            }
-            std::fs::read(&path).ok()
-        }
         let j = self.clone();
         tokio::spawn(async move {
             // The profile photo has its own slot, even while Home is fetching covers.
@@ -754,6 +815,98 @@ impl Jobs {
     pub fn readings(&self, uri: String, lines: Vec<String>) {
         let j = self.clone();
         tokio::task::spawn_blocking(move || j.send(Event::Readings(uri, rustify_core::readings::read(&lines))));
+    }
+    pub fn keep(&self, write: impl FnOnce() -> bool + Send + 'static) {
+        tokio::task::spawn_blocking(write);
+    }
+    pub fn ledger(&self) {
+        let j = self.clone();
+        tokio::task::spawn_blocking(move || {
+            // A test does not look into the life of who runs it.
+            let all = if cfg!(test) { Default::default() } else { account::everything() };
+            j.send(Event::Ledger(Arc::new(all)))
+        });
+    }
+    /// Reads the file Spotify gives out, or the one that is chosen now. `count` goes up meanwhile.
+    pub fn take_history(&self, path: Option<PathBuf>, count: Arc<std::sync::atomic::AtomicU32>) {
+        let j = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let path = path.or_else(|| native::pick_history().map(PathBuf::from));
+            j.send(Event::Past(path.map(|p| account::take(&p, &count).map(Arc::new))))
+        });
+    }
+    /// Asks for the covers of songs that only have a name.
+    pub fn dress(&self, songs: Vec<ledger::Song>) {
+        let j = self.clone();
+        tokio::spawn(async move { j.send(Event::Dressed(account::dress(&j.api, songs).await)) });
+    }
+    pub fn tops(&self, reach: account::Reach) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let found = in_time(rustify_core::catalog::load_top_content(&j.api, reach.name(), 10, 20)).await;
+            j.send(Event::Tops(reach, found.map(|(artists, songs)| Arc::new(account::Tops { artists, songs }))))
+        });
+    }
+    /// The cover in full, or the one at `other` if there is none.
+    pub fn shot(&self, url: String, other: Option<String>) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            let mut shot = None;
+            for url in std::iter::once(url).chain(other) {
+                let Some(bytes) = j.cover_bytes(&url).await else { continue };
+                shot = tokio::task::spawn_blocking(move || card::Shot::of(&bytes)).await.ok().flatten();
+                if shot.is_some() {
+                    break;
+                }
+            }
+            j.send(Event::Shot(shot.map(Arc::new)))
+        });
+    }
+    async fn cover_bytes(&self, url: &str) -> Option<Vec<u8>> {
+        if let Some(bytes) = themes::bundled(url).or_else(|| local_cover_bytes(url)).or_else(|| cover_cache::load(url)) {
+            return Some(bytes);
+        }
+        let load = self.api.get_public_bytes(url, &[("User-Agent", "Spotify/1.3.14.3042")]);
+        let bytes = tokio::time::timeout(Duration::from_secs(14), load).await.ok().and_then(Result::ok);
+        #[cfg(feature = "lab")]
+        let bytes = bytes.or_else(|| lab::fixture::image(url));
+        bytes
+    }
+    pub fn card(&self, card: card::Card, shape: card::Shape, dress: card::Dress, shot: Option<Arc<card::Shot>>, way: card::Way) {
+        let (j, language) = (self.clone(), i18n::current());
+        // It has a graphics device of its own for a moment.
+        std::thread::spawn(move || {
+            let done = card::deliver(&card, shape, dress, shot.as_deref(), way, language);
+            j.send(Event::Card(way, done))
+        });
+    }
+    pub fn deepl_in(&self, words: rustify_core::deepl::Farewell) -> tokio::task::AbortHandle {
+        let j = self.clone();
+        let job = tokio::spawn(async move {
+            let went = match rustify_core::deepl::knock().await {
+                Ok(door) => {
+                    j.send(Event::DeepL(Ok(Some(door.url.clone()))));
+                    door.open(words).await
+                }
+                Err(e) => Err(e),
+            };
+            j.send(Event::DeepL(went.map(|_| None)));
+        });
+        job.abort_handle()
+    }
+    pub fn deepl_out(&self) {
+        tokio::spawn(rustify_core::deepl::sign_out());
+    }
+    pub fn translate(&self, key: String, l: lyrics::Lyrics, to: String) {
+        let j = self.clone();
+        tokio::spawn(async move {
+            #[cfg(feature = "lab")]
+            if lab::fixture::active() {
+                return;
+            }
+            let found = rustify_core::translate::load(&l, &to).await;
+            j.send(Event::Said(key, found));
+        });
     }
     pub fn transcript(&self, uri: String, url: String) {
         let j = self.clone();

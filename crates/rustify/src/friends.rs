@@ -82,6 +82,35 @@ impl Desk {
         }
     }
     /// The toggle in the top bar, left of the listener's picture.
+    /// The button as one drop of glass, the same as the search field and as high.
+    pub fn friends_drop(&mut self, ctx: &mut Context, a: Rect, shown: f32) {
+        let a = Rect::from_center_size(a.center(), Vec2::splat(search::HEIGHT));
+        // It grows under the pointer, as the field does.
+        let id = Id::new("friends-drop");
+        let over = ctx.get::<bool>(id);
+        let on = self.v.pane == Pane::Friends;
+        let grown = ctx.animate_bool(id.with("grown"), over, Tuning::new(0.32, 0.9));
+        let lit = ctx.animate_bool(id.with("on"), on, Tuning::SMOOTH).clamp(0., 1.);
+        Panel::new("listening-activity", a.expand(1.5 * grown)).presence(shown).corner(button_corner(a.height())).padding(0.).show(ctx, |ui| {
+            ui.opacity = shown;
+            let label = tr("Listening activity");
+            let (r, h) = hit(ui, "listening-activity", a, label);
+            let gel = PressEffect::update(ui.ctx, &r, 1.);
+            let click = look::since_click(ui.ctx, &r);
+            let color = look::MUTED.lerp(WHITE, h).lerp(accent_color(), lit);
+            gesture::alive(ui, r.id, r.hovered, click, a.center(), 20. * gel.scale, Icon::People, color);
+            if r.hovered {
+                tooltip(ui.ctx, r.id, a, label)
+            }
+            if r.hovered != over {
+                ui.ctx.set(id, r.hovered);
+                ui.ctx.request_repaint()
+            }
+            if r.clicked() {
+                self.flip(Pane::Friends)
+            }
+        })
+    }
     pub fn friends_button(&mut self, ui: &mut Ui, a: Rect) {
         if icon(ui, "listening-activity", a, Icon::People, tr("Listening activity"), self.v.pane == Pane::Friends) {
             self.flip(Pane::Friends)

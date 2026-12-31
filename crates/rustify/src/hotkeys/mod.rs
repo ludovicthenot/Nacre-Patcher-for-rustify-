@@ -18,6 +18,23 @@ use macos as imp;
 #[cfg(windows)]
 use windows as imp;
 
+#[cfg(windows)]
+pub use windows::register;
+/// Whether no other program has these keys. Tests leave the keyboard of the person alone.
+pub fn free(s: Shortcut) -> bool {
+    #[cfg(all(windows, not(test)))]
+    return windows::free(s);
+    #[cfg(not(all(windows, not(test))))]
+    return s.key != Key::Char('m') || !s.alt;
+}
+/// What these keys type, for those who need them to write.
+pub fn types(s: Shortcut) -> Option<char> {
+    #[cfg(all(windows, not(test)))]
+    return windows::types(s);
+    #[cfg(not(all(windows, not(test))))]
+    return (s.key == Key::Char('e') && s.alt).then_some('€');
+}
+
 /// Actions with the keys they shall have.
 pub type Keys = Vec<(Action, Shortcut)>;
 

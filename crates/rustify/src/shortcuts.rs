@@ -142,7 +142,7 @@ impl Shortcut {
     }
     /// One for other windows, or `None` when it would take away a key that people type with.
     /// The system knows keys and no characters, so digits and symbols go by their `place`.
-    fn global(key: Key, place: Option<char>, m: Modifiers) -> Option<Self> {
+    pub fn global(key: Key, place: Option<char>, m: Modifiers) -> Option<Self> {
         let key = match key {
             Key::Char(c) if !c.is_ascii_alphabetic() => Key::Char(place?),
             key => key,
@@ -165,7 +165,7 @@ impl Shortcut {
         Some(Self { key, control, command, alt, shift })
     }
     /// How it is saved, the same on every system.
-    fn text(self) -> String {
+    pub fn text(self) -> String {
         let key = match self.key {
             Key::Char(c) => c.to_uppercase().collect(),
             Key::F(n) => format!("F{n}"),
@@ -175,7 +175,7 @@ impl Shortcut {
         held.into_iter().filter(|h| h.0).map(|h| h.1).collect::<String>() + &key
     }
     /// The keys as they are called on the keyboard.
-    fn caps(self) -> Vec<String> {
+    pub fn caps(self) -> Vec<String> {
         let key = match self.key {
             Key::Space => tr("Space").to_owned(),
             Key::Left => "←".into(),
@@ -267,6 +267,18 @@ impl Shortcuts {
         self.set(action, Some(s));
         before
     }
+    /// Which action has these keys, here or, with `global`, in other windows.
+    pub fn holder(&self, s: Shortcut, global: bool) -> Option<Action> {
+        global.then(|| self.owner(s, true)).flatten().or_else(|| self.owner(s, false))
+    }
+    /// Takes the keys away from whatever has them.
+    pub fn free(&mut self, s: Shortcut) {
+        for global in [false, true] {
+            if let Some(a) = self.owner(s, global) {
+                self.set(a, None)
+            }
+        }
+    }
     /// Takes the next pressed shortcut among those `wanted`. In a text field only some work.
     pub fn take(&self, input: &mut Input, typing: bool, wanted: impl Fn(Action) -> bool) -> Option<Action> {
         let mut n = 0;
@@ -352,7 +364,7 @@ impl Desk {
     /// Does what was pressed in other windows, and asks the system for the keys again when they changed.
     pub fn pump_hotkeys(&mut self, ctx: &mut Context) {
         // While the listener presses new keys, the old ones have to come here like any other.
-        let paused = self.v.recording.is_some() && !hotkeys::kept_by_desktop();
+        let paused = (self.v.recording.is_some() || self.v.dock_keys.open) && !hotkeys::kept_by_desktop();
         let wanted = (self.extra.hotkeys && !paused).then(|| self.extra.shortcuts.global());
         if self.v.hotkeys_for != wanted {
             // The old ones are free before the new ones are asked for.

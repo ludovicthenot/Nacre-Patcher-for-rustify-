@@ -45,9 +45,9 @@ const HALF_SHAPE: u32 = 6;
 /// Shape kinds of a flooding picture and of the kept picture behind everything.
 const FLOOD_SHAPE: u32 = 9;
 const WALL_SHAPE: u32 = 11;
-/// From this kind on a shape is one of `views.wgsl`. They have a picture of their own, so they never
-/// share a batch with others.
-const FIRST_VIEW: u32 = 14;
+/// The kinds of shapes in `views.wgsl`. They have a picture of their own, so they never share a batch
+/// with others. Those after them are in `shape.wgsl` again.
+const VIEWS: std::ops::RangeInclusive<u32> = 14..=18;
 /// The picture behind everything is very soft, so it is kept this many times
 /// smaller and only drawn when it changes.
 const WALL_SCALE: u32 = 4;
@@ -2593,7 +2593,7 @@ impl Renderer {
                 let end = end.min(bedded as u32);
                 let img = self.images.get(&image.0).or_else(|| self.images.get(&ANY_IMAGE.0));
                 if let (true, Some((_, g))) = (start < end, img) {
-                    let view = plan.shapes[start as usize].kind >= FIRST_VIEW;
+                    let view = VIEWS.contains(&plan.shapes[start as usize].kind);
                     rp.set_pipeline(if view { &self.view_pipe } else { &self.shape_pipe });
                     rp.set_bind_group(2, g, &[]);
                     rp.draw(0..4, start..end);
@@ -2779,7 +2779,7 @@ impl Renderer {
                             if start >= end {
                                 continue;
                             }
-                            let view = plan.shapes[start as usize].kind >= FIRST_VIEW;
+                            let view = VIEWS.contains(&plan.shapes[start as usize].kind);
                             if whole {
                                 batch(&mut rp, &mut mode, view);
                                 rp.set_bind_group(2, g, &[]);

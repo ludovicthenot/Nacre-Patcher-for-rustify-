@@ -151,16 +151,18 @@ mod imp {
         if search.visible && !IsWindowVisible(hwnd).as_bool() {
             return BOOL(1);
         }
-        let mut text = [0u16; 64];
-        let len = GetWindowTextW(hwnd, &mut text);
-        if len > 0
-            && String::from_utf16_lossy(&text[..len as usize]) == "Rustify"
-            && (!GetPropW(hwnd, MARK).is_invalid() || is_player(window_pid(hwnd)))
-            && !search.found.contains(&hwnd)
-        {
+        if (!GetPropW(hwnd, MARK).is_invalid() || unmarked(hwnd)) && !search.found.contains(&hwnd) {
             search.found.push(hwnd);
         }
         BOOL(1)
+    }
+
+    /// The window of a copy older than the mark. The mark alone is enough for the others: while a song
+    /// plays, their title is the name of the song.
+    fn unmarked(hwnd: HWND) -> bool {
+        let mut text = [0u16; 64];
+        let len = unsafe { GetWindowTextW(hwnd, &mut text) }.max(0) as usize;
+        String::from_utf16_lossy(&text[..len]) == "Rustify" && is_player(window_pid(hwnd))
     }
 
     fn player_windows(visible: bool) -> Vec<HWND> {
@@ -332,6 +334,23 @@ mod imp {
             Err(crate::i18n::tr("Couldn’t close the open Rustify window.").into())
         } else {
             Ok(selected.len())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WINDOW_STYLE};
+
+        #[test]
+        fn the_window_is_found_while_a_song_gives_it_its_title() {
+            unsafe {
+                let window = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("Slow Machines - Vera Lund"), WINDOW_STYLE(0), 0, 0, 10, 10, None, None, None, None).unwrap();
+                assert!(!player_windows(false).contains(&window));
+                mark(window.0 as isize);
+                assert!(player_windows(false).contains(&window));
+                DestroyWindow(window).unwrap();
+            }
         }
     }
 }

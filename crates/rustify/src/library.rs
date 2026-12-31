@@ -1009,7 +1009,8 @@ impl Desk {
         let at = if narrow { b.center() } else { vec2(b.left() + 22., b.center().y) };
         let words = muted_color().lerp(WHITE, h.max(t));
         let mut shell = std::mem::take(&mut self.v.mark);
-        nacre::entry(ui, &mut shell, b, at, 23. - down * 2., [words, words.fade(name)], h, sweep, narrow);
+        let news = self.news_pearl(ui);
+        nacre::entry(ui, &mut shell, b, at, 23. - down * 2., [words, words.fade(name)], h, [sweep, news], narrow);
         self.v.mark = shell;
         if narrow && r.hovered {
             beside(ui, r.id, b, nacre::NAME)
@@ -1275,7 +1276,10 @@ impl Desk {
         let (w, h) = (ui.available_width(), self.look.row);
         let ts = list.tracks;
         let len = list.order.map_or(ts.len(), |o| o.len().min(ts.len()));
-        let album = w > 640.
+        // How often a song was played tells more about an artist than its album, which gives way first.
+        let counted = ts.iter().take(30).any(|t| t.playcount.is_some());
+        let by_artist = counted && list.uri.starts_with("spotify:artist:");
+        let album = w > if by_artist { 740. } else { 640. }
             && !list.uri.starts_with("spotify:album:")
             && ts.iter().take(30).any(|t| t.album.as_ref().is_some_and(|a| !a.name.is_empty()));
         let mix = self.mixes(list.uri);
@@ -1285,7 +1289,6 @@ impl Desk {
         // Tempo and key take the place of how often a song was played, while the songs move apart.
         let open = ui.ctx.animate_bool(Id::new(("mix-opens", list.uri)), mix, Tuning::new(0.44, 1.)).clamp(0., 1.);
         let tempo_w = if w > 520. { (76. + (ui.ctx.measure(tr("Key"), 12.5, Weight::Medium).x + 16.).clamp(74., 110.)) * open } else { 0. };
-        let plays = open < 0.99 && w > 860. && ts.iter().take(30).any(|t| t.playcount.is_some());
         let flat = css::spotify();
         if self.v.selecting && canonical_uri(list.uri) == self.v.selection_uri {
             self.track_selection_bar(ui, &list);
@@ -1293,14 +1296,17 @@ impl Desk {
         let choosing = self.v.selecting && canonical_uri(list.uri) == self.v.selection_uri;
         let liked_page = list.uri == LIKED || list.uri == LIKED_SONGS_URI || self.route.uri() == LIKED;
         let added = w > 760. && (liked_page || flat && ts.iter().take(30).any(|t| !t.added_at.is_empty()));
+        let plays = counted && open < 0.99 && w > if by_artist { 430. } else if added { 860. } else if album { 760. } else { 520. };
+        // The column comes and goes softly, and with it the room of the titles.
+        let plays_in = ui.ctx.animate_bool(Id::new(("plays-column", list.uri)), plays, Tuning::new(0.36, 1.)).clamp(0., 1.);
         const DATE_W: f32 = 132.;
         let time_x = w - 92.;
         let cols_right = time_x - 40.;
         let date_x = if added { cols_right - DATE_W } else { cols_right };
         // Numbers that go stay where they are, and those that come wait until there is room for them.
         let plays_at = date_x - if flat && added { 28. } else { 8. } - 96.;
-        let plays_x = if plays { lerp(plays_at, date_x, open) } else { date_x };
-        let (plays_t, tempo_t) = ((1. - 3. * open).max(0.), ((open - 0.7) / 0.3).max(0.));
+        let plays_x = lerp(date_x, plays_at, plays_in * (1. - open));
+        let (plays_t, tempo_t) = ((1. - 3. * open).max(0.) * (plays_in * 2. - 1.).max(0.), ((open - 0.7) / 0.3).max(0.));
         let text_x = if list.art { 46. + h } else { 46. };
         let free = plays_x - text_x - 8. - tempo_w;
         let title_w = (if album { free * 0.57 } else { free }).max(60.);
@@ -1336,7 +1342,7 @@ impl Desk {
             if added {
                 text_snug(ui, sub(a, date_x, 0., DATE_W - 8., 26.), tr("Date added"), size, Weight::Medium, MUTED);
             }
-            if plays {
+            if plays_t > 0. {
                 right(ui, sub(a, plays_at - 20., 0., 112., 26.), tr("Plays"), size, Weight::Medium, muted_color().fade(plays_t));
             }
             if flat {
@@ -1420,7 +1426,13 @@ impl Desk {
             let y = b.height() * 0.5;
             let title = sub(b, text_x, if artists { y - 20. } else { y - 11. }, title_w, 22.);
             let (size, weight) = if flat { (14.5, Weight::Regular) } else { (14.5, Weight::Semibold) };
+            let noted = self.note(list.uri, &t.uri).is_some();
+            let title = if noted { sub(title, 0., 0., title.width() - notes::MARK_W - 6., title.height()) } else { title };
             text(ui, title, name, size, weight, if on { accent_color() } else { WHITE });
+            if noted {
+                let x = title.left() + ui.ctx.measure(name, size, weight).x.min(title.width()) + 4.;
+                self.note_mark(ui, id.with("note"), x, title.center().y, list.uri, t)
+            }
             let (mut on_artist, mut on_album) = (false, false);
             if artists {
                 let mut artists_x = text_x;
@@ -1439,7 +1451,18 @@ impl Desk {
                     artists_x += explicit_badge(ui, sub(b, artists_x, y, 17., 18.));
                 }
                 let artists_w = (title_w - (artists_x - text_x)).max(10.);
-                on_artist = self.artist_line(ui, id.with("by"), sub(b, artists_x, y, artists_w, 18.), t, 12.2);
+                // Without room for the column they stand behind the names.
+                let below = t.playcount.filter(|_| by_artist && plays_in < 0.5).map(|n| i18n::tn("{count} play", "{count} plays", n));
+                let below_w = below.as_ref().map_or(0., |s| ui.ctx.measure(s, 12.2, Weight::Regular).x + 14.);
+                let names_w = ui.ctx.measure(&t.artist_names, 12.2, Weight::Regular).x.min((artists_w - below_w).max(10.));
+                // On the page of an artist a name cut to its first letter says nothing.
+                let names_w = if below.is_some() && names_w < 44. { 0. } else { names_w };
+                if below.is_none() || names_w > 0. {
+                    on_artist = self.artist_line(ui, id.with("by"), sub(b, artists_x, y, if below.is_some() { names_w } else { artists_w }, 18.), t, 12.2)
+                }
+                if let Some(s) = below {
+                    text(ui, sub(b, artists_x + names_w, y, below_w + 2., 18.), &if names_w > 0. { format!(" · {s}") } else { s }, 12.2, Weight::Regular, muted_color().fade(1. - 2. * plays_in))
+                }
             }
             if let Some(tempo) = self.tempo(&t.uri).filter(|_| tempo_w > 0.).cloned() {
                 let opacity = ui.opacity;
@@ -1471,8 +1494,8 @@ impl Desk {
                     text(ui, mid(date_x, DATE_W), &when, 12.2, Weight::Regular, MUTED);
                 }
             }
-            if let Some(n) = t.playcount.filter(|_| plays) {
-                right(ui, mid(plays_at, 92.), &format_count(n), 12.2, Weight::Regular, muted_color().fade(plays_t));
+            if let Some(n) = t.playcount.filter(|_| plays_t > 0.) {
+                right(ui, mid(plays_at, 92.), &format_count(n), 12.2, Weight::Regular, muted_color().lerp(text_color(), 0.7 * light).fade(plays_t));
             }
             self.heart(ui, id.with("like"), sub(b, time_x - 34., y - 17., 34., 34.), t, hover);
             let time = if t.duration_ms == 0 {
@@ -1981,7 +2004,7 @@ impl Desk {
                 ui.ctx.request_repaint_after(Duration::from_millis(33));
             }
         }
-        if !searching || settings_hit_any(&q, &["Equalizer", "Bass", "Treble", "Preset", "EQ"]) {
+        if !searching || settings_hit_any(&q, &["Equalizer", "Bass", "Treble", "Preset", "EQ", "Effect", "8D audio"]) {
             if searching {
                 settings_mark();
             }
@@ -2067,7 +2090,8 @@ impl Desk {
             let size = control_width(ui);
             let b = setting_row(ui, tr("Version of the interface and themes"), size);
             if pill(ui, "themes", b, tr("Themes"), Some(Icon::Palette), false) {
-                self.visit(Route::Themes)
+                self.visit(Route::Themes);
+                (self.themes.tab, self.themes.from_top) = (themes::Tab::Shop, true)
             }
         }
         if searching {
@@ -2076,9 +2100,9 @@ impl Desk {
             self.own_style(ui, &q)
         } else {
             let size = control_width(ui);
-            let b = setting_row(ui, tr("Theme settings, zoom and performance"), size);
+            let b = setting_row(ui, tr("Zoom, app icon and performance"), size);
             if pill(ui, "appearance", b, tr("Appearance"), Some(Icon::Sliders), false) {
-                self.adjust_theme()
+                self.adjust_app()
             }
         }
         #[cfg(windows)]
@@ -2197,7 +2221,11 @@ impl Desk {
                 tr("Discord shows your usual Spotify activity. Link Spotify in Discord under Connections and turn on showing it as your status there.")
             },
         );
+        if self.extra.discord && !self.extra.own_presence() && !self.extra.no_connect {
+            note(ui, tr("Friends can then listen along with you from Discord, and you with them, whether they use Rustify or Spotify. To join somebody, play any song here first, so that Discord finds this app. It takes Spotify Premium."))
+        }
         if self.extra.own_presence() {
+            note(ui, tr("Listening along with friends only works when this is set to Spotify."));
             note(
                 ui,
                 tr("Uses the Rustify Discord application. The GitHub button is visible to other viewers; Discord hides it from your own profile."),
@@ -2299,7 +2327,7 @@ impl Desk {
                 {
                     self.updater.check_now();
                     #[cfg(windows)]
-                    self.fresh.check(true);
+                    self.fresh.check(true, ui.ctx.waker());
                 }
             }
             #[cfg(windows)]

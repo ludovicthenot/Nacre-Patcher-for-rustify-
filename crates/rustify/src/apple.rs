@@ -756,14 +756,9 @@ fn capsule(ui: &mut Ui, key: impl Hash, a: Rect, label: &str, i: Icon) -> bool {
     }
     r.clicked()
 }
-/// A bar that fills up, without a knob. It grows under the pointer. Returns the value the pointer
-/// picks while it is held, and whether it was let go.
-fn slim(ui: &mut Ui, key: impl Hash, a: Rect, value: f32, thick: f32, label: &str) -> (Option<f32>, bool) {
-    let (to, done, _) = slim_in(ui, key, a, value, label, |h| Rect::from_center_size(a.center(), vec2(a.width(), thick * (1. + 0.5 * h))));
-    (to, done)
-}
-/// That bar where `line` says for how much the pointer is on it, which is returned as well. `a` is
-/// what takes the pointer.
+/// A bar that fills up, without a knob. `line` says where it is for how much the pointer is on it, `a` is what
+/// takes the pointer. Returns the value the pointer picks while it is held, whether it was let go, and how much
+/// the pointer is on it.
 fn slim_in(ui: &mut Ui, key: impl Hash, a: Rect, value: f32, label: &str, line: impl Fn(f32) -> Rect) -> (Option<f32>, bool, f32) {
     let id = ui.make_id(key);
     let r = ui.interact(id, a, Sense::Drag);
@@ -1097,10 +1092,16 @@ impl Desk {
         }
         ctx.background().fill(Rect { min: s.min - vec2(64., 64.), max: vec2(SIDE, s.bottom() + 64.) }, 0., tint.fade(0.4));
         if let Some(Page::Artist(a)) = held.as_deref() {
-            self.photo_apple(ctx, main, a, tint, self.v.apple.held_scroll, shown * self.v.apple.held)
+            self.photo_apple(ctx, main, a, tint, self.v.apple.held_scroll, shown * self.v.apple.held, 1.)
         }
         if let Some((a, alpha)) = active_artist {
-            self.photo_apple(ctx, main, a, tint, self.v.page_scroll, alpha)
+            let there = self.photo_ready(ctx, &a.header_art, main.width().max(main.width() * PHOTO_TALL)).is_some();
+            let since = motion::since(ctx, Id::new("apple-opens"), (&a.uri, there));
+            let open = if !there { 0. } else if ctx.theme.reduce_motion { 1. } else { stage::phase(ctx.time, since, 1.15) };
+            if open < 1. && there {
+                ctx.request_repaint()
+            }
+            self.photo_apple(ctx, main, a, tint, self.v.page_scroll, alpha, look::smooth(open))
         }
         ctx.set_negative(was);
         tint
@@ -1108,7 +1109,8 @@ impl Desk {
     /// The picture on top of the page of an artist that is scrolled by `y`. It moves slower than the page.
     /// Its lower part is blurred and goes over into the page, and further down on the page all of it does.
     /// Below the sidebar and the sheet it goes on as in a mirror.
-    fn photo_apple(&mut self, ctx: &mut Context, page: Rect, a: &ArtistPage, tint: Color, y: f32, shown: f32) {
+    /// Until `open` is 1 it is seen through a circle that grows out of its middle, as on the other pages.
+    fn photo_apple(&mut self, ctx: &mut Context, page: Rect, a: &ArtistPage, tint: Color, y: f32, shown: f32, open: f32) {
         let art = &a.header_art;
         let gone = ((y - PHOTO_GOES.0) / (PHOTO_GOES.1 - PHOTO_GOES.0)).clamp(0., 1.);
         if art.sources.is_empty() || shown <= 0.001 || gone >= 1. {
@@ -1128,8 +1130,10 @@ impl Desk {
             rect(0., (1. - k) * 0.25, 1., k)
         };
         let mirror_uv = Rect { min: vec2(uv.max.x, uv.min.y), max: vec2(uv.min.x, uv.max.y) };
-        let side = shown * (1. - gone);
+        let side = shown * (1. - gone) * open;
         let far = ctx.screen.expand(64.);
+        let eye = b.min + vec2(w * 0.5, b.height() * 0.36);
+        let circle = crate::arena::iris(150., b, eye, open);
         let edge = page.right();
         // The energy saver goes without, but not behind the names of the sidebar.
         let blur = if ctx.quality == Quality::Low { 0. } else { PHOTO_BLUR };
@@ -1143,19 +1147,27 @@ impl Desk {
             }
             let mut p = ctx.background();
             p.clip = p.clip.intersect(clip);
-            p.soft_image(
-                b.translate(vec2(x, 0.)),
-                id,
-                u,
-                tint.alpha(shown * seen),
-                blur * gone,
-                blur,
-                blur_start,
-                tint_start,
-                gone,
-                90.,
-                0.28,
-            );
+            let draw = |p: &mut rust_glass::paint::Painter| {
+                p.soft_image(
+                    b.translate(vec2(x, 0.)),
+                    id,
+                    u,
+                    tint.alpha(shown * seen),
+                    blur * gone,
+                    blur,
+                    blur_start,
+                    tint_start,
+                    gone,
+                    90.,
+                    0.28,
+                )
+            };
+            if open < 1. {
+                let mask = p.add_soft_mask(Rect::from_center_size(eye, Vec2::splat(circle * 2.)), Corner::Capsule, 1.5 + 46. * open);
+                p.with_mask(mask, draw)
+            } else {
+                draw(&mut p)
+            }
         }
         // Behind the sidebar, draw the mirrored photo already blurred so the sidebar needs no live blur pass.
         let side_clip = Rect { min: far.min, max: vec2(SIDE, far.bottom()) };
@@ -1316,7 +1328,11 @@ impl Desk {
                 let sweep = ui.ctx.animate_bool(r.id.with("sweep"), r.hovered, Tuning::new(0.62, 1.));
                 let mut shell = std::mem::take(&mut self.v.mark);
                 shell.mark(ui, at, 19., sweep, accent_color());
-                self.v.mark = shell
+                self.v.mark = shell;
+                let news = self.news_pearl(ui);
+                if news > 0.01 {
+                    nacre::pearl(&mut ui.painter(), vec2(b.right() - 14., b.center().y), news)
+                }
             }
             None => touch::nav_icon(ui, r.id, r.hovered, at, side_icon(i), i, accent_color()),
         }
@@ -2050,19 +2066,22 @@ impl Desk {
         ui.opacity *= lerp(1., TRACE, was);
         ui.enabled &= was < 0.5;
         let art = rect(a.left() + left, a.top() + 10., 34., 34.);
-        self.now_cover(ui, art);
-        self.v.bar_cover = art;
-        let (r, h) = hit(ui, "expand", art, tr("Expand player"));
-        on_color(ui, |ui| {
-            ui.painter().fill(art, cover_radius(34.), Color::black(0.5 * h));
-            ui.painter().icon(art.center(), 16., Icon::ArrowsOut, Color::white(h))
-        });
-        if r.clicked() {
-            self.expand_player()
-        } else if r.secondary_clicked {
-            self.song_menu(ui.ctx)
+        let slot = self.bar_slot(ui, art);
+        if slot > 0.5 && self.v.poster.lies() {
+            let (r, h) = hit(ui, "expand", art, tr("Expand player"));
+            on_color(ui, |ui| {
+                ui.painter().fill(art, cover_radius(34.), Color::black(0.5 * h));
+                ui.painter().icon(art.center(), 16., Icon::ArrowsOut, Color::white(h))
+            });
+            if r.clicked() {
+                self.expand_player()
+            } else if r.secondary_clicked {
+                self.song_menu(ui.ctx)
+            }
         }
-        let words = rect(art.right() + 10., mid - 17., right - left - 44. - 40., 34.);
+        // The name goes where the cover was.
+        let closes = 44. * (1. - slot);
+        let words = rect(art.right() + 10. - closes, mid - 17., right - left - 44. - 40. + closes, 34.);
         if was < 0.5 {
             self.v.right_targets.push((words, Menu::track(t.clone(), None)))
         }
@@ -2130,7 +2149,7 @@ impl Desk {
         let top = sub(a, 0., 0., w + 1., line + 2.);
         text(ui, top, name, size, Weight::Semibold, WHITE);
         if hit(ui, "source", top, name).0.clicked() {
-            self.open_own(ui.ctx, t)
+            self.song_panel(ui.ctx)
         }
         if t.explicit {
             explicit(ui, top.right(), top.center().y);
@@ -2195,8 +2214,13 @@ impl Desk {
             self.continue_playing_apple(ui, body);
             return;
         }
+        if pane == Pane::Details {
+            // The light of the cover begins at the upper edge of the sheet, beside the buttons of the window.
+            let panel = Rect { min: vec2(a.left(), ui.ctx.screen.top()), max: a.max };
+            let room = poster::Room { panel, corner: 0., pad: 18., head: a.top() + 50. - panel.top() };
+            return self.details_pane(ui, room);
+        }
         let title = match pane {
-            Pane::Details => tr("Song details"),
             Pane::Connect => tr("Devices"),
             Pane::AudioOutput => tr("Audio output"),
             _ => "",
@@ -2213,7 +2237,6 @@ impl Desk {
         ui.in_rect("body", body, |ui| {
             ui.spacing = 10.;
             match pane {
-                Pane::Details => self.details(ui),
                 Pane::Connect => self.connect_pane(ui),
                 Pane::AudioOutput => self.devices(ui),
                 _ => match self.audio.now_playing.clone() {
@@ -2639,6 +2662,10 @@ impl Desk {
             }
             y += line
         }
+        if self.at_table(h.rows.uri) {
+            self.table_faces(ui, vec2(b.left(), b.top() + y + 17.), (h.rows.uri, h.rows.name), 26.);
+            y += 32.
+        }
         // A playlist also says whom it is for and who can see it, a little further down.
         let low = h.rows.uri.starts_with("spotify:playlist:");
         let (down, size) = if low { ((y + 30.).min(z - 60.).max(y + 3.), 12.5) } else { (y + 3., 11.5) };
@@ -2910,6 +2937,7 @@ impl Desk {
         let size = room.between([record_size(alone, shut, gap), record_size(beside, open, gap)]);
         self.newest_and_top(ui, a, &h.rows);
         self.discography_shelf(ui, a, size);
+        self.concert_shelf(ui, a);
         let made = {
             // Those on the last shelf are by others, whose names stay.
             let guest = |c: &Card| Card { title: record_title(&c.title, a.releases.get(&c.uri)), ..c.clone() };
@@ -3163,6 +3191,10 @@ impl Desk {
             let name = record_title(&al.name, facts);
             facts.and_then(|f| f.year).map_or(name.clone(), |y| format!("{name} · {y}"))
         });
+        let below = match t.playcount {
+            Some(n) => format!("{} · {below}", i18n::tn("{count} play", "{count} plays", n)),
+            None => below,
+        };
         let kept = self.kept_mark(ui, &t.uri, b.left() + x, b.top() + 37.);
         let line_2 = sub(b, x + kept, 28., w - kept, 18.);
         match t.album.as_ref().filter(|al| !al.uri.is_empty()) {
@@ -3488,7 +3520,8 @@ impl Desk {
             let below = !t.artist_names.is_empty() && (list.art || shown < 0.5 && (!record || t.artist_names != usual));
             // Where the artist has a column the sign of a download stands there alone.
             let kept = self.kept(&t.uri) != offline::Kept::No;
-            let marks = if t.explicit { 18. } else { 0. };
+            let noted = self.note(list.uri, &t.uri).is_some();
+            let marks = if t.explicit { 18. } else { 0. } + if noted { notes::MARK_W + 2. } else { 0. };
             let wide = ui.ctx.measure(name, 13., Weight::Medium).x.min(title_w - marks);
             let count = t.playcount.map(format_count).filter(|_| plays && !named);
             let lines = if below || kept { 1. } else if count.is_some() { down } else { 0. };
@@ -3496,6 +3529,9 @@ impl Desk {
             text(ui, top, name, 13., Weight::Medium, if t.playable || !record { WHITE } else { FAINT });
             if t.explicit {
                 explicit(ui, top.right(), top.center().y);
+            }
+            if noted {
+                self.note_mark(ui, id.with("note"), top.right() + if t.explicit { 19. } else { 2. }, top.center().y, list.uri, t)
             }
             let kept = if kept { self.kept_mark(ui, &t.uri, b.left() + lead, mid + 9.5) } else { 0. };
             let (mut on_artist, mut on_name) = (false, false);

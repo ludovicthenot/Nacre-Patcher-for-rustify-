@@ -52,6 +52,9 @@ impl Desk {
     }
 }
 
+/// Between the words and their translation, as a share of their size.
+const SAID_GAP: f32 = 0.08;
+
 /// A line with what stands above and below it.
 struct Stack {
     main: Rc<TextLayout>,
@@ -60,6 +63,8 @@ struct Stack {
     /// First and last byte, where it goes, and the kana.
     ruby: Vec<(usize, usize, Vec2, Rc<TextLayout>)>,
     latin: Option<Rc<TextLayout>>,
+    /// The line in another language, and how far it has unfolded.
+    said: Option<(Rc<TextLayout>, f32)>,
     height: f32,
 }
 impl Stack {
@@ -80,7 +85,20 @@ impl Stack {
         // The last line has no kana below it that need room.
         let base = main.size.y.max(size) - if ruby.is_empty() { 0. } else { size * 0.24 };
         let height = base + latin.as_ref().map_or(0., |l| l.size.y);
-        Self { main, base, ruby, latin, height }
+        Self { main, base, ruby, latin, said: None, height }
+    }
+    /// Unfolds the translation below everything else.
+    fn say(mut self, ui: &mut Ui, words: Option<&str>, style: &TextStyle, wrap: f32, open: f32) -> Self {
+        if let Some(words) = words.filter(|w| !w.is_empty() && open > 0.) {
+            let l = ui.layout_text(words, &said::style(style, wrap));
+            self.height += (l.size.y + style.size * SAID_GAP) * open;
+            self.said = Some((l, open))
+        }
+        self
+    }
+    /// The room [`Stack::say`] takes in the end.
+    fn said_room(ui: &mut Ui, words: Option<&String>, style: &TextStyle, wrap: f32) -> f32 {
+        words.filter(|w| !w.is_empty()).map_or(0., |w| ui.layout_text(w, &said::style(style, wrap)).size.y + style.size * SAID_GAP)
     }
 }
 
@@ -188,6 +206,45 @@ fn timed_words(line: &lyrics::LyricLine, length: u64) -> lyrics::LyricLine {
         ..line.clone()
     }
 }
+/// The time of every word of a translation: it is reached when the voice is as far in its own line.
+fn beside(line: &lyrics::LyricLine, until: u64, said: &str) -> lyrics::LyricLine {
+    let whole = line.words.len().max(1) as f32;
+    let s = &line.syllables;
+    // How far in the line the voice is at which time. It waits where nobody sings.
+    let mut way: Vec<(f32, f32)> = Vec::with_capacity(2 * s.len() + 2);
+    for (i, c) in s.iter().enumerate() {
+        let next = s.get(i + 1);
+        let limit = next.map_or(until, |n| n.start_ms);
+        way.push((c.start as f32 / whole, c.start_ms as f32));
+        way.push((next.map_or(1., |n| n.start as f32 / whole), c.end_ms.unwrap_or(limit).min(limit).min(c.start_ms + 6_000).max(c.start_ms) as f32))
+    }
+    if way.is_empty() {
+        way.extend([(0., line.start_ms as f32), (1., until.max(line.start_ms) as f32)])
+    }
+    // `late` takes the last moment it is there, for where a word begins after a break.
+    let when = |x: f32, late: bool| {
+        let n = way.partition_point(|p| if late { p.0 <= x } else { p.0 < x });
+        match (n.checked_sub(1).map(|n| way[n]), way.get(n)) {
+            (Some(a), Some(b)) => a.1 + (b.1 - a.1) * ((x - a.0) / (b.0 - a.0).max(1e-6)).clamp(0., 1.),
+            (Some(a), None) => a.1,
+            (None, Some(b)) => b.1,
+            (None, None) => line.start_ms as f32,
+        }
+    };
+    let long = said.len().max(1) as f32;
+    let ranges = words(said);
+    let last = ranges.len().saturating_sub(1);
+    let syllables = ranges
+        .iter()
+        .enumerate()
+        .map(|(n, r)| {
+            let from = when(r.start as f32 / long, n > 0);
+            let to = when(if n == last { 1. } else { r.end as f32 / long }, false);
+            lyrics::Syllable { start: r.start, start_ms: from as u64, end_ms: Some(to.max(from + 90.) as u64) }
+        })
+        .collect();
+    lyrics::LyricLine { words: said.into(), start_ms: line.start_ms, syllables, ..Default::default() }
+}
 /// How large each word is right now. It swells as it is sung and settles again
 /// while the next one takes over.
 fn swells(line: &lyrics::LyricLine, now: u64, end: u64) -> Vec<(std::ops::Range<usize>, f32)> {
@@ -209,7 +266,7 @@ fn swells(line: &lyrics::LyricLine, now: u64, end: u64) -> Vec<(std::ops::Range<
             let down = 1. - look::ease_out(now.saturating_sub(until) as f32 / 620.);
             // A word grows by its share of the space around it, never into
             // its neighbours, so a long one grows less.
-            let room = (4. / line.words[r.clone()].chars().count().max(1) as f32).min(1.);
+            let room = (2. / line.words[r.clone()].chars().count().max(1) as f32).min(1.);
             (r, 0.10 * room * up * down)
         })
         .collect()
@@ -414,7 +471,7 @@ fn unsharp(ui: &mut Ui, at: Vec2, l: &Rc<TextLayout>, c: Color, scale: f32, abou
 }
 
 /// A quiet switch below the lyrics.
-fn chip(ui: &mut Ui, key: &str, a: Rect, label: &str, on: bool) -> bool {
+fn chip(ui: &mut Ui, key: &str, a: Rect, label: &str, on: bool, busy: bool) -> bool {
     let (r, h) = hit(ui, key, a, label);
     let t = ui.ctx.animate_bool(r.id.with("on"), on, Tuning::SNAP).clamp(0., 1.);
     let gel = PressEffect::update(ui.ctx, &r, 1.);
@@ -422,6 +479,26 @@ fn chip(ui: &mut Ui, key: &str, a: Rect, label: &str, on: bool) -> bool {
     let mut p = ui.painter();
     p.fill(gel.rect, corner, Color::white(0.08 + 0.07 * h + 0.17 * t));
     touch_light(&mut p, &gel, corner, 0.2);
+    drop(p);
+    if busy {
+        // Light runs through it until the words are there.
+        let still = ui.ctx.theme.reduce_motion;
+        let way = if still { 0.5 } else { (ui.ctx.time as f32 * 0.85).fract() };
+        let (b, wide) = (gel.rect, gel.rect.width() * 0.55);
+        let x = b.left() - wide + (b.width() + wide) * way;
+        let clip = ui.clip;
+        ui.clip = clip.intersect(b);
+        let half = |n: f32| rect(x + wide * 0.5 * n, b.top(), wide * 0.5, b.height());
+        let (none, light) = (Color::white(0.), Color::white(0.26));
+        let mut p = ui.painter();
+        p.gradient(half(0.), 0., none, light, vec2(1., 0.));
+        p.gradient(half(1.), 0., light, none, vec2(1., 0.));
+        drop(p);
+        ui.clip = clip;
+        if !still {
+            ui.ctx.request_repaint()
+        }
+    }
     button_words(ui, a.expand2(vec2(4., 0.)), &gel, label, None, 12., Weight::Semibold, Color::white(0.62 + 0.38 * h.max(t)));
     r.clicked()
 }
@@ -475,28 +552,47 @@ impl Desk {
         None
     }
     /// Who wrote the lyrics down, and how they can be read.
-    fn verse_foot(&mut self, ui: &mut Ui, a: Rect, l: &lyrics::Lyrics, middle: bool, flat: bool) {
+    fn verse_foot(&mut self, ui: &mut Ui, a: Rect, uri: &str, l: &lyrics::Lyrics, middle: bool, flat: bool) {
         let provider = l.provider_display_name.as_deref().or(l.provider.as_deref());
         let provider = &provider.map_or_else(|| tr("Lyrics").to_owned(), |name| tf("Lyrics from {name}", &[("name", name)]));
         let (furigana, latin) = readings::wanted(l.lines.iter().map(|l| l.words.as_str()));
-        let chips = [(furigana, tr("Furigana"), &mut self.extra.no_furigana, false), (latin, tr("Romanization"), &mut self.extra.lyric_latin, true)];
-        let chips: Vec<_> = chips.into_iter().filter(|c| c.0).map(|c| (c.1, ui.ctx.measure(c.1, 12., Weight::Semibold).x + 20., c.2, c.3)).collect();
-        let taken = chips.iter().map(|c| c.1 + 6.).sum::<f32>();
+        let said = said::wanted(l, &said::target(&self.extra));
+        let waits = self.extra.translate && self.said_state(uri).0;
+        let chips = [
+            (furigana, tr("Furigana"), !self.extra.no_furigana, false),
+            (latin, tr("Romanization"), self.extra.lyric_latin, false),
+            (said, tr("Translation"), self.extra.translate, waits),
+            (!flat && l.lines.iter().any(|l| l.words.chars().any(char::is_alphanumeric)), tr("Share"), false, false),
+        ];
+        let chips: Vec<_> = chips.into_iter().enumerate().filter(|(_, c)| c.0).map(|(n, c)| (n, c.1, ui.ctx.measure(c.1, 12., Weight::Semibold).x + 20., c.2, c.3)).collect();
+        let taken = chips.iter().map(|c| c.2 + 6.).sum::<f32>();
         let (size, color) = if flat { (13., Color::white(0.7)) } else { (12., MUTED.fade(0.7)) };
-        let wide = (ui.ctx.measure(provider, size, Weight::Medium).x + 2.).min((a.width() - taken - 12.).max(0.));
+        let room = (a.width() - taken - 12.).max(0.);
+        // Who translated it is told where there is room for that.
+        let both = self.said_by(uri).map(|by| format!("{provider}  ·  {by}")).filter(|s| ui.ctx.measure(s, size, Weight::Medium).x + 2. <= room);
+        let provider = &both.unwrap_or_else(|| provider.clone());
+        let wide = (ui.ctx.measure(provider, size, Weight::Medium).x + 2.).min(room);
         let mut x = if !middle { 6. } else { (a.width() - wide - taken) * 0.5 };
         text(ui, sub(a, x, 0., wide, a.height()), provider, size, Weight::Medium, color);
         x = if !middle { a.width() - taken } else { x + wide };
-        let mut pressed = false;
-        for (label, w, flag, on) in chips {
-            if chip(ui, label, sub(a, x + 6., a.height() * 0.5 - 12., w, 24.), label, *flag == on) {
-                *flag ^= true;
-                pressed = true
+        for (n, label, w, on, waits) in chips {
+            if chip(ui, label, sub(a, x + 6., a.height() * 0.5 - 12., w, 24.), label, on, waits) {
+                match n {
+                    0 => self.extra.no_furigana ^= true,
+                    1 => self.extra.lyric_latin ^= true,
+                    2 => self.translate(),
+                    _ => {
+                        // The line that is sung is the one that is meant.
+                        let pos = self.audio.position_ms;
+                        let line = l.lines.iter().rposition(|l| l.start_ms > 0 && l.start_ms <= pos).unwrap_or(0);
+                        if let Some(t) = self.audio.now_playing.clone().filter(|t| t.uri == uri) {
+                            self.share_song(ui.ctx, &t, Some(line))
+                        }
+                    }
+                }
+                self.save()
             }
             x += w + 6.
-        }
-        if pressed {
-            self.save()
         }
     }
     /// Forgets the lyrics that came with other settings.
@@ -556,6 +652,9 @@ impl Desk {
         let now = clock(ui, pos, playing).saturating_add_signed(self.extra.offset as i64);
         let found = self.readings(&song.uri, l);
         let show = [!self.extra.no_furigana, self.extra.lyric_latin];
+        let said = self.said(&song.uri, l, !old && card.is_none());
+        let open = ui.ctx.animate_bool(ui.make_id(("said", &song.uri, big, card.is_some())), self.extra.translate && said.is_some(), Tuning::new(0.62, 1.)).clamp(0., 1.);
+        let said = said.filter(|_| open > 0.002 && card.is_none());
         // Left aligned on the color of the cover. Black text needs a cover that is bright enough,
         // and the big player is dark at the bottom.
         let flat = big && !middle && css::spotify();
@@ -589,7 +688,7 @@ impl Desk {
         let style = TextStyle::new(size).weight(Weight::Bold).wrap(wrap).align(align);
         let b = rect(a.center().x - width * 0.5, a.top(), width, a.height() - if card.is_some() { 0. } else { 30. });
         if !old && card.is_none() {
-            self.verse_foot(ui, rect(b.left(), b.bottom() + 3., width, 26.), l, middle, flat);
+            self.verse_foot(ui, rect(b.left(), b.bottom() + 3., width, 26.), &song.uri, l, middle, flat);
         }
         let second = TextStyle { size: size * SECOND, weight: Weight::Semibold, ..style };
         let paper = card.map(|_| self.cover_color(Some((&song.art, song.color))).lerp(WHITE, 0.72));
@@ -623,12 +722,32 @@ impl Desk {
                 .then(|| score.parts.partition_point(|p| p.line.start_ms <= now).checked_sub(1))
                 .flatten();
             let n = active.unwrap_or(0);
+            // The translation of every entry has a room of its own. It opens from the line that is sung.
+            let folds: Rc<Vec<f32>> = match &said {
+                None => Rc::new(Vec::new()),
+                Some(said) => {
+                    let key = id.with(("folds", Arc::as_ptr(said) as usize));
+                    ui.ctx.try_get(key).unwrap_or_else(|| {
+                        let of = |p: &Part| {
+                            let main = (!p.rest).then_some((p.index, style));
+                            let all = main.into_iter().chain(p.also.iter().map(|(i, _)| (*i, second)));
+                            all.map(|(i, s)| Stack::said_room(ui, said.lines.get(i), &s, wrap)).sum()
+                        };
+                        let folds: Rc<Vec<f32>> = Rc::new(score.parts.iter().map(of).collect());
+                        ui.ctx.set(key, folds.clone());
+                        folds
+                    })
+                }
+            };
+            let unfold = |i: usize| said::unfolded(open, i.abs_diff(n));
+            let heights: Vec<f32> = score.heights.iter().enumerate().map(|(i, h)| h + folds.get(i).map_or(0., |f| f * unfold(i))).collect();
+            let middle_of = |n: usize| heights[..n].iter().sum::<f32>() + heights[n] * 0.5;
             // The line that is sung sits above the middle: what comes next
             // matters more than what is over.
             let focus = b.height() * if card.is_some() { 0.5 } else if big { 0.40 } else { 0.33 };
             let count = score.parts.len();
             let (lead, tail) = if timed {
-                (focus - score.heights[0] * 0.5, b.height() - focus - score.heights[count - 1] * 0.5)
+                (focus - heights[0] * 0.5, b.height() - focus - heights[count - 1] * 0.5)
             } else {
                 (size, size * 2.)
             };
@@ -662,7 +781,12 @@ impl Desk {
             let tall = id.with("tall");
             let grown = card.is_some() && ui.ctx.try_get::<f32>(tall).is_some_and(|h| h != b.height());
             ui.ctx.set(tall, b.height());
-            let last = ui.ctx.try_get::<usize>(id.with("last")).filter(|_| same && !fresh && !grown);
+            let last = ui.ctx.try_get::<usize>(id.with("last"));
+            // The line stays where it is while the translation opens around it.
+            let unfolds = ui.ctx.try_get::<f32>(id.with("unfolded")).unwrap_or(0.) != open && last == Some(n);
+            ui.ctx.set(id.with("unfolded"), open);
+            let grown = grown || unfolds;
+            let last = last.filter(|_| same && !fresh && !grown);
             if fresh && !old {
                 moves.clear();
                 ui.ctx.set(id.with("place"), Spring::new(n as f32));
@@ -671,7 +795,7 @@ impl Desk {
                 }
             }
             if !old && timed && !free && (last != Some(n) || resume > 0. || grown) {
-                let y = (lead + score.middle(n) - focus).max(0.);
+                let y = (lead + middle_of(n) - focus).max(0.);
                 if last.is_none() {
                     restore_scroll_offset(ui, "lines", vec2(0., y));
                 } else {
@@ -717,7 +841,7 @@ impl Desk {
                     ui.space(lead);
                     let opacity = ui.opacity;
                     for (i, part) in score.parts.iter().enumerate() {
-                        let spot = row(ui, score.heights[i]);
+                        let spot = row(ui, heights[i]);
                         let r = spot.translate(vec2(0., behind(i)));
                         if !ui.clip.intersects(&r.expand(size * 0.3)) {
                             continue;
@@ -781,7 +905,10 @@ impl Desk {
                         let voices = std::iter::once((part.index, &part.line, style.wrap(wide)))
                             .chain(part.also.iter().map(|(n, line)| (*n, line, second)));
                         let voices: Vec<_> = voices
-                            .map(|(n, line, style)| (line, Stack::new(ui, &line.words, reading(n), show, &style)))
+                            .map(|(n, line, style)| {
+                                let words = said.as_ref().and_then(|s| s.lines.get(n)).map(String::as_str);
+                                (line, Stack::new(ui, &line.words, reading(n), show, &style).say(ui, words, &style, wrap, unfold(i)), words)
+                            })
                             .collect();
                         let tall = voices.iter().map(|v| v.1.height + voice_gap).sum::<f32>() - voice_gap;
                         let across = voices.iter().map(|v| v.1.main.size.x).fold(0., f32::max);
@@ -832,11 +959,11 @@ impl Desk {
                         };
                         let color = shade.lerp(WHITE, lit.max(h * 0.50));
                         let mut top = at.y;
-                        for (line, stack) in &voices {
+                        for (line, stack, words) in &voices {
                             let at = vec2(left(stack.main.size.x), top);
                             top += stack.height + voice_gap;
                             if sweep {
-                                self.sing(ui, line, part.until, now, stack, at, scale, origin, shade, l.is_rtl);
+                                self.sing(ui, line, part.until, now, stack, at, scale, origin, shade, l.is_rtl, true);
                             } else {
                                 unsharp(ui, at, &stack.main, color, scale, origin, blur);
                                 for (_, _, to, kana) in &stack.ruby {
@@ -846,6 +973,23 @@ impl Desk {
                             if let Some(latin) = &stack.latin {
                                 let at = vec2(left(latin.size.x), at.y + stack.base);
                                 unsharp(ui, at, latin, shade.lerp(WHITE, lit).fade(0.72), scale, origin, blur);
+                            }
+                            if let Some((said, open)) = &stack.said {
+                                // It comes out from behind the words, out of focus at first.
+                                let y = at.y + stack.base + stack.latin.as_ref().map_or(0., |l| l.size.y) + size * SAID_GAP;
+                                let at = vec2(left(said.size.x), y - (1. - open) * said.font_size * 0.8);
+                                match words.filter(|_| sweep && *open > 0.98) {
+                                    // The light goes over it together with the voice.
+                                    Some(words) => {
+                                        let was = ui.opacity;
+                                        ui.opacity *= 0.86;
+                                        let own = beside(line, part.until, words);
+                                        let stack = Stack { main: said.clone(), base: said.size.y, ruby: Vec::new(), latin: None, said: None, height: said.size.y };
+                                        self.sing(ui, &own, part.until, now, &stack, at, scale, origin, shade, false, false);
+                                        ui.opacity = was
+                                    }
+                                    None => unsharp(ui, at, said, shade.lerp(WHITE, lit * 0.9).fade(0.78 * open), scale, origin, blur + (1. - open) * size * 0.06),
+                                }
                             }
                         }
                         if !sweep {
@@ -865,7 +1009,7 @@ impl Desk {
     /// The line that is sung: light crosses each word with the voice, first
     /// in the colors of nacre, then white.
     #[allow(clippy::too_many_arguments)]
-    fn sing(&self, ui: &mut Ui, line: &lyrics::LyricLine, until: u64, now: u64, stack: &Stack, at: Vec2, scale: f32, origin: Vec2, shade: Color, rtl: bool) {
+    fn sing(&self, ui: &mut Ui, line: &lyrics::LyricLine, until: u64, now: u64, stack: &Stack, at: Vec2, scale: f32, origin: Vec2, shade: Color, rtl: bool, shines: bool) {
         use rust_glass::paint::Ink;
         let layout = &stack.main;
         // Whole words light up at once in the mode of that name.
@@ -917,7 +1061,7 @@ impl Desk {
         };
         // A word that is held shines onto what is behind it.
         let shine = cues.iter().map(|c| c.glow(now)).fold(0., f32::max);
-        if living && shine > 0.02 && !ui.ctx.software_renderer() {
+        if shines && living && shine > 0.02 && !ui.ctx.software_renderer() {
             for i in 0..10 {
                 let (sin, cos) = (i as f32 * std::f32::consts::TAU / 10.).sin_cos();
                 let by = vec2(cos, sin) * layout.font_size * if i % 2 == 0 { 0.10 } else { 0.05 };
@@ -1015,7 +1159,7 @@ fn words_take_turns_and_only_one_is_large() {
     assert!(last <= 1000 + 3000);
     let at = timed.syllables[1].start_ms + 250;
     let s = swells(&timed, at, 4000);
-    assert!(s[1].1 > s[0].1 && s[2].1 == 0. && s[1].1 > 0.09);
+    assert!(s[1].1 > s[0].1 && s[2].1 == 0. && s[1].1 > 0.04);
     assert!(swells(&timed, last + 700, 4000).iter().all(|w| w.1 < 0.001));
     // A long pause after a short line must not stretch it.
     assert!(timed_words(&line, 60_000).syllables[2].end_ms.unwrap() < 6000);
@@ -1066,6 +1210,24 @@ fn timed_clusters_respect_gaps_seeks_and_utf8() {
     assert_eq!(fill_at(&line, 115, 900)(0), (0., 0.));
 }
 
+#[test]
+fn a_translation_is_lit_as_far_as_the_voice_has_come() {
+    let cue = |start, start_ms, end_ms| lyrics::Syllable { start, start_ms, end_ms: Some(end_ms) };
+    // Two words, a pause of a second, and two more.
+    let line = lyrics::LyricLine { words: "aaaa bbbb cccc dddd".into(), start_ms: 1000, syllables: vec![cue(0, 1000, 1400), cue(5, 1400, 1800), cue(10, 2800, 3200), cue(15, 3200, 3600)], ..Default::default() };
+    let own = beside(&line, 4000, "eins zwei drei vier");
+    let from: Vec<u64> = own.syllables.iter().map(|s| s.start_ms).collect();
+    assert_eq!(own.syllables.len(), 4);
+    assert_eq!(from[0], 1000);
+    assert!(from.windows(2).all(|w| w[0] < w[1]), "one after the other: {from:?}");
+    assert!((1300..1500).contains(&from[1]) && from[2] >= 2600, "it waits together with the voice: {from:?}");
+    assert!((3500..=3700).contains(&own.syllables[3].end_ms.unwrap()));
+    // Without times of its own the line shares out what it has.
+    let plain = lyrics::LyricLine { words: "la la".into(), start_ms: 500, ..Default::default() };
+    let own = beside(&plain, 2500, "one two three");
+    assert!(own.syllables[0].start_ms == 500 && own.syllables[2].end_ms == Some(2500));
+    assert!(beside(&plain, 2500, "").syllables.is_empty())
+}
 #[test]
 fn the_clock_runs_evenly_and_jumps_with_a_seek() {
     // Told every 25 ms, shown every 7.

@@ -39,7 +39,7 @@ fn path(from: Rect, to: Rect, t: f32) -> Rect {
 impl Desk {
     /// Sends a cover from `from` to the player.
     pub fn launch(&mut self, ctx: &mut Context, from: Rect, art: &ImageSet, song: Option<&str>) {
-        let to = self.v.bar_cover;
+        let to = self.cover_home();
         if self.extra.reduce || self.extra.no_flight || self.v.expanded || art.sources.is_empty() || to.width() < 1. {
             return;
         }
@@ -63,7 +63,7 @@ impl Desk {
         let Some(f) = self.v.toss.clone() else {
             return;
         };
-        let to = self.v.bar_cover;
+        let to = self.cover_home();
         let age = ctx.time - f.at;
         let t = (age / f.length) as f32;
         let now = self.audio.now_playing.as_ref();

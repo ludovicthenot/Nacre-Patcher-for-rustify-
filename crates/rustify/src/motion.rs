@@ -62,6 +62,16 @@ struct Rolled {
 }
 /// A line that rolls to its new words: upwards when `order` grows, and downwards when it falls.
 pub fn roll(ui: &mut Ui, id: Id, a: Rect, s: &str, order: i32, size: f32, weight: Weight, c: Color, mid: bool) {
+    let still = |ui: &mut Ui| if mid { center(ui, a, s, size, weight, c) } else { text(ui, a, s, size, weight, c) };
+    rolled(ui, id, a, s, order, size, weight, c, mid, still)
+}
+/// [`roll`] that leaves the line to `still` while nothing rolls.
+#[allow(clippy::too_many_arguments)]
+pub fn roll_or(ui: &mut Ui, id: Id, a: Rect, s: &str, order: i32, size: f32, weight: Weight, c: Color, still: impl FnOnce(&mut Ui)) {
+    rolled(ui, id, a, s, order, size, weight, c, false, still)
+}
+#[allow(clippy::too_many_arguments)]
+fn rolled(ui: &mut Ui, id: Id, a: Rect, s: &str, order: i32, size: f32, weight: Weight, c: Color, mid: bool, still: impl FnOnce(&mut Ui)) {
     let now = ui.ctx.time;
     let mut r = ui.ctx.try_get::<Rolled>(id).unwrap_or_else(|| Rolled { now: s.into(), order, old: "".into(), up: 1., at: f64::NEG_INFINITY });
     if *r.now != *s {
@@ -72,7 +82,7 @@ pub fn roll(ui: &mut Ui, id: Id, a: Rect, s: &str, order: i32, size: f32, weight
     ui.ctx.set(id, r);
     let draw = |ui: &mut Ui, a: Rect, s: &str| if mid { center(ui, a, s, size, weight, c) } else { text(ui, a, s, size, weight, c) };
     if t >= 1. {
-        return draw(ui, a, s);
+        return still(ui);
     }
     ui.ctx.request_repaint();
     let (clip, opacity, way) = (ui.clip, ui.opacity, size * 0.9 * up);

@@ -6,7 +6,7 @@
 //! app is taken out of it, so the launcher itself never has to run.
 use super::*;
 use look::smooth;
-use meter::{MINT, PEARL, ROSE, SKY};
+use meter::{MINT, PEARL, SKY};
 use setup::patch;
 use std::{
     fs::{self, File},
@@ -21,8 +21,9 @@ const RELEASES: &str = "https://api.github.com/repos/ludovicthenot/Nacre-Patcher
 const FILES: &str = "https://github.com/ludovicthenot/Nacre-Patcher-for-rustify-/releases/download/";
 const ASSET: &str = "Nacre-Patcher.zip";
 const MOST: u64 = 400 * 1024 * 1024;
-/// The app stays open for days, so it looks again from time to time.
-const AGAIN: f64 = 6. * 3600.;
+/// The app stays open for days, so it looks again from time to time. GitHub answers sixty times an hour
+/// for everybody behind one connection, and one look is a few kilobytes.
+const AGAIN: f64 = 15. * 60.;
 
 #[derive(serde::Deserialize)]
 struct Asset {
@@ -81,19 +82,31 @@ pub fn newest() -> Result<Option<String>, String> {
     Ok(look(nacre::VERSION)?.map(|r| r.version))
 }
 
-/// Copies the only program inside the archive to `out`.
-fn unzip(archive: &Path, out: impl Write) -> io::Result<()> {
-    let odd = || io::Error::new(io::ErrorKind::InvalidData, "not an archive with one program");
-    let mut file = BufReader::new(File::open(archive)?);
+/// One file inside an archive: its name, how it is packed, its length packed and plain, and where it begins.
+pub struct Entry {
+    pub name: String,
+    method: usize,
+    packed: u64,
+    pub size: u64,
+    at: u64,
+}
+fn odd() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "not an archive that can be read")
+}
+fn short(b: &[u8], i: usize) -> usize {
+    u16::from_le_bytes([b[i], b[i + 1]]) as usize
+}
+fn word(b: &[u8], i: usize) -> u64 {
+    u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]) as u64
+}
+/// The list of contents, which is found from the end, behind a possible comment.
+pub fn entries(file: &mut BufReader<File>) -> io::Result<Vec<Entry>> {
     let long = file.get_ref().metadata()?.len();
-    // The list of contents is found from the end, behind a possible comment.
     let tail = long.min(22 + 0xffff);
     file.seek(SeekFrom::Start(long - tail))?;
     let mut end = Vec::new();
     file.read_to_end(&mut end)?;
     let at = (0..end.len().saturating_sub(21)).rev().find(|&i| end[i..].starts_with(b"PK\x05\x06")).ok_or_else(odd)?;
-    let short = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]) as usize;
-    let word = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]) as u64;
     let (size, start) = (word(&end, at + 12), word(&end, at + 16));
     if start + size > long {
         return Err(odd());
@@ -101,35 +114,44 @@ fn unzip(archive: &Path, out: impl Write) -> io::Result<()> {
     file.seek(SeekFrom::Start(start))?;
     let mut list = vec![0; size as usize];
     file.read_exact(&mut list)?;
-    let mut found = None;
+    let mut all = Vec::new();
     let mut rest = &list[..];
     while rest.len() >= 46 && rest.starts_with(b"PK\x01\x02") {
         let next = 46 + short(rest, 28) + short(rest, 30) + short(rest, 32);
         let name = rest.get(46..46 + short(rest, 28)).ok_or_else(odd)?;
-        if name.to_ascii_lowercase().ends_with(b".exe") {
-            let entry = (short(rest, 10), word(rest, 20), word(rest, 24), word(rest, 42));
-            if found.replace(entry).is_some() {
-                return Err(odd());
-            }
-        }
+        let name = String::from_utf8_lossy(name).into_owned();
+        all.push(Entry { name, method: short(rest, 10), packed: word(rest, 20), size: word(rest, 24), at: word(rest, 42) });
         rest = rest.get(next..).ok_or_else(odd)?;
     }
-    let (method, packed, size, at) = found.filter(|f| f.2 > 0 && f.2 <= MOST).ok_or_else(odd)?;
-    file.seek(SeekFrom::Start(at))?;
+    Ok(all)
+}
+/// What is in one of them. It never gives more than one byte over the length it is said to have.
+pub fn plain<'a>(file: &'a mut BufReader<File>, e: &Entry) -> io::Result<Box<dyn Read + 'a>> {
+    file.seek(SeekFrom::Start(e.at))?;
     let mut head = [0; 30];
     file.read_exact(&mut head)?;
     if !head.starts_with(b"PK\x03\x04") {
         return Err(odd());
     }
     file.seek_relative((short(&head, 26) + short(&head, 28)) as i64)?;
-    let packed = file.take(packed);
-    let mut plain: Box<dyn Read> = match method {
-        0 => Box::new(packed),
-        8 => Box::new(flate2::read::DeflateDecoder::new(packed)),
+    let packed = file.take(e.packed);
+    Ok(match e.method {
+        0 => Box::new(packed.take(e.size + 1)),
+        8 => Box::new(flate2::read::DeflateDecoder::new(packed).take(e.size + 1)),
         _ => return Err(odd()),
-    };
+    })
+}
+
+/// Copies the only program inside the archive to `out`.
+fn unzip(archive: &Path, out: impl Write) -> io::Result<()> {
+    let mut file = BufReader::new(File::open(archive)?);
+    let mut programs = entries(&mut file)?.into_iter().filter(|e| e.name.to_ascii_lowercase().ends_with(".exe"));
+    let (Some(e), None) = (programs.next(), programs.next()) else { return Err(odd()) };
+    if e.size == 0 || e.size > MOST {
+        return Err(odd());
+    }
     let mut out = io::BufWriter::new(out);
-    if io::copy(&mut plain.by_ref().take(size + 1), &mut out)? != size {
+    if io::copy(&mut plain(&mut file, &e)?, &mut out)? != e.size {
         return Err(odd());
     }
     out.flush()
@@ -196,11 +218,13 @@ pub struct Renew {
     /// The last look did not get through.
     lost: bool,
     checked: Option<f64>,
+    /// The window is told when the answer is there, so it does not have to look for it.
+    wakes: bool,
     offer: Option<UpdateRelease>,
     load: Option<(Arc<DownloadProgress>, Answer<Staged>)>,
     failed: Option<String>,
-    /// Closed in the bubble. The page still offers it.
-    hidden: bool,
+    /// The answer is shown again, although its notice was closed before.
+    recall: bool,
     /// The bubble keeps its words while it leaves.
     words: (String, String),
 }
@@ -212,19 +236,23 @@ impl Drop for Renew {
 }
 
 impl Renew {
-    pub fn check(&mut self, asked: bool) {
+    pub fn check(&mut self, asked: bool, waker: Option<rust_glass::context::Waker>) {
         self.asked |= asked;
         if self.check.is_some() || self.load.is_some() {
             return;
         }
         let (tx, rx) = mpsc::channel();
         self.check = Some(rx);
+        self.wakes = waker.is_some();
         std::thread::spawn(move || {
             if !asked {
                 // The start of the app has more important things to load.
                 std::thread::sleep(Duration::from_secs(4));
             }
             let _ = tx.send(look(nacre::VERSION));
+            if let Some(w) = waker {
+                w.wake()
+            }
         });
     }
 
@@ -241,7 +269,7 @@ impl Renew {
     fn start(&mut self) {
         let Some(release) = self.offer.clone().filter(|_| self.load.is_none()) else { return };
         self.failed = None;
-        self.hidden = false;
+        self.recall = true;
         let progress = Arc::new(DownloadProgress::default());
         let (tx, rx) = mpsc::channel();
         self.load = Some((progress.clone(), rx));
@@ -275,7 +303,7 @@ impl Renew {
             } else {
                 tr("Nacre Patcher is up to date").into()
             };
-            return (line, tr("New versions show up here and in a small bubble.").into());
+            return (line, tr("New versions show up here and at the top of the window.").into());
         };
         if let Some(share) = self.share() {
             let line = if share < 1. {
@@ -306,7 +334,8 @@ impl Renew {
         }
         if let Some(rx) = &self.check {
             match news(rx) {
-                None => ctx.request_repaint_after(Duration::from_millis(150)),
+                None if self.wakes => (),
+                None => ctx.request_repaint_after(Duration::from_millis(500)),
                 Some(answer) => {
                     self.check = None;
                     self.checked = Some(ctx.time);
@@ -314,10 +343,7 @@ impl Renew {
                     let asked = std::mem::take(&mut self.asked);
                     match answer {
                         Ok(Some(release)) => {
-                            // Closing the bubble counts for one version.
-                            if asked || self.offer.as_ref().is_some_and(|o| o.version != release.version) {
-                                self.hidden = false;
-                            }
+                            self.recall |= asked;
                             self.offer = Some(release);
                         }
                         Ok(None) => self.offer = None,
@@ -350,17 +376,13 @@ impl Renew {
     }
 }
 
-/// The shell in its three colours. While something is on its way, a ring
-/// closes around it.
-fn shell(ui: &mut Ui, c: Vec2, size: f32, share: Option<f32>) {
+/// The shell of the logo. A wave goes through its ribs on the way of `sweep` from 0 to 1. While
+/// something is on its way, a ring closes around it.
+fn shell(ui: &mut Ui, mark: &mut emblem::Emblem, c: Vec2, size: f32, sweep: f32, share: Option<f32>) {
     let busy = ui.ctx.animate_bool(Id::new("renew-busy"), share.is_some(), Tuning::new(0.35, 1.)).clamp(0., 1.);
     let part = ui.ctx.animate(Id::new("renew-part"), share.unwrap_or(0.), Tuning::new(0.3, 1.)).clamp(0., 1.);
+    mark.mark(ui, c, size * (1. - 0.36 * busy), sweep, PEARL);
     let mut p = ui.painter();
-    let icon = size * (1. - 0.36 * busy);
-    for (hue, off) in [(ROSE, vec2(-1., -0.6)), (MINT, vec2(0.3, -1.)), (SKY, vec2(1., 0.7))] {
-        p.icon(c + off * 1.3, icon, Icon::Shell, hue.fade(0.75));
-    }
-    p.icon(c, icon, Icon::Shell, PEARL);
     if busy > 0.01 {
         let r = size * 0.5 + 1.;
         p.arc(c, r, 2.4, 0., std::f32::consts::TAU, Color::white(0.14 * busy), Color::white(0.14 * busy));
@@ -371,8 +393,14 @@ fn shell(ui: &mut Ui, c: Vec2, size: f32, share: Option<f32>) {
 const TALL: f32 = 78.;
 
 impl Desk {
-    /// Looks for new versions and shows the bubble above the player.
-    pub fn renew(&mut self, ctx: &mut Context, bar: Rect) {
+    /// How far the pearl of a new version is there, in the menu.
+    pub fn news_pearl(&self, ui: &mut Ui) -> f32 {
+        let there = self.fresh.offer.is_some();
+        ui.ctx.animate_bool(Id::new("renew-pearl"), there, Tuning::new(0.7, 1.)).clamp(0., 1.)
+    }
+
+    /// Looks for new versions and tells about them at the top of the window.
+    pub fn renew(&mut self, ctx: &mut Context) {
         // The first start of a new version says what is new.
         if self.extra.nacre != nacre::VERSION {
             let old = std::mem::replace(&mut self.extra.nacre, nacre::VERSION.into());
@@ -387,23 +415,35 @@ impl Desk {
         if let Some(new) = r.poll(ctx) {
             r.swap(ctx, &mut self.updater, new);
         }
-        if !cfg!(debug_assertions) && r.checked.is_some_and(|at| ctx.time - at > AGAIN) {
-            r.check(false);
+        if std::mem::take(&mut r.recall) && !self.extra.renew_closed.is_empty() {
+            self.extra.renew_closed.clear();
+            self.save()
         }
-        self.bubble(ctx, bar, &mut r);
+        if let Some(left) = r.checked.map(|at| at + AGAIN - ctx.time).filter(|_| !cfg!(debug_assertions) && r.check.is_none()) {
+            if left <= 0. {
+                r.check(false, ctx.waker())
+            } else {
+                // One frame for each look, should nothing else move until then.
+                ctx.request_repaint_after(Duration::from_secs_f64(left + 0.01))
+            }
+        }
+        self.bubble(ctx, &mut r);
         self.fresh = r;
     }
 
-    fn bubble(&mut self, ctx: &mut Context, bar: Rect, r: &mut Renew) {
+    fn bubble(&mut self, ctx: &mut Context, r: &mut Renew) {
         let calm = !self.v.expanded
             && self.v.menu.is_none()
             && self.v.tour.is_none()
             && self.v.welcome.is_none()
             && self.news.is_none()
             && !self.dj.open
+            // Results of the search open there.
+            && !self.v.editing
             // The page says all of it itself.
             && self.route != Route::Nacre;
-        let show = r.offer.is_some() && !r.hidden && calm;
+        let closed = r.load.is_none() && r.offer.as_ref().is_some_and(|o| o.version == self.extra.renew_closed);
+        let show = r.offer.is_some() && !closed && calm;
         let still = ctx.theme.reduce_motion || self.extra.reduce;
         let t = ctx.animate_bool(Id::new("renew"), show, Tuning::new(0.5, 1.)).clamp(0., 1.);
         let t = if still { show as u8 as f32 } else { t };
@@ -435,13 +475,28 @@ impl Desk {
         let lines = if ctx.measure(&about, 13., Weight::Regular).x > words { 2. } else { 1. };
         let w = ctx.animate(Id::new("renew-w"), w, Tuning::new(0.4, 1.));
         let tall = TALL + 18. * (lines - 1.);
-        // It rises from behind the player.
-        let area = rect(bar.right() - w, bar.top() - 14. - tall + 26. * (1. - smooth(t)), w, tall);
+        // Below what stands at the top, which differs between the looks.
+        let menu = self.v.marks.places.unwrap_or_default();
+        let head = self.v.floating[1..4].iter().chain([&menu]).filter(|f| f.width() > 1. && f.bottom() < 150.).map(|f| f.bottom()).fold(42., f32::max);
+        // In the middle of the page, where that is also the place of the search.
+        let field = self.v.floating[2];
+        let mid = if field.width() > 1. && (field.center().x - screen.center().x).abs() < screen.width() * 0.17 { field.center().x } else { screen.center().x };
+        let mid = mid.min(screen.right() - 16. - w * 0.5).max(16. + w * 0.5);
+        // It comes down from the edge as a drop and opens on its way.
+        let come = smooth(t);
+        let wide = tall + (w - tall) * smooth((t - 0.15) / 0.85);
+        let area = rect((mid - wide * 0.5).round(), head + 12. - (tall + 40.) * (1. - come), wide, tall);
+        let words_in = smooth((t - 0.6) / 0.4);
         let mut press = false;
         let mut close = false;
+        let mut mark = std::mem::take(&mut self.v.mark);
         Panel::new("renew", area).presence(t).order(Order::Popup).corner(28.).padding(0.).show(ctx, |ui| {
             ui.enabled &= show;
-            shell(ui, vec2(area.left() + 40., area.center().y), 34., r.share());
+            let clip = ui.clip;
+            ui.clip = clip.intersect(area);
+            shell(ui, &mut mark, vec2(area.left() + 40., area.center().y), 34., come, r.share());
+            let whole = ui.opacity;
+            ui.opacity = whole * words_in;
             let top = area.center().y - 21. - 9. * (lines - 1.);
             text(ui, rect(area.left() + 74., top, words, 23.), &title, 15.5, Weight::Semibold, WHITE);
             let style = TextStyle::new(13.).wrap(words.max(1.));
@@ -456,7 +511,9 @@ impl Desk {
                 ui.painter().icon(x.center(), 15., Icon::Close, Color::white(0.45 + 0.5 * h));
                 close = hit.clicked();
             }
+            (ui.clip, ui.opacity) = (clip, whole);
         });
+        self.v.mark = mark;
         if press {
             if r.load.is_some() {
                 r.cancel()
@@ -466,7 +523,9 @@ impl Desk {
             ctx.request_repaint();
         }
         if close {
-            r.hidden = true;
+            // It counts for this version, also after the next start. The pearl in the menu stays.
+            self.extra.renew_closed = r.offer.as_ref().map(|o| o.version.clone()).unwrap_or_default();
+            self.save();
             ctx.request_repaint();
         }
     }
@@ -491,7 +550,10 @@ impl Desk {
         let theme = css::active();
         let fill = theme.surface_bg.map(|c| c.fade(0.45)).unwrap_or(Color::white(0.044));
         ui.painter().fill(a, look::ROW, fill.fade(theme.surface_opacity.unwrap_or(1.)));
-        shell(ui, vec2(a.left() + 38., a.center().y), 32., r.share());
+        let sweep = ui.ctx.animate_bool(Id::new("renew-row-wave"), r.checking() || r.load.is_some(), Tuning::new(0.62, 1.));
+        let mut mark = std::mem::take(&mut self.v.mark);
+        shell(ui, &mut mark, vec2(a.left() + 38., a.center().y), 32., sweep, r.share());
+        self.v.mark = mark;
         let top = (a.center().y - (24. + about.size.y) * 0.5).round();
         text(ui, rect(a.left() + 74., top, words, 23.), &title, 15., Weight::Semibold, text_color());
         ui.painter().text(vec2(a.left() + 74., top + 24.), &about, muted_color());
@@ -505,7 +567,7 @@ impl Desk {
             } else if r.offer.is_some() {
                 r.start()
             } else {
-                r.check(true)
+                r.check(true, ui.ctx.waker())
             }
             ui.ctx.request_repaint();
         }
@@ -516,10 +578,6 @@ impl Desk {
 
 #[cfg(test)]
 impl Renew {
-    pub fn closed(&self) -> bool {
-        self.hidden
-    }
-
     /// A version that does not exist, at one of its steps.
     pub fn pretend(step: usize) -> Self {
         let offer = UpdateRelease { version: "9.9.0".into(), asset: ASSET.into(), url: String::new(), size: 100, sha256: String::new() };
@@ -541,7 +599,7 @@ impl Renew {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     fn release(tag: &str, url: &str, digest: Option<&str>) -> Release {
@@ -566,7 +624,7 @@ mod tests {
     }
 
     /// An archive with the given files, stored or packed.
-    fn zip(files: &[(&str, &[u8])], pack: bool) -> Vec<u8> {
+    pub fn zip(files: &[(&str, &[u8])], pack: bool) -> Vec<u8> {
         let (mut out, mut list) = (Vec::new(), Vec::new());
         for (name, data) in files {
             let body = if pack {

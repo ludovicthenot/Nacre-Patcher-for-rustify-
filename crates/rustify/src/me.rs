@@ -6,10 +6,8 @@ use portrait::{Draft, Photo};
 use rust_glass::paint::{Knot, Painter};
 use std::f32::consts::TAU;
 
-/// How much of the ring shows while nothing happens.
-const REST: f32 = 0.36;
-/// Where its bright end stands then, clockwise from the right.
-const HEAD: f32 = -0.55;
+/// Where the drop is thickest at rest, clockwise from the right.
+const LEAN: f32 = 0.8;
 
 /// Mother-of-pearl once around a circle, without a seam.
 pub(crate) fn hue(turn: f32) -> Color {
@@ -22,19 +20,32 @@ pub(crate) fn hue(turn: f32) -> Color {
     }
 }
 
-/// A line of light around `c`. It ends at the angle `head`, covers `share`
-/// of the circle and fades towards its tail until it closes.
-fn halo(p: &mut Painter, c: Vec2, radius: f32, width: f32, head: f32, share: f32, alpha: f32) {
-    let share = share.clamp(0., 1.);
-    let steps = (share * 60.).ceil().max(2.) as usize;
-    let closed = look::smooth((share - 0.8) / 0.2);
-    let knots: Vec<Knot> = (0..=steps)
+/// A drop of liquid that lies around a photo of the radius `r`: thick towards `lean` and thin on the other
+/// side. `even` lets it run once around, as thick everywhere. The gap between the two stays open.
+pub(crate) fn drop_around(p: &mut Painter, c: Vec2, r: f32, thick: f32, lean: f32, even: f32, hue: Color) {
+    let gap = r * 0.075 + 0.6;
+    let off = thick * 0.5 * (1. - even);
+    let outer = r + gap + thick * 0.72;
+    let at = c + vec2(lean.cos(), lean.sin()) * off;
+    let body = Rect::from_center_size(at, Vec2::splat(outer * 2.));
+    let hole = Rect::from_center_size(c, Vec2::splat((r + gap) * 2.));
+    let out = p.add_mask(hole, Corner::Capsule, true, Default::default());
+    let (_, _, value) = hue.to_hsv();
+    let deep = hue.lerp(Color::BLACK, 0.42 * value).alpha(hue.a);
+    p.with_mask(out, |p| {
+        p.shadow(body.shrink(thick * 0.4), Corner::Capsule, thick * 2.6, hue.fade(0.42));
+        // The light comes from above, like on the glass around it.
+        p.gradient(body, Corner::Capsule, hue.lerp(WHITE, 0.42), deep, vec2(0.25, 1.));
+        p.stroke(body.shrink(0.5), Corner::Capsule, 0.8, Color::white(0.34 * hue.a))
+    })
+}
+/// A short tail of light that runs in a circle while something loads.
+fn wheel(p: &mut Painter, c: Vec2, radius: f32, width: f32, head: f32, color: Color) {
+    let knots: Vec<Knot> = (0..=24)
         .map(|i| {
-            let along = i as f32 / steps as f32;
-            let angle = head - TAU * share * (1. - along);
-            let light = along.powf(1.4) + (1. - along.powf(1.4)) * closed;
-            let at = c + vec2(angle.cos(), angle.sin()) * radius;
-            Knot::new(at, width * (0.45 + 0.55 * light), hue(angle / TAU).fade(alpha * light))
+            let along = i as f32 / 24.;
+            let angle = head - TAU * 0.4 * (1. - along);
+            Knot::new(c + vec2(angle.cos(), angle.sin()) * radius, width * (0.4 + 0.6 * along), color.fade(along.powf(1.4)))
         })
         .collect();
     p.path(&knots);
@@ -48,8 +59,22 @@ impl Desk {
         }
     }
 
-    /// The bubble: the photo, and a ring of light that closes under the
-    /// pointer and turns while something loads.
+    /// The color of what plays, or of the photo while nothing does.
+    pub(crate) fn drop_color(&mut self, ctx: &mut Context, photo: Option<&ImageSet>) -> Color {
+        let song = self.audio.now_playing.as_ref().and_then(|t| self.art.color(&t.art));
+        let goal = song.or_else(|| photo.and_then(|a| self.art.color(a))).map_or_else(accent_color, |c| look::from_cover(Color::hex(c)));
+        let id = Id::new("me-drop");
+        let from = ctx.try_get::<Color>(id).unwrap_or(goal);
+        let far = (from.r - goal.r).abs() + (from.g - goal.g).abs() + (from.b - goal.b).abs();
+        let now = if far < 0.012 || ctx.theme.reduce_motion || !ctx.input.focused { goal } else { from.lerp(goal, 1. - (-4.5 * ctx.dt).exp()) };
+        if now != goal {
+            ctx.request_repaint()
+        }
+        ctx.set(id, now);
+        now
+    }
+    /// The bubble: the photo, and a drop of the color of the music around it. It runs once around
+    /// under the pointer, and circles while something loads.
     pub(crate) fn me(&mut self, ui: &mut Ui, b: Rect) {
         let user = match self.pages.get(&Route::Profile).map(|p| p.as_ref()) {
             Some(Page::Profile(user)) => Some((user.uri.clone(), user.display_name.clone(), user.avatar.clone())),
@@ -70,7 +95,9 @@ impl Desk {
         let turning = ui.ctx.animate_bool(r.id.with("busy"), busy, Tuning::new(0.4, 1.)).clamp(0., 1.);
         let c = b.center();
         let size = b.width() * (1. - 0.05 * down);
-        let photo = Rect::from_center_size(c, Vec2::splat(size - 7. + open));
+        let thick = size * 0.075;
+        let photo = Rect::from_center_size(c, Vec2::splat(size * 0.755));
+        let hue = self.drop_color(ui.ctx, user.as_ref().map(|u| &u.2));
         match &user {
             Some((_, name, avatar)) => self.face(ui, photo, name, avatar),
             None => {
@@ -79,13 +106,8 @@ impl Desk {
                 p.icon(c, 17., Icon::User, WHITE.fade(0.85));
             }
         }
-        let radius = size * 0.5 - 0.9;
         let spin = if self.extra.reduce { 0. } else { (ui.ctx.time * 5. % TAU as f64) as f32 * turning };
-        let share = (REST + (1. - REST) * open) * (1. - turning) + REST * turning;
-        let mut p = ui.painter();
-        p.stroke(Rect::from_center_size(c, Vec2::splat(radius * 2. + 1.)), Corner::Capsule, 1., Color::white(0.14 * (1. - open)));
-        halo(&mut p, c, radius, 1.9, HEAD + open * 1.9 + spin, share, 0.9 + 0.1 * open);
-        drop(p);
+        drop_around(&mut ui.painter(), c, photo.width() * 0.5, thick, LEAN + open * 2.4 + spin, open * (1. - turning), hue);
         if turning > 0.001 {
             ui.ctx.request_repaint();
         }
@@ -122,7 +144,8 @@ impl Desk {
             self.cover(ui, a, art, true, Icon::User);
             return;
         }
-        ui.painter().gradient(a, Corner::Capsule, ROSE.lerp(SKY, 0.5), SKY.lerp(MINT, 0.35), vec2(0.5, 1.));
+        let hue = self.drop_color(ui.ctx, None);
+        ui.painter().gradient(a, Corner::Capsule, hue.lerp(WHITE, 0.35), hue, vec2(0.5, 1.));
         center(ui, a, &first, a.width() * 0.44, Weight::Bold, Color::hex(0x17131f));
     }
 
@@ -138,7 +161,7 @@ impl Desk {
             let c = a.center();
             if busy {
                 let turn = if self.extra.reduce { 0. } else { (ui.ctx.time * 5. % TAU as f64) as f32 };
-                halo(&mut ui.painter(), c, 13., 2.2, turn, 0.4, t);
+                wheel(&mut ui.painter(), c, 13., 2.2, turn, WHITE.fade(t));
                 ui.ctx.request_repaint();
             } else {
                 let rise = 5. * (1. - t);
@@ -235,19 +258,20 @@ impl Desk {
     }
 
     /// Where other profiles have a button to follow them.
-    pub(crate) fn my_buttons(&mut self, ui: &mut Ui, at: Vec2, p: &UserProfileView) {
+    pub(crate) fn my_buttons(&mut self, ui: &mut Ui, a: Rect, p: &UserProfileView) {
         let editable = !(p.name_locked && p.image_locked);
         let mut wide = |s: &str| ui.ctx.measure(s, 14., Weight::Semibold).x + 51.;
-        let words = [if editable { wide(tr("Edit profile")) + 10. } else { 0. }, wide(tr("Copy link")) + 10., wide(tr("Settings"))];
+        let words = [wide(tr("Your listening")) + 10., if editable { wide(tr("Edit profile")) + 10. } else { 0. }, wide(tr("Copy link")) + 10., wide(tr("Settings"))];
         // Where the words have no room for all three, the last ones keep only their picture.
-        let room = ui.available().right().min(ui.clip.right() - 16.) - at.x;
+        let room = a.width();
         let whole: f32 = words.iter().sum();
-        let link = whole - words[2] + 38. <= room;
+        let link = whole - words[3] + 38. <= room;
         let settings = whole <= room;
-        let mut x = at.x;
+        let used = words[0] + words[1] + if link { words[2] } else { 48. } + if settings { words[3] } else { 38. };
+        let (mut x, top) = (a.center().x - used * 0.5, a.top());
         let mut button = |ui: &mut Ui, key: &str, label: &str, i: Icon, spelled: bool| {
             let w = if spelled { ui.ctx.measure(label, 14., Weight::Semibold).x + 51. } else { 38. };
-            let b = rect(x, at.y, w, 38.);
+            let b = rect(x, top, w, 38.);
             x += w + 10.;
             if spelled {
                 return pill(ui, key, b, label, Some(i), false);
@@ -257,6 +281,9 @@ impl Desk {
         };
         if editable && button(ui, "my-edit", tr("Edit profile"), Icon::Pencil, true) {
             self.edit_me(ui.ctx, false);
+        }
+        if button(ui, "my-stats", tr("Your listening"), Icon::Sparkles, true) {
+            self.visit(Route::Stats);
         }
         if button(ui, "my-link", tr("Copy link"), Icon::Link, link) {
             menus::copy(ui.ctx, &p.uri);

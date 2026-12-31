@@ -72,7 +72,7 @@ pub fn active() -> bool {
 pub fn image(url: &str) -> Option<Vec<u8>> {
     std::fs::read(dir()?.join("art").join(url.strip_prefix("fixture:")?)).ok()
 }
-fn art(name: &str) -> ImageSet {
+pub fn art(name: &str) -> ImageSet {
     let url = format!("fixture:{name}.jpg");
     ImageSet { sources: vec![ImageSource { url, width: Some(640), height: Some(640) }] }
 }
@@ -227,6 +227,7 @@ fn list(uri: &str, title: &str, owner: &str, description: &str, cover: Option<&s
         feed: if owner == "You" { None } else { feed("playlist", uri) },
         made_for: if owner == "Spotify" { "Mira".into() } else { String::new() },
         public: Some(true),
+        ..Default::default()
     })
 }
 fn album(id: &str) -> Option<Page> {
@@ -249,7 +250,20 @@ fn album(id: &str) -> Option<Page> {
         ..Default::default()
     }))
 }
-fn artist(id: &str) -> Option<Page> {
+/// Halls and shops that do not exist, always some days from now.
+pub fn concerts() -> Vec<rustify_core::concerts::Concert> {
+    let today = ledger::clock().div_euclid(ledger::DAY);
+    [(1, "Lyon", "Le Quai des Brumes", "20:00"), (4, "Ghent", "The Glasshouse", "19:30"), (19, "Hamburg", "Halle am Kanal", "20:00"), (41, "Aarhus", "Nordlys Festival", "16:00"), (63, "Kraków", "Stara Papiernia", "19:00"), (190, "Porto", "Sala do Farol", "21:30"), (392, "Bergen", "Fjordhallen", "20:00")]
+        .into_iter()
+        .enumerate()
+        .map(|(n, (days, city, hall, at))| {
+            let (y, m, d) = civil_from_days(today + days);
+            let festival = hall.contains("Festival");
+            rustify_core::concerts::Concert { uri: format!("spotify:concert:demo{n}"), title: hall.into(), city: city.into(), venue: if festival { "Havnen".into() } else { hall.into() }, start: format!("{y}-{m:02}-{d:02}T{at}+01:00"), festival }
+        })
+        .collect()
+}
+pub fn artist(id: &str) -> Option<Page> {
     let a = ARTISTS.iter().find(|a| a.0 == id)?;
     let own: Vec<&Record> = ALBUMS.iter().filter(|r| r.2 == id).collect();
     let mut top: Vec<Track> = own.iter().flat_map(|r| album_tracks(r)).collect();
@@ -261,6 +275,13 @@ fn artist(id: &str) -> Option<Page> {
         name: a.1.into(),
         bio_html: bio.clone(),
         bio,
+        bio_type: "AUTOBIOGRAPHY".into(),
+        // An upright one, a wide one and a square one.
+        gallery: if id == "vera" { ["shot_a", "shot_b", "shot_c", "p_vera"].map(art).to_vec() } else { Vec::new() },
+        top_cities: [("Lyon", "FR", 16_880), ("Ghent", "BE", 8_693), ("Hamburg", "DE", 8_154), ("Porto", "PT", 7_524), ("Turin", "IT", 6_667)]
+            .map(|(city, country, listeners)| ArtistCity { city: city.into(), country: country.into(), listeners })
+            .to_vec(),
+        external_links: ["INSTAGRAM", "TWITTER"].map(|name| ArtistLink { name: name.into(), url: format!("https://example.org/{}", name.to_lowercase()) }).to_vec(),
         monthly_listeners: a.3,
         followers: a.3 / 3,
         art: art(a.2),
@@ -270,6 +291,8 @@ fn artist(id: &str) -> Option<Page> {
         appears_on: ALBUMS.iter().filter(|r| r.2 != id).take(3).map(album_card).collect(),
         latest: own.first().map(|r| album_card(r)),
         featuring: PLAYLISTS.iter().filter(|p| p.2 == "Spotify").map(list_card).collect(),
+        concerts: concerts(),
+        concert_count: 9,
         feed: feed("artist", id),
         releases: ALBUMS
             .iter()
@@ -479,7 +502,7 @@ fn build(r: &Route) -> Option<Page> {
             _ => None,
         },
         Route::Recents(_) => Some(recents()),
-        Route::Profile | Route::Settings | Route::Nacre | Route::Bars | Route::Studio => Some(Page::Profile(actions::UserProfile { uri: "spotify:user:mira".into(), username: "mira".into(), display_name: "Mira".into(), avatar: art("avatar"), ..Default::default() })),
+        Route::Profile | Route::Settings | Route::Nacre | Route::Stats | Route::Bars | Route::Studio => Some(Page::Profile(actions::UserProfile { uri: "spotify:user:mira".into(), username: "mira".into(), display_name: "Mira".into(), avatar: art("avatar"), ..Default::default() })),
         Route::Lyrics(u) => Some(words(u)),
         Route::User(u) if u.ends_with(":mira") => Some(Page::User(UserProfileView {
             uri: u.clone(),

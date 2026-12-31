@@ -263,7 +263,7 @@ impl Desk {
         }
         ctx.request_repaint();
         let s = ctx.screen;
-        let from = if self.v.expanded { s.center() } else { self.v.bar_cover.center() };
+        let from = if self.v.expanded { s.center() } else { self.cover_home().center() };
         let far = farthest(s, from);
         // Quick out of the player and slower where it is thin.
         let r = far * 1.16 * (1. - (1. - t).powf(2.2));

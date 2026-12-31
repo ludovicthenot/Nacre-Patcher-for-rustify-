@@ -155,6 +155,7 @@ impl Desk {
     /// The cover, which gives way to the next one along the cut too.
     fn blade_cover(&mut self, ui: &mut Ui, art: Rect, light: Color) {
         self.v.bar_cover = art;
+        self.bar_stays();
         let now = self.audio.now_playing.as_ref().map(|t| t.art.clone()).unwrap_or_default();
         let old = self.v.bar_cover_old.clone().filter(|_| !self.extra.reduce);
         let x = if old.is_some() { ((ui.ctx.time - self.v.bar_cover_since) / 0.62).clamp(0., 1.) as f32 } else { 1. };

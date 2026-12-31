@@ -43,7 +43,7 @@ fn lyrics_ground(cover: Color) -> Color {
 }
 
 /// Contributors by name with all their roles, the most important first.
-fn credit_rows(c: &TrackCredits) -> Vec<CreditPerson> {
+pub fn credit_rows(c: &TrackCredits, most: usize) -> Vec<CreditPerson> {
     let mut out: Vec<CreditPerson> = Vec::new();
     for p in c.groups.iter().flat_map(|g| &g.people) {
         match out.iter_mut().find(|o| o.name == p.name) {
@@ -59,7 +59,7 @@ fn credit_rows(c: &TrackCredits) -> Vec<CreditPerson> {
             None => out.push(p.clone()),
         }
     }
-    out.truncate(3);
+    out.truncate(most);
     out
 }
 /// How far a title that is `over` wider than its place has moved `t` seconds after the pointer came.
@@ -228,8 +228,10 @@ impl Desk {
             return;
         }
         if pane == Pane::Details {
+            let room = poster::Room { panel: a, corner: spotify::corner(), pad: PAD, head: HEAD };
+            let outer = ui.clip;
+            ui.in_rect("now", body, |ui| self.now_playing_view(ui, room, outer));
             self.now_head(ui, a, head);
-            ui.in_rect("now", body, |ui| self.now_playing_view(ui));
             return;
         }
         if icon(ui, "close", Rect::from_center_size(vec2(a.right() - 26., head.center().y), Vec2::splat(28.)), Icon::Close, tr("Close panel"), false) {
@@ -424,8 +426,13 @@ impl Desk {
     pub fn song_view(&mut self, ui: &mut Ui) {
         const HIGH: f32 = 46.;
         let a = ui.available();
-        self.now_head(ui, a, sub(a, PAD, (HIGH - HEAD) * 0.5, a.width() - 2. * PAD, HEAD));
-        ui.in_rect("now", Rect { min: vec2(a.left(), a.top() + HIGH), max: a.max }, |ui| self.now_playing_view(ui))
+        // The light of the cover begins at the upper edge of the sheet, beside the buttons of the window.
+        let outer = ui.clip;
+        let panel = Rect { min: vec2(a.left(), ui.ctx.screen.top()), max: a.max };
+        let room = poster::Room { panel, corner: 0., pad: PAD, head: a.top() + HIGH - panel.top() };
+        ui.in_rect("now", Rect { min: vec2(a.left(), a.top() + HIGH), max: a.max }, |ui| self.now_playing_view(ui, room, outer));
+        let head = sub(a, PAD, (HIGH - HEAD) * 0.5, a.width() - 2. * PAD, HEAD);
+        self.now_head(ui, a, head)
     }
 
     /// Where the music comes from. The pointer on the panel brings the buttons. In the Apple Music version
@@ -468,7 +475,11 @@ impl Desk {
         }
         ui.opacity = before
     }
-    fn now_playing_view(&mut self, ui: &mut Ui) {
+    fn now_playing_view(&mut self, ui: &mut Ui, room: poster::Room, outer: Rect) {
+        let scroll = rust_glass::widgets::scroll::scroll_position(ui, "scroll").y;
+        let clip = std::mem::replace(&mut ui.clip, outer);
+        let plan = self.song_poster(ui, room, scroll);
+        ui.clip = clip;
         let Some(song) = self.audio.now_playing.clone() else {
             state(ui, Icon::Music, tr("Nothing playing"), tr("Details appear when a song plays"), None);
             return;
@@ -488,23 +499,12 @@ impl Desk {
         ScrollArea::new().id("scroll").content_width(view - 2. * PAD).fade(4., 12.).show(ui, |ui| {
             ui.spacing = 0.;
             let w = ui.available_width();
-            let a = row(ui, w);
-            self.now_art(ui, a);
-            if css::apple() {
-                // The buttons for the big player are above it and on the lyrics.
-                let name = song.album.as_ref().map_or(song.title.clone(), |al| al.name.clone());
-                let r = hit(ui, "source-cover", a, &name).0;
-                // Also for a press while another menu is open.
-                self.v.right_targets.push((a.intersect(ui.clip), Menu::Short(Box::new(song.clone()), None)));
-                if r.clicked() {
-                    self.open_own(ui.ctx, &song)
-                } else if r.secondary_clicked {
-                    self.popup(ui.ctx, Menu::Short(Box::new(song.clone()), None))
-                }
-            } else if hit(ui, "show", a, tr("Expand player")).0.clicked() {
-                self.expand_player()
-            }
-            let a = row(ui, 87.);
+            self.poster_top(ui, &plan, room);
+            let since = motion::since(ui.ctx, ui.make_id("words-came"), &song.uri);
+            let t = motion::arrived(ui.ctx, since, 3);
+            let was = ui.opacity;
+            ui.opacity *= t;
+            let a = row(ui, 87.).translate(vec2(0., 10. * (1. - t)));
             let title = if song.title.is_empty() { tr("Untitled") } else { item_title(&song.uri, &song.title) };
             let line = sub(a, 0., 12., w - lerp(38., 70., if catalog { hover } else { 0. }), 32.);
             sliding_text(ui, "title", line, title, 21.6);
@@ -533,6 +533,7 @@ impl Desk {
                 ui.opacity = before
             }
             self.heart_spotify(ui, "like", place(11.), &song, 1.);
+            ui.opacity = was;
             if css::apple() {
                 self.lyrics_card(ui, &song, page);
                 let a = row(ui, apple::PILLS);
@@ -676,13 +677,13 @@ impl Desk {
             ui.painter().text(vec2(b.left(), b.top() + 82. + more), &l, muted_color())
         }
     }
-    fn follow(&mut self, ctx: &mut Context, p: &ArtistPage, on: bool) {
+    pub fn follow(&mut self, ctx: &mut Context, p: &ArtistPage, on: bool) {
         let item = LibraryItem { name: p.name.clone(), uri: p.uri.clone(), kind: LibraryKind::Artist, art: p.art.clone(), ..Default::default() };
         self.change(ctx, Change::Save(item, on))
     }
     fn credits_card(&mut self, ui: &mut Ui, song: &Track, lead: Option<&Page>) {
         let known = self.v.side_credits.1.as_ref().filter(|_| self.v.side_credits.0 == song.uri);
-        let mut people = known.map(credit_rows).unwrap_or_default();
+        let mut people = known.map(|c| credit_rows(c, 3)).unwrap_or_default();
         if people.is_empty() {
             // Until Spotify answers, and where it knows nothing more.
             let role = |n| if n == 0 { tr("Main artist") } else { tr("Featured artist") };
@@ -768,7 +769,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let rows = credit_rows(&c);
+        let rows = credit_rows(&c, 3);
         let rows: Vec<_> = rows.iter().map(|p| (p.name.as_str(), p.role.as_str(), p.uri.as_deref())).collect();
         assert_eq!(rows, [("Lowx", "Main Artist • Producer", Some("spotify:artist:a")), ("Ann", "Composer", None), ("Bo", "Remixer", None)]);
     }

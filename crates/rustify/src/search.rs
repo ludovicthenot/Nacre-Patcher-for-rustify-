@@ -3,7 +3,7 @@
 use super::*;
 use look::smooth;
 
-const HEIGHT: f32 = 42.;
+pub const HEIGHT: f32 = 42.;
 const SIZE: f32 = 15.;
 /// Left edge to the text, behind the magnifier.
 const TEXT: f32 = 39.;

@@ -1,7 +1,5 @@
-//! The Appearance tab of the Themes page: what the theme in use lets people change, and what holds for
-//! every theme. A theme names its settings in a list. They are drawn here, and kept under its name.
+//! What the theme in use lets people change, and what holds for every theme, see [`themes::Tab`]. A theme names its settings in a list. They are drawn here, and kept under its name.
 use super::*;
-use crate::pages::TEXT;
 use library::{setting_row, settings_hit_any, settings_mark, slider_in, toggle_in};
 use serde_json::Value;
 
@@ -117,11 +115,11 @@ impl Extras {
         self.glasses.entry(self.worn().into()).or_default()
     }
     /// Whether anything about the theme in use is not as it comes.
-    fn theme_changed(&self) -> bool {
+    pub fn theme_changed(&self) -> bool {
         let id = self.worn();
         self.theme_settings.get(id).is_some_and(|all| !all.is_empty()) || self.shapes.get(id).is_some_and(|all| !all.is_empty()) || self.glass() != Default::default()
     }
-    fn reset_theme(&mut self) {
+    pub fn reset_theme(&mut self) {
         let id = self.worn();
         self.theme_settings.remove(id);
         self.shapes.remove(id);
@@ -133,46 +131,24 @@ impl Desk {
     /// Goes to the tab with the settings of the theme.
     pub fn adjust_theme(&mut self) {
         self.visit(Route::Themes);
-        (self.themes.adjusting, self.themes.from_top) = (true, true)
+        (self.themes.tab, self.themes.from_top) = (themes::Tab::Mine, true)
     }
-    pub fn appearance(&mut self, ui: &mut Ui) {
-        // What is searched for in the settings hides nothing here.
-        let query = std::mem::take(&mut self.v.settings_query);
-        let w = ui.available_width().min(TEXT);
-        ui.vertical(w, |ui| {
-            ui.spacing = 8.;
-            let skin = self.extra.skin.unwrap_or_default();
-            section_title(ui, self.worn_title());
-            self.say(ui, tr("These settings belong to the theme in use. Every theme has its own."));
-            self.theme_settings(ui);
-            ui.space(18.);
-            self.shape_editor(ui, skin);
-            if self.extra.theme_changed() {
-                ui.space(6.);
-                if action(ui, tr("Reset theme settings"), Icon::Undo, false) {
-                    self.extra.reset_theme();
-                    self.dress(ui.ctx);
-                    self.save()
-                }
-            }
-            ui.space(18.);
-            section_title(ui, tr("For every theme"));
-            self.look_of_all(ui);
-            ui.space(18.);
-            section_title(ui, tr("Performance"));
-            self.performance(ui)
-        });
-        self.v.settings_query = query;
-        ui.space(12.)
+    /// Goes to what holds for every theme.
+    pub fn adjust_app(&mut self) {
+        self.visit(Route::Themes);
+        (self.themes.tab, self.themes.from_top) = (themes::Tab::Whole, true)
     }
     /// What the search of the settings finds of all that.
     pub fn found_appearance(&mut self, ui: &mut Ui) {
         self.theme_settings(ui);
         self.shape_editor(ui, self.extra.skin.unwrap_or_default());
+        if icons::TO_CHOOSE && self.finds(&["App icon", "icon", "logo", "Glass", "Dark", "Graphite", "Silver", "Midnight", "Classic", "Nacre", "Pearl"]) {
+            self.app_icon(ui)
+        }
         self.look_of_all(ui);
         self.performance(ui)
     }
-    fn theme_settings(&mut self, ui: &mut Ui) {
+    pub fn theme_settings(&mut self, ui: &mut Ui) {
         // A theme with plain surfaces has no glass, and nothing behind it.
         for s in settings_of(self.extra.skin.unwrap_or_default()).iter().filter(|_| !css::solid()) {
             self.theme_line(ui, s)
@@ -246,12 +222,9 @@ impl Desk {
             ui.styled_text(s, TextStyle::new(14.).wrap(ui.available_width()), muted_color());
         }
     }
-    fn look_of_all(&mut self, ui: &mut Ui) {
+    pub fn look_of_all(&mut self, ui: &mut Ui) {
         if self.finds(&["Zoom level", "zoom", "scale"]) {
             self.zoom_level(ui)
-        }
-        if icons::TO_CHOOSE && self.finds(&["App icon", "icon", "logo", "Glass", "Dark", "Graphite", "Silver", "Midnight", "Classic"]) {
-            self.app_icon(ui)
         }
         if self.setting_switch(ui, tr("Library as covers only"), self.extra.compact) {
             let next = !self.extra.compact;
@@ -264,10 +237,6 @@ impl Desk {
                 self.set_artwork(ui.ctx, ArtworkQuality::ALL[quality])
             }
         }
-        if self.extra.themes && self.setting_switch(ui, tr("Show color themes"), self.extra.color_gallery) {
-            self.extra.color_gallery ^= true;
-            self.save()
-        }
         self.say(
             ui,
             match self.extra.artwork {
@@ -277,7 +246,7 @@ impl Desk {
             },
         )
     }
-    fn performance(&mut self, ui: &mut Ui) {
+    pub fn performance(&mut self, ui: &mut Ui) {
         const LIMITS: [FpsLimit; 3] = [FpsLimit::Fps60, FpsLimit::Fps90, FpsLimit::Adaptive];
         let labels = [tr("60 fps"), tr("90 fps"), tr("Adaptive")];
         if let Some(b) = self.setting_of(ui, tr("Frame rate limit"), &labels) {

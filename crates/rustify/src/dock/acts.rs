@@ -16,6 +16,8 @@ pub const HAIL_WIDE: f32 = 13.;
 const LOVE: f32 = 1.45;
 /// Widest line of a song at rest.
 const VERSE_WIDE: f32 = 350.;
+/// Seconds it says that a song has no lyrics.
+const SORRY: f64 = 2.8;
 /// A line shows itself a little early, so it can be read in time.
 const EARLY: u64 = 140;
 const ARRIVE: f32 = 0.44;
@@ -45,7 +47,11 @@ pub struct Acts {
     verse_at: f64,
     /// Start and end of the line in the song.
     spell: (u64, u64),
-    /// How far lines take the place of the name.
+    /// The button was pressed for the lyrics, which may still be on their way.
+    asked: Option<f64>,
+    /// Since when it says that there are none.
+    none_at: Option<f64>,
+    /// How far lines take the place of the name, or of the artist in the open dock.
     pub sung: f32,
 }
 
@@ -81,8 +87,27 @@ impl Face {
             ctx.request_repaint();
         }
 
-        // Lines rest over a game, like everything else.
-        let line = match (&self.state.lines, self.state.options.verses && !self.frozen && self.state.song()) {
+        let sings = self.state.options.sings() && self.state.can_sing && self.state.song();
+        if self.acts.asked.is_some_and(|t| !known || !sings || now - t > 12.) {
+            self.acts.asked = None;
+        }
+        if let Some(lines) = self.state.lines.as_ref().filter(|_| self.acts.asked.is_some()) {
+            self.acts.asked = None;
+            self.acts.none_at = lines.is_empty().then_some(now);
+        }
+        let sorry = self.acts.none_at.map(|t| t + SORRY - now).filter(|left| *left > 0. && sings && known);
+        if let Some(left) = sorry {
+            ctx.request_repaint_after(Duration::from_secs_f64(left + 0.001));
+        } else {
+            self.acts.none_at = None;
+        }
+        let none = tr("No lyrics found for this track.").to_owned();
+        // Lines rest over a game, like everything else, unless somebody looks.
+        let line = match (&self.state.lines, sings && (!self.frozen || self.open)) {
+            _ if sorry.is_some() => {
+                self.acts.spell = (0, 1);
+                Some(&none)
+            }
             (Some(lines), true) => {
                 let at = self.state.position_now() + EARLY;
                 let (n, next) = line_at(lines, at);
@@ -103,6 +128,17 @@ impl Face {
         }
         let sings = self.acts.verse.is_some() && !hails;
         self.acts.sung = ctx.animate_bool(Id::new("dock-verse"), sings, Tuning::new(0.30, 1.)).clamp(0., 1.);
+    }
+
+    /// The button in the open dock.
+    pub(super) fn sing(&mut self, on: bool, now: f64) {
+        self.acts.asked = on.then_some(now);
+        self.acts.none_at = None;
+    }
+
+    /// How much a song without lines takes the light from the button.
+    pub(super) fn speechless(&self) -> bool {
+        self.state.options.sings() && self.state.lines.as_ref().is_some_and(|l| l.is_empty())
     }
 
     /// Whether something here changes the size of the dock at rest.
@@ -179,16 +215,21 @@ impl Face {
         jump
     }
 
-    /// The line that is sung, in the place of the name.
+    /// The line that is sung, in the place of the name, and in that of the artist in the open dock.
     pub(super) fn verse(&self, ui: &mut Ui, body: Rect, t: f32, now: f64) {
-        let rest = 1. - smooth(t / 0.25);
+        let (rest, open) = (1. - smooth(t / 0.25), smooth((t - 0.40) / 0.45));
+        let k = self.state.options.letters;
+        let (size, area, rest) = if open > 0. {
+            (13. * k, face::below(&self.state, body), open)
+        } else {
+            let wide = (body.width() - 50.).max(1.);
+            (12.5 * k, rect(body.left() + 35., body.top() + body.height().min(face::REST) * 0.5 - 13., wide, 26.), rest)
+        };
+        let wide = area.width();
         let shown = self.acts.sung * rest;
         if rest < 0.01 {
             return;
         }
-        let size = 12.5 * self.state.options.letters;
-        let wide = (body.width() - 50.).max(1.);
-        let area = rect(body.left() + 35., body.top() + body.height().min(face::REST) * 0.5 - 13., wide, 26.);
         let row = Row { area, size, rest: size, weight: Weight::Semibold, color: text_color().fade(shown) };
         let age = (now - self.acts.verse_at) as f32;
         if let Some(old) = &self.acts.before {

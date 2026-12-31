@@ -228,6 +228,11 @@ pub fn current() -> Language {
     Language::from_index(CURRENT.load(Ordering::Relaxed) as usize)
 }
 
+/// The language in use, such as `fr-FR`.
+pub fn tag() -> &'static str {
+    current().info().tag
+}
+
 pub fn set(language: Language) {
     CURRENT.store(language.index() as u8, Ordering::Relaxed);
     let tag = language.info().tag;

@@ -768,6 +768,7 @@ impl Desk {
     /// arrived there.
     pub fn bar_art(&mut self, ui: &mut Ui, a: Rect) {
         self.v.bar_cover = a;
+        self.bar_stays();
         let open = self.v.stage.open;
         let page = ui.opacity;
         if open > 0. && !self.extra.reduce && self.audio.now_playing.is_some() {
@@ -927,7 +928,7 @@ impl Desk {
         let (r, h) = hit(ui, "title", top, name(&t));
         look::marquee(ui, top, name(&t), size, Weight::Semibold, WHITE.lerp(accent_color(), h));
         if r.clicked() {
-            self.expand_player()
+            self.song_panel(ui.ctx)
         }
         let low = if t.explicit {
             explicit_badge(ui, sub(low, 0., 0., 17., low.height()));
@@ -1039,15 +1040,19 @@ impl Desk {
         }
         let tempo = self.current_tempo();
         let art = if small { sub(a, 14., 10., 48., 48.) } else { sub(a, 14., 14., 56., 56.) };
-        self.bar_art(ui, art);
-        let (r, h) = hit(ui, "expand", art, tr("Expand player"));
-        ui.painter().fill(art, song_corner(art.width(), css::orbit()), Color::black(0.5 * h));
-        ui.painter().icon(art.center(), 20., Icon::ArrowsOut, WHITE.fade(h));
-        if r.clicked() {
-            self.expand_player()
-        } else if r.secondary_clicked {
-            self.song_menu(ui.ctx)
+        let slot = self.bar_slot(ui, art);
+        if slot > 0.5 && self.v.poster.lies() {
+            let (r, h) = hit(ui, "expand", art, tr("Expand player"));
+            ui.painter().fill(art, song_corner(art.width(), css::orbit()), Color::black(0.5 * h));
+            ui.painter().icon(art.center(), 20., Icon::ArrowsOut, WHITE.fade(h));
+            if r.clicked() {
+                self.expand_player()
+            } else if r.secondary_clicked {
+                self.song_menu(ui.ctx)
+            }
         }
+        // The name goes where the cover was.
+        let closes = (art.width() + 4.) * (1. - slot);
         let dj = self.dj_access == Some(true);
         if small {
             let right = w - 44.;
@@ -1057,7 +1062,7 @@ impl Desk {
                 mid -= 40.
             }
             let room = mid - 57. - 8. - 74.;
-            self.track_line_tempo(ui, sub(a, 74., 14., room, 48.), 14.5, tempo.as_ref());
+            self.track_line_tempo(ui, sub(a, 74. - closes, 14., room + closes, 48.), 14.5, tempo.as_ref());
             self.steps(ui, vec2(a.left() + mid, a.top() + 34.));
             self.more_button(ui, sub(a, right, 17., 34., 34.), false);
             let line = sub(a, 10., 64., w - 20., 32.);
@@ -1072,7 +1077,7 @@ impl Desk {
         // The transport is in the middle, unless that leaves no room for a short track line.
         let track = 84.;
         let mid = (w * 0.5).max(track + 150. + 12. + mid_w * 0.5);
-        self.track_line_tempo(ui, sub(a, track, 20., mid - mid_w * 0.5 - 12. - track, 48.), 14.5, tempo.as_ref());
+        self.track_line_tempo(ui, sub(a, track - closes, 20., mid - mid_w * 0.5 - 12. - track + closes, 48.), 14.5, tempo.as_ref());
         self.transport(ui, vec2(a.left() + mid, a.top() + 30.), 0.86);
         let line = sub(a, mid - mid_w * 0.5, 47., mid_w, 32.);
         if !speaking {
@@ -1322,11 +1327,16 @@ impl Desk {
     pub fn inspector(&mut self, ui: &mut Ui) {
         ui.spacing = 12.;
         let pane = self.v.last_pane;
+        if pane == Pane::Details {
+            let a = ui.available();
+            let room = poster::Room { panel: a.expand(16.), corner: self.look.radius, pad: 16., head: 60. };
+            self.details_pane(ui, room);
+            return;
+        }
         let a = row(ui, 36.);
         let title = match pane {
             Pane::Queue => "Queue",
             Pane::Lyrics => "Lyrics",
-            Pane::Details => "Song details",
             Pane::Connect => "Devices",
             _ => "Audio output",
         };
@@ -1343,7 +1353,6 @@ impl Desk {
         }
         match pane {
             Pane::Queue => self.queue(ui),
-            Pane::Details => self.details(ui),
             Pane::Connect => self.connect_pane(ui),
             Pane::AudioOutput => self.devices(ui),
             _ => match self.audio.now_playing.clone() {

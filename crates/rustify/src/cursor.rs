@@ -26,6 +26,17 @@ pub struct Shown {
     pub count: u32,
     offer: Option<Offer>,
 }
+impl Shown {
+    /// The window lost its pictures, see [`Desk::sleep`].
+    pub fn lose(&mut self) {
+        (self.image, self.looked) = (None, false)
+    }
+    pub fn find(&mut self, ctx: &mut Context) {
+        for (p, id) in self.offer.iter_mut().flat_map(|o| &mut o.versions) {
+            *id = ctx.add_image(p.width, p.height, p.rgba.clone())
+        }
+    }
+}
 
 /// A picture that was read, and a second version if it has a background.
 pub struct Import {

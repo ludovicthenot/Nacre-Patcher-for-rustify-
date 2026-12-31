@@ -27,7 +27,7 @@ pub static DEFS: &[GraphqlDef] = &[
     GraphqlDef { key: "browsePage", name: "browsePage", op: "query", hash: "6725ed9af4252225fb94a93debf333e019889f1e2ee732642a3285d0f342ed2d" },
     GraphqlDef { key: "browseSection", name: "browseSection", op: "query", hash: "eec3907047e0e3b0810507547000fde97b499bb9cb8ea48ae96ea91a8a9dc220" },
     GraphqlDef { key: "canvas", name: "canvas", op: "query", hash: "575138ab27cd5c1b3e54da54d0a7cc8d85485402de26340c2145f0f6bb5e7a9f" },
-    GraphqlDef { key: "concert", name: "concert", op: "query", hash: "14ad2df47d26f4e3c5314aeb2c055d949a026b32e02095494d1c76671b74ffc9" },
+    GraphqlDef { key: "concert", name: "concert", op: "query", hash: "3bd57025db4f4b2ccd76f1d7b23b24d6929b5fecc8901983bb062e6b530e5872" },
     GraphqlDef { key: "concertConcepts", name: "concertConcepts", op: "query", hash: "a409c1eb39b6345e7993d424d2408b65a6699bafc2b8a03217033e517cd76b72" },
     GraphqlDef { key: "concertCount", name: "concertCount", op: "query", hash: "29be9d486e073a49268e13ed9e2d2180187e669fcb7a19b98011aca7ab61b141" },
     GraphqlDef { key: "concertFeed", name: "concertFeed", op: "query", hash: "9cae2dbee3f47904c60bab45256260b3ddb9844d5ef25038c17112619d14ce9a" },

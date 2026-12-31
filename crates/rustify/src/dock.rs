@@ -14,6 +14,8 @@ use std::{
 
 mod acts;
 mod face;
+pub mod keys;
+pub mod looks;
 pub mod skin;
 mod studio;
 pub use studio::Studio;
@@ -47,12 +49,18 @@ pub struct Options {
     pub size: f32,
     /// What it shows at rest: [`BOTH`], [`NAME_ONLY`] or [`WAVES`].
     pub rest: usize,
-    /// At rest it shows the line that is sung.
+    /// It shows the line that is sung. The button in the dock switches this.
     pub verses: bool,
-    /// The keys that open it from anywhere: a number in [`KEYS`].
+    /// That button is there. Without it no lines are shown.
+    pub lyrics: bool,
+    /// The keys that open it from anywhere, as [`Shortcut`](shortcuts::Shortcut) writes them. Empty for
+    /// none, and nothing for what older versions kept in `keys`.
+    pub combo: Option<String>,
     pub keys: usize,
     /// The kept picture lies on the body.
     pub picture: bool,
+    /// Name of its file next to the settings. Empty for the one older versions kept.
+    pub photo: String,
     /// How close it is, from 1 to 3, and which part of it is seen.
     pub zoom: f32,
     pub pan: [f32; 2],
@@ -100,9 +108,12 @@ impl Default for Options {
             size: 1.,
             rest: BOTH,
             verses: false,
+            lyrics: true,
+            combo: None,
             keys: 0,
             picture: false,
             zoom: 1.,
+            photo: String::new(),
             pan: [0.5; 2],
             strip: 0.5,
             blur: 0.,
@@ -153,9 +164,14 @@ impl Options {
         o
     }
 
+    /// Whether lines are shown.
+    pub fn sings(&self) -> bool {
+        self.verses && self.lyrics
+    }
+
     /// The usual look again. What the dock does and when stays as it is.
     pub fn plain(&self) -> Self {
-        Self { on: self.on, captured: self.captured, verses: self.verses, full: self.full, keys: self.keys, ..Self::default() }
+        Self { place: MIDDLE, ..self.wearing(&Self::default()) }
     }
 }
 pub const STAY: usize = 1;
@@ -169,9 +185,6 @@ pub const PLAIN: usize = 2;
 pub const BOTH: usize = 0;
 pub const NAME_ONLY: usize = 1;
 pub const WAVES: usize = 2;
-/// Key combinations that open the dock, also in a game that holds the mouse:
-/// name, whether Shift is part of it besides Ctrl, whether Alt is, and the key.
-pub const KEYS: [(&str, bool, bool, u32); 2] = [("Ctrl+Alt+N", false, true, b'N' as u32), ("Ctrl+F8", false, false, 0x77)];
 pub const ROUNDED: usize = 0;
 pub const SQUARE: usize = 1;
 pub const ROUND: usize = 2;
@@ -202,6 +215,8 @@ pub enum Command {
     Volume(f32),
     Mute,
     Like,
+    /// Shows the line that is sung, or stops that.
+    Lyrics(bool),
     /// Brings the window of Rustify to the front.
     Show,
 }
@@ -216,6 +231,8 @@ pub struct State {
     pub loading: bool,
     pub liked: bool,
     pub can_like: bool,
+    /// Songs have lyrics, podcasts do not.
+    pub can_sing: bool,
     /// Another device plays, so there is no sound to look at.
     pub elsewhere: bool,
     pub duration: u64,
@@ -237,6 +254,7 @@ pub struct State {
     /// It stands still over a game.
     pub games: bool,
     pub theme: css::CustomTheme,
+    /// Nothing until they are known, and empty when no line has a time.
     pub lines: Option<acts::Lines>,
     pub options: Options,
 }
@@ -259,6 +277,7 @@ impl State {
             && self.loading == o.loading
             && self.liked == o.liked
             && self.can_like == o.can_like
+            && self.can_sing == o.can_sing
             && self.elsewhere == o.elsewhere
             && self.duration == o.duration
             && self.position_now().abs_diff(o.position_now()) < 350
@@ -306,6 +325,8 @@ pub struct Link {
     side: AtomicU32,
     window: AtomicIsize,
     quit: AtomicBool,
+    /// Another program has the keys that open it.
+    taken: AtomicBool,
     sound: Arc<EqShared>,
     waker: Option<rust_glass::context::Waker>,
     /// Stands for the kept picture.
@@ -321,6 +342,7 @@ impl Link {
             side: AtomicU32::new(126),
             window: AtomicIsize::new(0),
             quit: AtomicBool::new(false),
+            taken: AtomicBool::new(false),
             sound,
             waker,
             #[cfg(test)]
@@ -446,7 +468,7 @@ impl Desk {
     /// Gets the lines of the song for the dock, also while the window rests.
     fn dock_lines(&mut self) {
         let uri = match &self.audio.now_playing {
-            Some(t) if self.extra.dock.verses && verse::sung(&t.uri) => t.uri.clone(),
+            Some(t) if self.extra.dock.sings() && verse::sung(&t.uri) => t.uri.clone(),
             _ => return self.v.dock_lines = None,
         };
         if self.v.dock_lines.as_ref().is_some_and(|l| l.0 == uri) {
@@ -464,6 +486,9 @@ impl Desk {
             let timed = l.sync_type != "UNSYNCED";
             let lines = l.lines.iter().filter(|_| timed).map(|l| (l.start_ms, l.words.trim().to_string())).collect();
             self.v.dock_lines = Some((uri, Arc::new(lines)));
+        } else if self.errors.contains_key(&key) || self.waiting.iter().any(|e| matches!(e, Event::Page(r, _, Err(_)) if *r == key)) {
+            // None of the sources has them.
+            self.v.dock_lines = Some((uri, Default::default()));
         }
     }
 
@@ -489,7 +514,14 @@ impl Desk {
                 theme.accent = self.accent_goal().or(theme.accent);
                 theme
             },
-            options: self.extra.dock.clone(),
+            options: {
+                let mut o = self.extra.dock.clone();
+                if self.v.dock_keys.open {
+                    // They are free while the listener chooses others.
+                    o.combo = Some(String::new())
+                }
+                o
+            },
             skin: self.v.dock_skins,
             lines: self.v.dock_lines.as_ref().map(|l| l.1.clone()),
             ..Default::default()
@@ -499,6 +531,7 @@ impl Desk {
             state.title = t.title.clone();
             state.artist = t.artist_names.clone();
             state.liked = self.saved(&t.uri);
+            state.can_sing = verse::sung(&t.uri);
             state.can_like = t.narration.is_none() && !local_files::is_local_uri(&t.uri);
             state.color = t.color.or_else(|| self.art.color(&t.art));
         }
@@ -526,6 +559,14 @@ impl Desk {
                     if let Some(t) = self.audio.now_playing.clone() {
                         self.like(ctx, &t)
                     }
+                }
+                Command::Lyrics(on) => {
+                    self.extra.dock.verses = on;
+                    if let Some(t) = self.audio.now_playing.as_ref().filter(|_| on) {
+                        // The button asks the sources once more.
+                        self.errors.remove(&Route::Lyrics(t.uri.clone()));
+                    }
+                    self.save();
                 }
                 Command::Show => show = true,
             }
@@ -562,31 +603,6 @@ impl Desk {
         if nacre::effect(ui, tr("Show the dock"), tr("Also in the player bar, under More options."), self.extra.dock.on) {
             self.switch_dock(ui.ctx);
         }
-        let enabled = ui.enabled;
-        ui.enabled &= self.extra.dock.on;
-        if nacre::effect(
-            ui,
-            tr("Hide it from screenshots and recordings"),
-            tr("You still see it, but captures and screen sharing show what is behind it."),
-            !self.extra.dock.captured,
-        ) {
-            self.extra.dock.captured ^= true
-        }
-        if nacre::effect(ui, tr("Lyrics in the dock"), tr("At rest it shows the line that is sung, and the name in between."), self.extra.dock.verses) {
-            self.extra.dock.verses ^= true
-        }
-        para(ui, tr("In a game that holds the mouse, the keys open the dock and free the pointer. Escape gives both back."));
-        para(ui, tr("The dock stays in sight over games. Over a film it waits until the pointer touches the top edge."));
-        let mut o = self.extra.dock.sound();
-        let lists: [(&str, &str, &mut usize, [&str; 3]); 2] = [
-            ("dock-keys", tr("Open with keys"), &mut o.keys, [KEYS[0].0, KEYS[1].0, tr("Off")]),
-            ("dock-full", tr("Over full-screen apps"), &mut o.full, [tr("Games"), tr("Always"), tr("Never")]),
-        ];
-        for (key, label, value, names) in lists {
-            self.dock_choice(ui, key, label, value, &names);
-        }
-        self.extra.dock = o;
-        ui.enabled = enabled;
         if nacre::middle(ui, tr("Customize the dock"), Icon::Sparkles, true) {
             self.go(Route::Studio);
         }

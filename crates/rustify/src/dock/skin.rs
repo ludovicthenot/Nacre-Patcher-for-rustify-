@@ -11,12 +11,37 @@ pub const ZOOM: (f32, f32) = (1., 3.);
 /// Brightness of the body where the picture lets it through.
 const BEHIND: f32 = 0.12;
 
-/// The kept picture, if there is one.
-pub fn kept() -> Option<PathBuf> {
-    [false, true].map(place).into_iter().find(|p| p.is_file())
+/// How the files of the pictures begin. Older versions had only one, without a number.
+const FILE: &str = "nacre-dock";
+
+/// Whether a file of this name is one of the kept pictures.
+fn ours(name: &str) -> bool {
+    let plain = name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
+    plain && name.starts_with(FILE) && (name.ends_with(".png") || name.ends_with(".jpg"))
 }
-fn place(clear: bool) -> PathBuf {
-    user_data::data_dir().join(if clear { "nacre-dock.png" } else { "nacre-dock.jpg" })
+/// The kept picture `photo`, if it is there.
+pub fn kept(photo: &str) -> Option<PathBuf> {
+    let place = |name: &str| user_data::data_dir().join(name);
+    if photo.is_empty() {
+        return ["nacre-dock.jpg", "nacre-dock.png"].map(place).into_iter().find(|p| p.is_file());
+    }
+    Some(place(photo)).filter(|p| ours(photo) && p.is_file())
+}
+/// Removes the kept pictures that are on no dock and in no theme.
+pub fn tidy(used: &HashSet<String>) {
+    let Ok(files) = std::fs::read_dir(user_data::data_dir()) else { return };
+    for file in files.flatten() {
+        let name = file.file_name().to_string_lossy().into_owned();
+        let old = matches!(name.as_str(), "nacre-dock.jpg" | "nacre-dock.png");
+        if !ours(&name) || used.contains(if old { "" } else { &name }) {
+            continue;
+        }
+        // One that just came may not have been put on yet.
+        let age = file.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        if age.is_some_and(|a| a > Duration::from_secs(120)) {
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
 }
 
 /// Reads a picture of any usual kind.
@@ -36,8 +61,8 @@ pub fn open(bytes: &[u8]) -> Option<RgbaImage> {
     Some(cursor::fitted(picture.into_rgba8(), SIDE))
 }
 
-/// Keeps a copy, so the original may move or go.
-pub fn import(path: &std::path::Path) -> bool {
+/// Keeps a copy, so the original may move or go. Returns the name of its file.
+pub fn import(path: &std::path::Path) -> Option<String> {
     let keep = || {
         if std::fs::metadata(path).ok()?.len() > MAX_FILE {
             return None;
@@ -52,13 +77,15 @@ pub fn import(path: &std::path::Path) -> bool {
             image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, 93).encode_image(&plain).ok()?;
         }
         std::fs::create_dir_all(user_data::data_dir()).ok()?;
-        let fresh = place(clear).with_extension("new");
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_millis();
+        let name = format!("{FILE}-{now}.{}", if clear { "png" } else { "jpg" });
+        let place = user_data::data_dir().join(&name);
+        let fresh = place.with_extension("new");
         std::fs::write(&fresh, file.into_inner()).ok()?;
-        std::fs::rename(&fresh, place(clear)).ok()?;
-        let _ = std::fs::remove_file(place(!clear));
-        Some(())
+        std::fs::rename(&fresh, &place).ok()?;
+        Some(name)
     };
-    keep().is_some()
+    keep()
 }
 
 /// The picture in several sizes, each half as large as the one before, with
@@ -77,8 +104,8 @@ impl Source {
         }
         Self(all)
     }
-    pub fn load() -> Option<Self> {
-        Some(Self::new(open(&std::fs::read(kept()?).ok()?)?))
+    pub fn load(photo: &str) -> Option<Self> {
+        Some(Self::new(open(&std::fs::read(kept(photo)?).ok()?)?))
     }
 }
 

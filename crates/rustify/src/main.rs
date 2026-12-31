@@ -8,6 +8,7 @@ mod autostart;
 mod badge;
 mod blade;
 mod calm;
+mod card;
 mod chrome;
 mod connect;
 mod cover_cache;
@@ -23,6 +24,7 @@ mod dj;
 mod dock;
 mod eclipse;
 mod emblem;
+mod eight;
 mod equalizer;
 mod feed;
 mod friends;
@@ -30,6 +32,10 @@ mod glass;
 mod eyes;
 mod horizon;
 mod letters;
+mod gigs;
+mod notes;
+mod table;
+mod poster;
 mod hotkeys;
 mod flight;
 mod gesture;
@@ -48,6 +54,9 @@ mod mix_ui;
 mod model;
 mod motion;
 mod stage;
+mod account;
+mod stats;
+mod said;
 mod sung;
 mod tour;
 mod touch;
@@ -56,8 +65,13 @@ use rust_glass::winit::window::{Fullscreen, Window};
 #[cfg(any(not(windows), test))]
 mod canvas_codec;
 mod changes;
+mod ledger;
 mod library;
 mod memory;
+mod likeness;
+mod arena;
+mod circle;
+mod billing;
 mod look;
 mod me;
 mod menus;
@@ -103,6 +117,7 @@ mod tray;
 mod ui_kit;
 mod updater;
 mod worker;
+mod wrapped;
 
 use motion::Move;
 use i18n::{format_count, format_duration_long, subtitle, tf, tr};
@@ -271,6 +286,7 @@ impl Rustify {
     fn shutdown(&mut self) {
         if let Some(d) = self.desk.as_mut() {
             d.save();
+            d.last_song();
             d.dock = None;
             d.player.stop();
             if let Some(r) = &d.presence {
@@ -637,15 +653,15 @@ impl App for Rustify {
     fn sleep(&mut self, ctx: &mut Context) {
         self.glow = None;
         if let Some(d) = &mut self.desk {
-            d.v.app_icons = None;
-            d.movie.release_video(ctx);
-            d.v.mini_artwork.clear(ctx);
-            d.art.sleep();
+            d.sleep(ctx)
         }
         memory::give_back()
     }
     fn awake(&mut self, ctx: &mut Context) {
-        self.glow = Some(glow(ctx))
+        self.glow = Some(glow(ctx));
+        if let Some(d) = &mut self.desk {
+            d.awake(ctx)
+        }
     }
     fn loading(&self) -> bool {
         self.desk.as_ref().is_some_and(|d| !d.art.settled())
@@ -777,6 +793,7 @@ impl App for Rustify {
                 }
             }
         } else if let Some(d) = self.desk.as_mut() {
+            d.v.mini_shown = self.mini.active();
             d.tick(ctx);
             if self.mini.active() && !d.can_mini_player() {
                 if let Some(w) = self.window.as_deref() { self.mini.exit(w); }
@@ -811,7 +828,7 @@ impl App for Rustify {
                         if let Some(w) = self.window.as_deref() { self.mini.toggle_lyrics(w); }
                         ctx.request_repaint();
                     } else {
-                        d.mini_action(action, ctx.time);
+                        d.mini_action(ctx, action);
                     }
                 }
             } else {
@@ -889,7 +906,9 @@ impl App for Rustify {
     }
     fn file_dropped(&mut self, ctx: &mut Context, p: &std::path::Path) {
         if let Some(d) = self.desk.as_mut() {
-            if p.is_dir() {
+            if d.route == Route::Stats && account::is_history(p) {
+                d.take_history(Some(p.to_path_buf()))
+            } else if p.is_dir() {
                 d.add_folder(p.to_string_lossy().into_owned());
                 d.go_local()
             } else if local_files::is_audio_file(p) {

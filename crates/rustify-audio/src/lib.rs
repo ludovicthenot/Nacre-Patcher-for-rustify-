@@ -7,6 +7,7 @@ pub mod local;
 mod beat;
 mod loudness;
 mod mix;
+mod orbit;
 pub mod ogg;
 mod pitch;
 pub mod playback;

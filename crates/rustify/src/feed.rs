@@ -194,8 +194,17 @@ impl Desk {
     }
     /// The middle of a picture over all of `a`, whatever shape that has.
     fn cropped(&mut self, ui: &mut Ui, a: Rect, art: &ImageSet, corner: f32, alpha: f32) {
+        self.still(ui, a, art, corner, alpha, 1.)
+    }
+    /// The same, `near` times as large within its frame.
+    pub fn still(&mut self, ui: &mut Ui, a: Rect, art: &ImageSet, corner: f32, alpha: f32, near: f32) {
         ui.painter().fill(a, corner, Color::white(0.08 * alpha));
-        let Some((id, born, aspect, _)) = self.art.picture(ui.ctx, &self.jobs, art, a.width().max(a.height()), self.extra.artwork) else {
+        self.still_of(ui, a, art, corner, alpha, near, a.width().max(a.height()))
+    }
+    /// The picture alone, as it is loaded for a frame of this `size`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn still_of(&mut self, ui: &mut Ui, a: Rect, art: &ImageSet, corner: f32, alpha: f32, near: f32, size: f32) {
+        let Some((id, born, aspect, _)) = self.art.picture(ui.ctx, &self.jobs, art, size, self.extra.artwork) else {
             return;
         };
         let seen = if ui.ctx.theme.reduce_motion || born == f64::NEG_INFINITY { 1. } else { ((ui.ctx.time - born) * 5.5 * motion::rate(Move::Covers)).clamp(0., 1.) as f32 };
@@ -204,6 +213,7 @@ impl Desk {
         }
         let (aspect, target) = (aspect.max(0.01), a.width() / a.height().max(1.));
         let uv = if aspect > target { rect((1. - target / aspect) * 0.5, 0., target / aspect, 1.) } else { rect(0., (1. - aspect / target) * 0.5, 1., aspect / target) };
+        let uv = uv.scale_from_center(1. / near, 1. / near);
         ui.painter().image(a, corner, id, uv, Color::WHITE.fade(alpha * seen))
     }
 

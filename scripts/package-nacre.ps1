@@ -38,6 +38,10 @@ try {
 # The launcher deletes itself after the tour. The archive stays, and is what to
 # pass on.
 $archive = Join-Path $out 'Nacre Patcher.zip'
-Compress-Archive -Path $launcher -DestinationPath $archive -Force
+# A virus scanner may still be reading the file that was just written.
+for ($try = 1; ; $try++) {
+    try { Compress-Archive -Path $launcher -DestinationPath $archive -Force -ErrorAction Stop; break }
+    catch { if ($try -ge 10) { throw }; Start-Sleep -Seconds 3 }
+}
 Write-Host "Nacre Patcher $version"
 Get-Item $launcher, $archive

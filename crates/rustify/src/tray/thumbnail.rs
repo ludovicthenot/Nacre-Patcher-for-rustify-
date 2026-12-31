@@ -233,6 +233,9 @@ pub fn refresh() {
 pub fn still(still: bool) {
     STILL.set(still)
 }
+pub fn is_still() -> bool {
+    STILL.get()
+}
 
 unsafe extern "system" fn tick(window: HWND, _: u32, _: usize, _: u32) {
     if MOVES.get().is_none_or(|(_, at)| at.elapsed().as_secs_f32() >= LONG) {

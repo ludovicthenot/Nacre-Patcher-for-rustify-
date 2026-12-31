@@ -105,10 +105,6 @@ impl Stage {
 fn smoothed(width: f32) -> f32 {
     look::smooth((width - 64.) / 130.)
 }
-fn card_bg(ui: &mut Ui, r: Rect) {
-    ui.painter().fill(r, look::SHEET, Color::black(0.28));
-    surface(ui, r, look::SHEET, 0.2);
-}
 #[derive(Clone, Copy)]
 struct ArtFx {
     /// Distance from the middle, the same in steps of the carousel, and size.
@@ -445,7 +441,7 @@ impl Desk {
             left_ms,
         });
         if t < 0.999 && !still {
-            let from = self.v.bar_cover;
+            let from = self.cover_home();
             let screen = ui.ctx.screen;
             let id = Id::new("stage-cover");
             let layer = ui.ctx.layer(id, Order::Popover);
@@ -764,302 +760,16 @@ impl Desk {
             .show(&mut dui, |ui| {
                 ui.spacing = 0.;
                 ui.space(spacer);
-                let cards = self.details_cards(ui, song);
+                let cards = self.billing(ui, song, a.height() - scene::DOCK - 34.);
                 // Always enough to fold the cover away completely.
                 ui.space((a.height() - scene::DOCK - cards).max(34.));
             });
     }
-    fn details_cards(&mut self, ui: &mut Ui, song: &Track) -> f32 {
-        let col = ui.available_width();
-        let about_key = song
-            .artists
-            .iter()
-            .map(|a| a.uri.as_str())
-            .find(|u| u.starts_with("spotify:artist:"))
-            .map(Route::item);
-        if let Some(key) = &about_key {
-            self.ensure(key);
-        }
-        let about = about_key.as_ref().and_then(|k| self.pages.get(k).cloned());
-        let artist = song
-            .artists
-            .iter()
-            .find(|a| a.uri.starts_with("spotify:artist:"))
-            .or_else(|| song.artists.first());
-        let gap: f32 = 16.;
-        let credits_h: f32 = 36. + 34. + song.artists.len().max(1) as f32 * 54.;
-        let about_w = if col >= 860. { (col - gap) * 0.49 } else { col };
-        let bio = match about.as_deref() {
-            Some(Page::Artist(p)) => strip_html(&p.bio),
-            _ => String::new(),
-        };
-        let preview = if bio.chars().count() > 240 {
-            ellipsize(&bio, 240)
-        } else {
-            bio
-        };
-        let bio_h = if preview.is_empty() {
-            0.
-        } else {
-            ui.layout_text(
-                &preview,
-                &TextStyle::new(14.).wrap((about_w - 36.).max(10.)),
-            )
-            .size
-            .y
-        };
-        let about_h: f32 = if bio_h > 0. { 334. + bio_h } else { 334. };
-        ui.spacing = 0.;
-        if col >= 860. {
-            let left_w = about_w;
-            let right_w = col - gap - left_w;
-            let row_h = about_h.max(credits_h);
-            let grid = ui.allocate(vec2(col, row_h));
-            let left = rect(grid.left(), grid.top(), left_w, row_h);
-            let top = rect(grid.left() + left_w + gap, grid.top(), right_w, credits_h);
-            self.about_card(ui, left, song, artist, about.as_deref());
-            self.stage_credits(ui, top, song);
-            row_h
-        } else {
-            let a = ui.allocate(vec2(col, about_h));
-            self.about_card(ui, a, song, artist, about.as_deref());
-            ui.space(gap);
-            let c = ui.allocate(vec2(col, credits_h));
-            self.stage_credits(ui, c, song);
-            about_h + credits_h + gap
-        }
-    }
-    fn about_card(
-        &mut self,
-        ui: &mut Ui,
-        card: Rect,
-        song: &Track,
-        artist: Option<&ArtistRef>,
-        page: Option<&Page>,
-    ) {
-        card_bg(ui, card);
-        let detail = match page {
-            Some(Page::Artist(p)) => Some(p),
-            _ => None,
-        };
-        let (open_r, hover) = hit(
-            ui,
-            ("about-open", &song.uri),
-            card,
-            tr("Open artist details"),
-        );
-        if hover > 0.01 {
-            ui.painter().fill(card, look::SHEET, Color::white(0.035 * hover));
-        }
-        let mut open_uri: Option<String> = None;
-        ui.in_rect(("about", &song.uri), card.shrink(18.), |ui| {
-            ui.spacing = 4.;
-            let w = ui.available_width();
-            if let Some(p) = detail {
-                open_uri = Some(p.uri.clone());
-                let img = ui.allocate(vec2(w, 190.));
-                let art = if p.header_art.sources.is_empty() {
-                    &p.art
-                } else {
-                    &p.header_art
-                };
-                self.cover(ui, img, art, false, Icon::User);
-                ui.space(8.);
-                let b = row(ui, 40.);
-                let name_a = sub(b, 0., 0., (b.width() - 112.).max(80.), 40.);
-                let name_w = ui
-                    .ctx
-                    .measure(&p.name, 22., Weight::Bold)
-                    .x
-                    .min(name_a.width());
-                text(ui, name_a, &p.name, 22., Weight::Bold, WHITE);
-                if p.verified && name_w + 26. <= name_a.width() {
-                    verified_badge(
-                        ui,
-                        vec2(name_a.left() + name_w + 13., name_a.center().y),
-                        20.,
-                    );
-                }
-                let on = self.saved(&p.uri);
-                if pill(
-                    ui,
-                    ("about-follow", &p.uri),
-                    sub(b, b.width() - 104., 2., 104., 36.),
-                    if on { tr("Following") } else { tr("Follow") },
-                    None,
-                    on,
-                ) {
-                    self.change(
-                        ui.ctx,
-                        Change::Save(
-                            LibraryItem {
-                                name: p.name.clone(),
-                                uri: p.uri.clone(),
-                                kind: LibraryKind::Artist,
-                                art: p.art.clone(),
-                                ..Default::default()
-                            },
-                            !on,
-                        ),
-                    );
-                }
-                let l = row(ui, 20.);
-                text(
-                    ui,
-                    l,
-                    &tf(
-                        "{count} monthly listeners",
-                        &[("count", &format_count(p.monthly_listeners))],
-                    ),
-                    13.5,
-                    Weight::Medium,
-                    MUTED,
-                );
-                let bio = strip_html(&p.bio);
-                let preview = if bio.chars().count() > 240 {
-                    ellipsize(&bio, 240)
-                } else {
-                    bio
-                };
-                if !preview.is_empty() {
-                    ui.styled_text(&preview, TextStyle::new(14.).wrap(w), MUTED);
-                    let rb = row(ui, 20.);
-                    text(ui, rb, tr("Read more"), 13.5, Weight::Semibold, accent_color());
-                }
-            } else {
-                open_uri = artist
-                    .filter(|a| a.uri.starts_with("spotify:artist:"))
-                    .map(|a| a.uri.clone());
-                let img = ui.allocate(vec2(w, 190.));
-                self.cover(ui, img, &song.art, false, Icon::User);
-                ui.space(8.);
-                let b = row(ui, 40.);
-                text(
-                    ui,
-                    b,
-                    artist.map(|a| a.name.as_str()).unwrap_or(tr("Artist")),
-                    22.,
-                    Weight::Bold,
-                    WHITE,
-                );
-                let l = row(ui, 24.);
-                text(
-                    ui,
-                    l,
-                    if artist.is_some() {
-                        tr("Loading artist details…")
-                    } else {
-                        tr("No artist details available")
-                    },
-                    13.5,
-                    Weight::Medium,
-                    MUTED,
-                );
-            }
-        });
-        if open_r.clicked() {
-            if let Some(uri) = open_uri {
-                self.open_artist_modal(&uri, ui.ctx.time);
-            }
-        }
-    }
-    fn stage_credits(&mut self, ui: &mut Ui, card: Rect, song: &Track) {
-        card_bg(ui, card);
-        ui.in_rect(("credits", &song.uri), card.shrink(18.), |ui| {
-            ui.spacing = 4.;
-            let h = row(ui, 34.);
-            text(ui, h, tr("Credits"), 20., Weight::Bold, WHITE);
-            if song.artists.is_empty() {
-                let b = row(ui, 54.);
-                text(
-                    ui,
-                    sub(b, 0., 10., b.width(), 24.),
-                    tr("No credits available"),
-                    14.,
-                    Weight::Regular,
-                    MUTED,
-                );
-                return;
-            }
-            for (n, ar) in song.artists.iter().enumerate() {
-                let b = row(ui, 50.);
-                let tw = (b.width() - 106.).max(80.);
-                let name_a = sub(b, 0., 4., tw, 22.);
-                let role = if n == 0 {
-                    tr("Main artist")
-                } else {
-                    tr("Featured artist")
-                };
-                if !ar.uri.is_empty() {
-                    let link_w = ui
-                        .ctx
-                        .measure(&ar.name, 15.5, Weight::Semibold)
-                        .x
-                        .min(name_a.width());
-                    self.v.right_targets.push((
-                        rect(name_a.left(), name_a.top(), link_w, name_a.height()),
-                        Menu::artist(ar.clone()),
-                    ));
-                    let (clicked, secondary) = link_text_ex(
-                        ui,
-                        ("credit-artist", n),
-                        name_a,
-                        &ar.name,
-                        15.5,
-                        Weight::Semibold,
-                        WHITE,
-                    );
-                    if secondary {
-                        self.popup(ui.ctx, Menu::artist(ar.clone()));
-                    } else if clicked {
-                        self.v.expanded = false;
-                        self.open(ui.ctx, &ar.uri);
-                    }
-                } else {
-                    text(ui, name_a, &ar.name, 15.5, Weight::Semibold, WHITE);
-                }
-                text(
-                    ui,
-                    sub(b, 0., 28., tw, 18.),
-                    role,
-                    12.5,
-                    Weight::Regular,
-                    MUTED,
-                );
-                if !ar.uri.is_empty() {
-                    let on = self.saved(&ar.uri);
-                    if pill(
-                        ui,
-                        ("credit-follow", n),
-                        sub(b, b.width() - 100., 7., 100., 34.),
-                        if on { tr("Following") } else { tr("Follow") },
-                        None,
-                        on,
-                    ) {
-                        self.change(
-                            ui.ctx,
-                            Change::Save(
-                                LibraryItem {
-                                    name: ar.name.clone(),
-                                    uri: ar.uri.clone(),
-                                    kind: LibraryKind::Artist,
-                                    ..Default::default()
-                                },
-                                !on,
-                            ),
-                        );
-                    }
-                }
-            }
-        });
-    }
 }
-
 impl Desk {
     /// The Canvas of the current track when it has one and it is wanted, otherwise its cover.
     pub fn now_art(&mut self, ui: &mut Ui, a: Rect) {
-        let video = self.extra.canvas && !self.movie.frames.is_empty() && self.audio.now_playing.as_ref().is_some_and(|t| t.uri == self.movie.uri);
-        if video {
+        if self.extra.canvas && !self.movie.frames.is_empty() && self.audio.now_playing.as_ref().is_some_and(|t| t.uri == self.movie.uri) {
             let clip = Rect::from_center_size(a.center(), vec2(a.height() * worker::VW as f32 / worker::VH as f32, a.height()));
             ui.painter().shadow(clip, 30., 25., Color::black(0.48));
             self.movie.draw(ui, clip, 30., self.audio.is_playing())
@@ -1068,7 +778,21 @@ impl Desk {
         }
     }
     /// Everything about the current song: its cover, the people behind it, what comes next.
-    pub fn details(&mut self, ui: &mut Ui) {
+    pub fn details_pane(&mut self, ui: &mut Ui, room: poster::Room) {
+        let (outer, a) = (ui.clip, room.panel);
+        let body = Rect { min: a.min + vec2(room.pad, room.head), max: a.max - vec2(room.pad, room.pad * 0.5) };
+        ui.in_rect("song", body, |ui| self.details(ui, room, outer));
+        let head = rect(a.left() + room.pad, a.top() + room.head * 0.5 - 19., a.width() - 2. * room.pad, 38.);
+        text(ui, sub(head, 2., 0., head.width() - 44., 38.), tr("Song details"), 16., Weight::Bold, WHITE);
+        if icon(ui, "close", sub(head, head.width() - 34., 2., 34., 34.), Icon::Close, tr("Close panel"), false) {
+            self.v.pane = Pane::None
+        }
+    }
+    fn details(&mut self, ui: &mut Ui, room: poster::Room, outer: Rect) {
+        let scroll = rust_glass::widgets::scroll::scroll_position(ui, "about").y;
+        let clip = std::mem::replace(&mut ui.clip, outer);
+        let plan = self.song_poster(ui, room, scroll);
+        ui.clip = clip;
         let Some(song) = self.audio.now_playing.clone() else {
             state(ui, Icon::Music, tr("Nothing playing"), tr("Details appear when a song plays"), None);
             return;
@@ -1080,12 +804,12 @@ impl Desk {
         ScrollArea::new().id("about").fade(8., 22.).show(ui, |ui| {
             ui.spacing = 0.;
             let w = ui.available_width();
-            let a = row(ui, w);
-            self.now_art(ui, a);
-            if hit(ui, "show", a, tr("Expand player")).0.clicked() {
-                self.expand_player()
-            }
-            ui.space(16.);
+            self.poster_top(ui, &plan, room);
+            let since = motion::since(ui.ctx, ui.make_id("words-came"), &song.uri);
+            let t = motion::arrived(ui.ctx, since, 3);
+            let was = ui.opacity;
+            ui.opacity *= t;
+            ui.space(8. + 10. * (1. - t));
             let l = clamp(ui, if song.title.is_empty() { tr("Untitled") } else { &song.title }, 20., Weight::Bold, w - 40., 2);
             let a = row(ui, l.size.y);
             ui.painter().text(a.min, &l, WHITE);
@@ -1098,6 +822,8 @@ impl Desk {
                 a
             };
             self.artist_line(ui, ui.make_id("by"), a, &song, 14.);
+            ui.opacity = was;
+            ui.space(10. * t);
             if let Some(Page::Artist(p)) = lead.and_then(|r| self.pages.get(&r).cloned()).as_deref() {
                 self.about(ui, p)
             }

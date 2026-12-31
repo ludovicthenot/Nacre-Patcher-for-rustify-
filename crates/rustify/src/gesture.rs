@@ -25,7 +25,7 @@ pub fn length(i: Icon) -> f32 {
         Icon::Refresh | Icon::Crossfade | Icon::ListCheck | Icon::WifiOff | Icon::EyeOff | Icon::Ban | Icon::Sliders | Icon::Mic | Icon::Piano => 0.75,
         Icon::StarOutline | Icon::Star | Icon::Sun => 0.9,
         Icon::HeartOutline | Icon::Gear | Icon::SmartShuffle | Icon::Sparkles | Icon::Note | Icon::Music => 0.7,
-        Icon::NoteList | Icon::Quote | Icon::ListBullet | Icon::Queue | Icon::PlayNext | Icon::Gamepad | Icon::Warning | Icon::Pencil | Icon::Pin => 0.65,
+        Icon::Paper | Icon::NoteList | Icon::Quote | Icon::ListBullet | Icon::Queue | Icon::PlayNext | Icon::Gamepad | Icon::Warning | Icon::Pencil | Icon::Pin => 0.65,
         Icon::PinOff | Icon::Speaker | Icon::Lock | Icon::Library | Icon::AlbumStack | Icon::Trash | Icon::Ellipsis | Icon::People => 0.65,
         Icon::BackBy | Icon::ForwardBy | Icon::HomeOutline | Icon::MiniPlayer | Icon::Person | Icon::User | Icon::PersonPlus | Icon::PersonMinus => 0.55,
         Icon::Decrease | Icon::Download | Icon::DownloadCircle | Icon::FolderPlus | Icon::FolderDown | Icon::FolderInto | Icon::ListPlus => 0.55,
@@ -499,6 +499,15 @@ pub fn draw(p: &mut Painter, center: Vec2, size: f32, i: Icon, color: Color, age
                 // The part grows around its own middle, and not around that of its area.
                 let off = mid - vec2((area[0] + area[2]) * 0.5, (area[1] + area[3]) * 0.5);
                 s.part(area, off * (1. - k), k, 1.);
+            }
+        }
+        // Its two lines are written, one after the other.
+        Icon::Paper => {
+            s.without([7., 12., 17., 17.6], 0.);
+            let (one, two) = (after(q, 0.08, 0.42), after(q, 0.42, 0.42));
+            s.stroke(vec2(8., 13.), vec2(8. + 8. * one, 13.), 1.);
+            if two > 0. {
+                s.stroke(vec2(8., 16.4), vec2(8. + 4.6 * two, 16.4), 1.)
             }
         }
         Icon::NoteList => {

@@ -239,6 +239,7 @@ impl Extras {
     pub fn eq_config(&self) -> EqConfig {
         let mut cfg = self.profile().curve.config(self.eq_enabled);
         cfg.effect = EqEffect::from_index(self.eq_effect as usize);
+        cfg.orbit = self.orbit();
         cfg.room = self.normalized().map_or(0., |level| level.room());
         cfg
     }
@@ -311,6 +312,7 @@ fn effect_hint(e: EqEffect) -> &'static str {
         EqEffect::Echo => tr("Slapback echo with soft feedback"),
         EqEffect::Chorus => tr("Shimmering modulated stereo delay"),
         EqEffect::Reverb => tr("Cavernous reverb tail"),
+        EqEffect::EightD => tr("The song turns around your head. Best with headphones."),
     }
 }
 fn signed(v: f32) -> String {
@@ -335,7 +337,9 @@ impl Desk {
         let top = low + if name_row { 48. } else { 0. };
         let view = top + if tiny && remote { 24. } else { 0. };
         let trim = if narrow && manual { 38. } else { 0. };
-        let card = ui.allocate(vec2(width, 446. + view + trim));
+        // The picture of 8D unfolds below its line, and folds up again.
+        let eight = ui.ctx.animate_bool(ui.make_id("8d-open"), self.extra.eq_effect == eight::EFFECT, Tuning::SMOOTH).clamp(0., 1.);
+        let card = ui.allocate(vec2(width, 446. + view + trim + eight * eight::HIGH));
         if !card.intersects(&ui.clip) {
             return;
         }
@@ -543,7 +547,20 @@ impl Desk {
         text(ui, sub(b, 0., 0., words, 36.), tr("Effect"), 14., Weight::Semibold, WHITE);
         let mut effect = EqEffect::from_index(self.extra.eq_effect as usize).index();
         let effect_names: Vec<&str> = EqEffect::ALL.iter().map(|e| tr(e.label())).collect();
-        if picker(ui, "eq-effect", sub(b, words, 0., 172., 36.), &mut effect, &effect_names) {
+        let mut shell = std::mem::take(&mut self.v.mark);
+        let mut mark = |ui: &mut Ui, at: Vec2, h: f32| {
+            shell.mark(ui, at, 17., h, WHITE);
+        };
+        let most = (ui.ctx.screen.height() * 0.48).min(420.);
+        #[cfg(test)]
+        {
+            self.v.eq_effect_at = sub(b, words, 0., 172., 36.);
+        }
+        let new = ui.in_rect("eq-effect", sub(b, words, 0., 172., 36.), |ui| {
+            ComboBox::new(&mut effect, &effect_names).width(172.).max_height(most).mark(eight::EFFECT as usize, &mut mark).show(ui)
+        });
+        self.v.mark = shell;
+        if new {
             self.extra.eq_effect = effect as u8;
         }
         let fx = EqEffect::ALL.get(effect).copied().unwrap_or(EqEffect::None);
@@ -552,6 +569,11 @@ impl Desk {
         if room > 90. {
             let l = clamp(ui, effect_hint(fx), 12.5, Weight::Regular, room, 2);
             ui.painter().text(vec2(b.left() + words + 184., (b.center().y - l.size.y * 0.5).round()), &l, fx_color)
+        }
+
+        if eight > 0.001 {
+            let a = line(434. + view + trim, eight::HIGH - 8.);
+            persist |= self.eight_d(ui, a, eight)
         }
 
         if before != self.extra.profile() {

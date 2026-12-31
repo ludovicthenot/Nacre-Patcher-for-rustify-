@@ -3,6 +3,8 @@
 //! see its `AGENTS.md`, and the listener's own ones in a folder on the computer.
 
 mod editor;
+mod shop;
+pub use shop::Tab;
 
 use super::*;
 use crate::{css::CustomTheme, pages::TEXT};
@@ -191,6 +193,10 @@ impl Theme {
     /// A new theme says "me" until its author puts a name there.
     fn is_unsigned(&self) -> bool {
         matches!(self.author.as_str(), "" | "me")
+    }
+    /// It has colors for any theme and is none itself.
+    pub fn is_colors(&self) -> bool {
+        self.base.is_none() && !self.id.is_empty()
     }
     /// Whether this version of Rustify has all it needs. A preview counts as the version it leads to.
     fn fits(&self) -> bool {
@@ -459,8 +465,10 @@ pub struct Themes {
     missing: u32,
     checked: f64,
     only_mine: bool,
-    /// Whether the page shows how the theme can be changed instead of all themes.
-    pub adjusting: bool,
+    /// The part of the page that is shown.
+    pub tab: Tab,
+    /// All color themes are shown instead of the first ones.
+    more: bool,
     /// Whether the page begins at its top, wherever it was left.
     pub from_top: bool,
     /// The theme with a page of its own, which of its pictures is large, the one before that, and
@@ -505,7 +513,8 @@ impl Default for Themes {
             missing: 0,
             checked: never,
             only_mine: false,
-            adjusting: false,
+            tab: Tab::Shop,
+            more: false,
             from_top: false,
             view: (String::new(), 0, 0, never),
             draft: None,
@@ -579,7 +588,7 @@ impl Themes {
         self.shared.iter().find(|t| t.id == id)
     }
     /// The one in the folder goes before the one in the gallery.
-    fn find(&self, id: &str) -> Option<&Rc<Theme>> {
+    pub fn find(&self, id: &str) -> Option<&Rc<Theme>> {
         self.official.iter().find(|t| t.id == id).or(self.mine(id)).or(self.shared(id))
     }
     /// The color themes: the usual colors, the listener's own ones, then the gallery in its order.
@@ -888,7 +897,6 @@ impl Desk {
             if !self.extra.themes {
                 self.allow_themes(ctx, true)
             }
-            self.extra.color_gallery = true;
             self.use_theme(ctx, &theme);
             self.visit(Route::Themes)
         }
@@ -915,7 +923,9 @@ impl Desk {
         }
         if begun.is_some() || self.keep_theme(ctx, &theme) {
             self.use_theme(ctx, &theme);
-            self.go(Route::Theme(theme.id))
+            self.go(Route::Theme(theme.id));
+            // The list does not know it yet.
+            self.themes.tab = Tab::Mine
         }
     }
     fn share_theme(&mut self, ctx: &mut Context, theme: &Theme) {
@@ -925,75 +935,6 @@ impl Desk {
         ctx.host_commands.push(HostCommand::OpenUrl(proposal(theme).unwrap_or_else(|| SHARE.into())))
     }
 
-    /// The themes, the color themes, and what lies over all of them. The other tab is
-    /// [`Self::appearance`].
-    pub fn themes_page(&mut self, ui: &mut Ui) {
-        self.look_at_themes(ui.ctx);
-        ui.spacing = 0.;
-        // Without the themes only what holds for the look of Nacre is left.
-        self.themes.adjusting |= !self.extra.themes;
-        let tabs = [tr("Themes"), tr("Appearance")];
-        let mut tab = self.themes.adjusting as usize;
-        page_title(ui, tabs[tab]);
-        ui.space(6.);
-        if self.extra.themes {
-            if ui.add(Segmented::new(&mut tab, &tabs).width(ui.available_width().min(280.))).changed() {
-                self.themes.adjusting = tab == 1
-            }
-            ui.space(14.)
-        }
-        // What the other tab shows comes up from a little below, once.
-        let came = motion::since(ui.ctx, Id::new("themes-tab"), self.themes.adjusting);
-        let up = motion::arrived(ui.ctx, came, 0);
-        let opacity = ui.opacity;
-        ui.opacity = opacity * up;
-        ui.space(16. * (1. - up));
-        if self.themes.adjusting {
-            self.appearance(ui)
-        } else {
-            self.all_themes(ui)
-        }
-        ui.opacity = opacity
-    }
-    fn all_themes(&mut self, ui: &mut Ui) {
-        let w = ui.available_width().min(TEXT);
-        ui.vertical(w, |ui| para(ui, tr("A theme is the whole look of Rustify. New ones come with updates.")));
-        ui.space(16.);
-        let mut act = self.theme_cards(ui);
-        ui.space(34.);
-        // What is searched for in the settings hides nothing here.
-        let query = std::mem::take(&mut self.v.settings_query);
-        if self.extra.color_gallery {
-            self.color_filter(ui);
-            ui.space(4.);
-            let w = ui.available_width().min(TEXT);
-            ui.vertical(w, |ui| {
-                ui.spacing = 10.;
-                self.theme_setting(ui, "background")
-            });
-            ui.space(16.);
-            act = self.color_cards(ui).or(act);
-            self.gallery_state(ui);
-            ui.space(34.)
-        }
-        if let Some((theme, act)) = act {
-            self.theme_pressed(ui.ctx, &theme, act)
-        }
-        self.suggest_theme(ui);
-        ui.space(34.);
-        section_title(ui, tr("Only for you"));
-        ui.space(4.);
-        let w = ui.available_width().min(TEXT);
-        ui.vertical(w, |ui| {
-            ui.spacing = 8.;
-            para(ui, tr("With Custom CSS you change colors, corners and sizes for yourself. It lies over every theme and stays on this computer."));
-            ui.space(2.);
-            self.own_style(ui, "");
-            self.color_settings(ui, "")
-        });
-        self.v.settings_query = query;
-        ui.space(12.)
-    }
     fn look_at_themes(&mut self, ctx: &mut Context) {
         self.themes.refresh(ctx.time);
         if self.themes.load == Load::Running {
@@ -1035,9 +976,19 @@ impl Desk {
         let fit = |w: f32| ((w + 12.) / (TILE.0 + 12.)).floor().max(2.) as usize;
         let mut act = None;
         let opacity = ui.opacity;
-        for (n, a, there) in cells(ui, "colors", themes.len() + 1, fit, vec2(12., 12.), |_| TILE.1) {
-            ui.opacity = opacity * there;
-            if n == themes.len() {
+        let (wide, all) = (ui.available_width(), themes.len() + 1);
+        // Three lines are enough to see what there is.
+        let few = fit(card_room(ui.ctx, wide)) * 3;
+        // The chosen one is never left out.
+        let chosen = self.extra.color_theme().unwrap_or("");
+        let far = themes.iter().position(|t| t.id == chosen).is_some_and(|n| n + 1 >= few);
+        let count = if self.themes.more || far { all } else { all.min(few) };
+        let came = motion::since(ui.ctx, Id::new("colors-came"), self.themes.more);
+        for (n, a, there) in cells(ui, "colors", count, fit, vec2(12., 12.), |_| TILE.1) {
+            // The ones that were not there come one after the other.
+            let up = if n + 1 >= few { motion::arrived(ui.ctx, came, n + 1 - few) } else { 1. };
+            ui.opacity = opacity * there * up;
+            if n + 1 == count {
                 self.new_card(ui, a);
                 continue;
             }
@@ -1047,6 +998,13 @@ impl Desk {
             }
         }
         ui.opacity = opacity;
+        if all > few && !far {
+            ui.space(14.);
+            let (label, i) = if self.themes.more { (tr("Show fewer").to_owned(), Icon::ChevronUp) } else { (tf("All {count} colors", &[("count", &themes.len().to_string())]), Icon::ChevronDown) };
+            if action(ui, &label, i, false) {
+                self.themes.more ^= true
+            }
+        }
         act
     }
     /// Where the listener's own color themes begin.
@@ -1118,99 +1076,9 @@ impl Desk {
             Act::Share => self.share_theme(ctx, theme),
         }
     }
-    /// A theme among others. A press leads to its page. Under the pointer the picture
-    /// shows two buttons: one for that page, and one that wears the theme.
-    fn theme_card(&mut self, ui: &mut Ui, a: Rect, theme: &Theme) -> Option<Act> {
-        let (state, facts) = (self.themes.state(theme, self.in_use(theme)), self.themes.facts(theme));
-        let (colors, skin) = (self.themes.colors(theme), theme.base.unwrap_or_default());
-        let name = theme.title();
-        let (r, h) = hit_line(ui, ("theme", &theme.id), a, name);
-        let mut act = r.clicked().then_some(Act::Open);
-        let t = ui.ctx.animate_bool(r.id.with("on"), state.on, Tuning::SNAP).clamp(0., 1.);
-        let down = press(ui, &r);
-        let opacity = ui.opacity;
-        if state.ahead {
-            ui.opacity *= 0.45
-        }
-        let pic = sub(a, 0., 0., a.width(), a.width() * SHAPE).shrink(1.5 * down);
-        let life = ui.ctx.animate_bool(r.id.with("life"), self.over(ui, pic), Tuning::SMOOTH).clamp(0., 1.);
-        let song = motion::plays(ui, r.id, life);
-        // One's own has no pictures, so it is drawn. The two that come with the app live.
-        match facts.pictures.first().filter(|_| !state.own && !state.fixed) {
-            Some(url) => self.photo(ui, pic, 10., url, false, |ui| miniature::draw(ui, pic, colors, skin, song, life)),
-            None => miniature::draw(ui, pic, colors, skin, song, life),
-        }
-        let accent = css::resolve_in(colors, skin).accent.unwrap_or(ACCENT);
-        ui.painter().stroke(pic, 10., 1., Color::white(0.1));
-        let out = 9. * (1. - t.max(h));
-        ui.painter().stroke(pic.expand(3. + out), 13. + out, 2., accent.fade(t.max(0.45 * h)));
-        if t > 0.01 {
-            let pop = ui.ctx.animate_bool(r.id.with("mark"), state.on, Tuning::PRESS).max(0.);
-            let b = Rect::from_center_size(vec2(pic.right() - 16., pic.top() + 16.), Vec2::splat(20. * pop));
-            ui.painter().fill(b, Corner::Capsule, accent);
-            ui.painter().icon(b.center(), 12. * pop, Icon::Check, if luminance(accent) > 0.3 { Color::BLACK } else { Color::WHITE })
-        }
-        // It stays while the keyboard is on it.
-        let near = self.over(ui, a) || [r.id, ui.make_id(("about", &theme.id)), ui.make_id(("wear", &theme.id))].iter().any(|id| ui.ctx.shows_focus(*id));
-        let near = ui.ctx.animate_bool(r.id.with("near"), near, Tuning::SNAP).clamp(0., 1.);
-        if near > 0.01 {
-            ui.opacity = opacity * near;
-            // Two ways, side by side in the middle: to read about it, and to wear it.
-            ui.painter().fill(pic, 10., Color::black(0.68));
-            let ways = [
-                (Icon::Eye, tr("Details"), tf("About “{name}”", &[("name", name)]), "about", Act::Open),
-                if state.on {
-                    (Icon::Sliders, tr("Settings"), tr("Theme settings").to_owned(), "wear", Act::Adjust)
-                } else {
-                    (Icon::Palette, tr("Use"), tf("Use “{name}”", &[("name", name)]), "wear", Act::Use)
-                },
-            ];
-            let count = if state.ahead { 1 } else { 2 };
-            let step = (pic.width() * 0.34).clamp(74., 104.);
-            for (n, (i, word, label, key, does)) in ways.into_iter().take(count).enumerate() {
-                let off = (n as f32 - (count - 1) as f32 * 0.5) * step;
-                let c = pic.center() + vec2(off, -9. + 10. * (1. - near) * (1. + n as f32 * 0.6));
-                let (r, h) = hit(ui, (key, &theme.id), Rect::from_center_size(c + vec2(0., 9.), vec2(step - 6., 78.)), &label);
-                let gel = PressEffect::update(ui.ctx, &r, 1.);
-                let b = Rect::from_center_size(c, Vec2::splat((46. + 3. * h) * gel.scale));
-                // The one that changes something is filled.
-                let main = n == 1;
-                let mut p = ui.painter();
-                p.fill(b, Corner::Capsule, if main { Color::WHITE.lerp(accent, 0.14 * h) } else { Color::white(0.16 + 0.12 * h) });
-                p.stroke(b, Corner::Capsule, 1., Color::white(if main { 0. } else { 0.22 }));
-                drop(p);
-                touch::nav_icon(ui, r.id, r.hovered, c, 21., i, if main { Color::hex(0x111114) } else { Color::WHITE });
-                draw_text(ui, Rect::from_center_size(c + vec2(0., 37.), vec2(step - 4., 18.)), word, 12.5, Weight::Semibold, Color::WHITE, true);
-                if r.clicked() {
-                    act = Some(does)
-                }
-            }
-            ui.opacity = opacity
-        }
-        let y = a.width() * SHAPE + 10.;
-        let mut words = a.width() - 4.;
-        if state.old {
-            words -= 32.;
-            if icon(ui, ("Update", &theme.id), sub(a, a.width() - 28., y + 3., 28., 28.), Icon::Download, tr("Update"), true) {
-                act = Some(Act::Update)
-            }
-        }
-        text(ui, sub(a, 2., y, words, 20.), name, 14.5, Weight::Semibold, WHITE);
-        // Beside the name, where it hides nothing of the picture.
-        if theme.is_official() {
-            let x = 2. + ui.ctx.measure(name, 14.5, Weight::Semibold).x + 10.;
-            official_mark(ui, a.min + vec2(x, y - 2.));
-        } else if is_ours(&theme.id) {
-            let x = 2. + ui.ctx.measure(name, 14.5, Weight::Semibold).x + 10.;
-            self.patcher_mark(ui, &theme.id, a.min + vec2(x, y - 2.));
-        }
-        self.theme_author(ui, sub(a, 2., y + 21., words, 18.), theme, state, &facts, 12.5);
-        ui.opacity = opacity;
-        act
-    }
     /// Marks what comes with Nacre Patcher and was tried in it, the way [`official_mark`] does. The
     /// light runs over the shell while the pointer is there. Returns how wide it is.
-    fn patcher_mark(&mut self, ui: &mut Ui, id: &str, at: Vec2) -> f32 {
+    pub(crate) fn patcher_mark(&mut self, ui: &mut Ui, id: &str, at: Vec2) -> f32 {
         let s = tr("Patcher");
         let a = rect(at.x, at.y, ui.ctx.measure(s, 12., Weight::Semibold).x + 36., 24.);
         let r = ui.ctx.interact(ui.make_id(("patcher", id)), a, ui.clip, ui.layer, Sense::Hover);
@@ -1366,7 +1234,7 @@ impl Desk {
             tools.push(("Use theme", None, Act::Use))
         }
         if state.on && theme.base.is_some() {
-            tools.push(("Theme settings", Some(Icon::Sliders), Act::Adjust))
+            tools.push(("Customize", Some(Icon::Sliders), Act::Adjust))
         }
         if state.old {
             tools.push(("Update", Some(Icon::Download), Act::Update))

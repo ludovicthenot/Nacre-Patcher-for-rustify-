@@ -7,7 +7,7 @@ mod page;
 pub use page::middle;
 
 pub const NAME: &str = "Nacre Patcher";
-pub const VERSION: &str = "2.0.2";
+pub const VERSION: &str = "2.1.0";
 pub const AUTHOR: &str = "Ludovic Thenot";
 /// Where it is published, and where the app looks for new versions.
 pub const HOME: &str = "https://github.com/ludovicthenot/Nacre-Patcher-for-rustify-";
@@ -62,7 +62,7 @@ pub fn button(ui: &mut Ui, key: &str, a: Rect, label: &str, main: bool) -> bool 
 const ROSE: Color = Color::hex(0xff9ec4);
 const MINT: Color = Color::hex(0x8dffd0);
 const SKY: Color = Color::hex(0x8fb8ff);
-const PEARL: Color = Color::hex(0xfbf7ff);
+pub const PEARL: Color = Color::hex(0xfbf7ff);
 /// Seconds the card needs to come up.
 const GATHER: f32 = 1.1;
 
@@ -94,18 +94,12 @@ pub fn wordmark(ui: &mut Ui) {
 /// letter it passes and comes to rest behind the last one. It rolls back when
 /// the pointer leaves.
 #[allow(clippy::too_many_arguments)]
-pub fn entry(ui: &mut Ui, shell: &mut emblem::Emblem, b: Rect, at: Vec2, size: f32, colors: [Color; 2], hover: f32, sweep: f32, narrow: bool) {
+pub fn entry(ui: &mut Ui, shell: &mut emblem::Emblem, b: Rect, at: Vec2, size: f32, colors: [Color; 2], hover: f32, [sweep, news]: [f32; 2], narrow: bool) {
     let sweep = sweep.clamp(0., 1.);
     shell.mark(ui, at, size, sweep, colors[0].lerp(Color::white(1.), hover));
     let mut p = ui.painter();
-    let pearl = |p: &mut rust_glass::Painter, c: Vec2, alpha: f32| {
-        let size = 5.4;
-        for (hue, off) in [(ROSE, vec2(-0.7, -0.4)), (SKY, vec2(0.7, 0.5)), (MINT, vec2(0.3, -0.7))] {
-            p.fill(Rect::from_center_size(c + off, vec2(size, size)), Corner::Capsule, hue.fade(0.9 * alpha));
-        }
-        p.fill(Rect::from_center_size(c, vec2(size, size)), Corner::Capsule, PEARL.fade(alpha));
-    };
-    let shown = smooth(sweep * 6.);
+    // With a new version out the pearl stays.
+    let shown = smooth(sweep * 6.).max(news);
     if narrow {
         // Without the name it circles the shell.
         let angle = std::f32::consts::TAU * sweep - 0.8;
@@ -118,20 +112,32 @@ pub fn entry(ui: &mut Ui, shell: &mut emblem::Emblem, b: Rect, at: Vec2, size: f
     let l = ui.layout_text(NAME, &TextStyle::new(14.5).weight(Weight::Semibold));
     let pos = vec2((b.left() + 44.).round(), (b.center().y - l.size.y * 0.5).round());
     let end = (pos.x + l.size.x + 9.).min(b.right() - 7.);
+    let lit = smooth(sweep * 6.);
     let x = at.x + (end - at.x) * sweep;
-    let y = b.center().y + 2. + 11. * (sweep * std::f32::consts::PI).sin().powf(0.7);
+    // The one that stays has rolled to its place behind the name.
+    let way = sweep.max(news);
+    let ball = vec2(at.x + (end - at.x) * way, b.center().y + 2. + 11. * (way * std::f32::consts::PI).sin().max(0.).powf(0.7));
     let long = NAME.len() as f32;
     let hue = ROSE.lerp(SKY, sweep).lerp(PEARL, 0.35);
     let mut p = ui.painter();
     p.text_scaled_fill(pos, &l, [colors[1], hue], 1., pos, |byte| {
         let letter = pos.x + l.size.x * (byte as f32 + 0.5) / long;
         let near = (-((letter - x) / 13.).powi(2)).exp();
-        let lift = 0.17 * near * (1. - sweep.powi(8)) * shown;
-        (smooth((x - letter) / 16. + 0.5) * shown, lift)
+        let lift = 0.17 * near * (1. - sweep.powi(8)) * lit;
+        (smooth((x - letter) / 16. + 0.5) * lit, lift)
     });
     if shown > 0.01 {
-        pearl(&mut p, vec2(x, y), shown);
+        pearl(&mut p, ball, smooth(way * 6.));
     }
+}
+
+/// A small pearl. In the menu it says that there is something new.
+pub fn pearl(p: &mut rust_glass::Painter, c: Vec2, alpha: f32) {
+    let size = 5.4;
+    for (hue, off) in [(ROSE, vec2(-0.7, -0.4)), (SKY, vec2(0.7, 0.5)), (MINT, vec2(0.3, -0.7))] {
+        p.fill(Rect::from_center_size(c + off, vec2(size, size)), Corner::Capsule, hue.fade(0.9 * alpha));
+    }
+    p.fill(Rect::from_center_size(c, vec2(size, size)), Corner::Capsule, PEARL.fade(alpha));
 }
 
 /// A line of this page with the place for its control.

@@ -311,6 +311,7 @@ impl Place {
         for file in [&published, &stage, &aside, &part("original")] {
             let _ = fs::remove_file(file);
         }
+        sweep(&dir);
         if result.is_err() && fresh {
             let _ = fs::remove_dir(&dir);
         }
@@ -332,6 +333,19 @@ impl Place {
         let dir = exe.parent().unwrap_or(&self.home);
         Command::new(exe).arg("--replace-instance").current_dir(dir).spawn()?;
         Ok(())
+    }
+}
+
+/// Deletes what an earlier run had to leave behind because the app was still open. Only files with a name
+/// that a run gives them.
+fn sweep(dir: &Path) {
+    for file in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = file.file_name().to_string_lossy().into_owned();
+        let mut parts = name.splitn(2, '.');
+        let id = parts.next().is_some_and(|id| id.len() == 36 && uuid::Uuid::parse_str(id).is_ok());
+        if id && matches!(parts.next(), Some("before.tmp" | "nacre.tmp" | "rustify.tmp" | "original.tmp")) {
+            let _ = fs::remove_file(file.path());
+        }
     }
 }
 
@@ -401,6 +415,20 @@ mod tests {
         fs::write(&other, &app).unwrap();
         assert!(remove_launcher(&other).is_err() && other.is_file());
         assert!(remove_launcher(&file).is_ok() && !file.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_leftovers_of_a_run_are_swept() {
+        let dir = std::env::temp_dir().join(format!("nacre-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let old = dir.join(format!("{}.before.tmp", uuid::Uuid::new_v4()));
+        let kept = ["Rustify.exe", ORIGINAL, "mine.before.tmp", "notes.tmp"].map(|n| dir.join(n));
+        for file in kept.iter().chain([&old]) {
+            fs::write(file, b"x").unwrap()
+        }
+        sweep(&dir);
+        assert!(!old.exists() && kept.iter().all(|f| f.is_file()));
         fs::remove_dir_all(dir).unwrap();
     }
 

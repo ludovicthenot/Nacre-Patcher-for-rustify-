@@ -805,6 +805,21 @@ struct Scripted {
 impl App for Scripted {
     fn update(&mut self, ctx: &mut Context, info: &FrameInfo) {
         let _ = info;
+        self.sound(ctx);
+        self.desk.shell(ctx, self.glow);
+    }
+    fn sleep(&mut self, ctx: &mut Context) {
+        self.desk.sleep(ctx)
+    }
+    fn awake(&mut self, ctx: &mut Context) {
+        self.glow = glow(ctx);
+        self.desk.awake(ctx);
+        demo_art(&mut self.desk, ctx)
+    }
+}
+impl Scripted {
+    /// Everything but the picture.
+    fn sound(&mut self, ctx: &mut Context) {
         // The real player may have been clicked. It must see its own state here,
         // or every frame would look like a new song.
         let own = self.desk.player.snapshot();
@@ -827,7 +842,6 @@ impl App for Scripted {
         if (t * 2.).floor() != ((t - ctx.dt) * 2.).floor() {
             self.desk.v.beat.meter.strike(1., 0.5);
         }
-        self.desk.shell(ctx, self.glow);
     }
 }
 
@@ -1754,7 +1768,8 @@ async fn the_tour() {
             run(&mut host, &mut app, 2.8);
             assert!(app.desk.v.tour.is_some(), "it starts by itself");
             save(&host, "0");
-            let last = if again { 5 } else { 11 } - (!again && !dock::POSSIBLE) as usize;
+            // The card with the news, what the new Rustify brought, and the end of the launcher.
+            let last = if again { 2 } else { 11 } - (!again && !dock::POSSIBLE) as usize;
             for n in 1..=last {
                 host.step(&mut app, 0.016, &[E::Key(Key::Enter)]);
                 run(&mut host, &mut app, 0.16);
@@ -1803,7 +1818,7 @@ async fn dock_studio() {
         app.desk.go(Route::Studio);
         run(&mut host, &mut app, 1.5, &[]);
         save(&host, "plain");
-        app.desk.take_dock_picture(&mut host.ctx, true);
+        app.desk.take_dock_picture(&mut host.ctx, Some(String::new()));
         run(&mut host, &mut app, 1., &[]);
         save(&host, "picture");
         // The picture follows the hand.
@@ -1814,10 +1829,10 @@ async fn dock_studio() {
         run(&mut host, &mut app, 0.1, &[E::PointerUp]);
         assert!(app.desk.extra.dock.pan[0] > 0.55, "{:?}", app.desk.extra.dock.pan);
         app.desk.extra.dock.font = "Segoe Print".into();
-        app.desk.v.studio.as_mut().unwrap().show(0, false);
+        app.desk.v.studio.as_mut().unwrap().show(1, false);
         run(&mut host, &mut app, 1., &[]);
         save(&host, "rest");
-        for (n, tab) in ["ground", "text", "content", "shape"].into_iter().enumerate() {
+        for (n, tab) in ["themes", "ground", "text", "content", "shape", "behavior"].into_iter().enumerate() {
             app.desk.v.studio.as_mut().unwrap().show(n, true);
             std::thread::sleep(Duration::from_millis(300));
             run(&mut host, &mut app, 1., &[]);
@@ -1839,6 +1854,7 @@ async fn a_new_nacre() {
     let dir = PathBuf::from(std::env::var_os("RUSTIFY_DEMO_DIR").expect("RUSTIFY_DEMO_DIR"));
     for (w, h) in [(1340, 844), (760, 540)] {
         let (mut host, mut app, ..) = demo_set(w, h, 1.).await;
+        host.ctx.set_accessibility(true);
         i18n::set(i18n::Language::from_locale(&std::env::var("RUSTIFY_SHOTS_LANG").unwrap_or_default()));
         let save = |h: &Headless, name: &str| {
             let name = format!("38-renew-{w}-{name}.png");
@@ -1865,13 +1881,13 @@ async fn a_new_nacre() {
         app.desk.fresh = renew::Renew::pretend(1);
         app.desk.go(Route::home());
         run(&mut host, &mut app, 1.5, &[]);
-        let shell_right = w as f32 - 16. - 24.;
-        let at = vec2(shell_right, h as f32 - 108. - 14. - 39.);
+        save(&host, "again");
+        let at = host.ctx.access_nodes().iter().rev().find(|n| n.label == i18n::tr("Not Now")).expect("the cross").rect.center();
         run(&mut host, &mut app, 0.1, &[E::PointerMoved(at)]);
         run(&mut host, &mut app, 0.1, &[E::PointerDown]);
         run(&mut host, &mut app, 1.5, &[E::PointerUp]);
         save(&host, "closed");
-        assert!(app.desk.fresh.closed(), "the cross closes it");
+        assert!(app.desk.extra.renew_closed == "9.9.0", "the cross closes it");
     }
 }
 
@@ -2401,6 +2417,10 @@ async fn partial_frames_match_full_ones() {
     assert!(partial > 100, "many frames are drawn in part: {partial}");
 }
 
+mod mini_film;
+mod said_film;
+mod stats_film;
+mod shop_film;
 mod showcase;
 
 /// What the app keeps in memory while it is used and afterwards.
@@ -2661,10 +2681,10 @@ async fn own_profile() {
     film.save(dir.join("me-bubble.png")).unwrap();
 
     // The photo and the name under the pointer, and the dialog of the name.
-    host.step(&mut app, 0.016, &[E::PointerMoved(vec2(406., 168.))]);
+    host.step(&mut app, 0.016, &[E::PointerMoved(vec2(828., 200.))]);
     run(&mut host, &mut app, 0.6);
     shot(&host).save(dir.join("me-photo.png")).unwrap();
-    host.step(&mut app, 0.016, &[E::PointerMoved(vec2(560., 124.))]);
+    host.step(&mut app, 0.016, &[E::PointerMoved(vec2(828., 322.))]);
     run(&mut host, &mut app, 0.6);
     shot(&host).save(dir.join("me-name.png")).unwrap();
     host.step(&mut app, 0.016, &[E::PointerDown]);

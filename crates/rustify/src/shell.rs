@@ -213,7 +213,9 @@ impl Desk {
             ctx.set_focus(None);
         } else if let Some(action) = self.v.recording {
             self.record_shortcut(ctx, action)
-        } else if self.v.tour.is_none() && (self.v.menu.is_none() || self.menu_leaves()) {
+        } else if self.v.dock_keys.open {
+            self.hear_dock_keys(ctx)
+        } else if self.v.tour.is_none() && self.v.wrapped.is_none() && self.v.card.is_none() && self.v.gigs.is_none() && self.v.table.is_none() && self.v.paper.is_none() && (self.v.menu.is_none() || self.menu_leaves()) {
             self.keys(ctx);
         }
         self.v.editing = false;
@@ -769,7 +771,13 @@ impl Desk {
         self.drag_preview(ctx);
         self.fly(ctx);
         #[cfg(windows)]
-        self.renew(ctx, self.v.floating[0]);
+        self.renew(ctx);
+        self.wrapped(ctx);
+        self.tour_view(ctx);
+        self.table_view(ctx);
+        self.poster_flight(ctx);
+        self.paper_view(ctx);
+        self.card_view(ctx);
         self.tour(ctx);
     }
     /// Notes when the big player begins to open, which its parts count from.
@@ -1154,7 +1162,12 @@ impl Desk {
         self.v.suggest_open = false;
         self.v.suggest_at = None;
         let q = self.v.query.trim().to_owned();
-        if let Some(route) = Route::link(&q) {
+        if let Some(found) = table::invitation(&q) {
+            ui.ctx.set_focus(None);
+            self.v.query.clear();
+            let from = Rect::from_center_size(vec2(ui.ctx.screen.center().x, 30.), Vec2::splat(10.));
+            self.open_invitation(ui.ctx, found, from)
+        } else if let Some(route) = Route::link(&q) {
             ui.ctx.set_focus(None);
             self.go(route)
         } else if matches!(self.route, Route::Search(_)) {

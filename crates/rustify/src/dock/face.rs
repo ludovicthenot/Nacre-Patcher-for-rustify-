@@ -92,6 +92,8 @@ pub struct Face {
     /// The picture on the body.
     skin: Option<Skin>,
     skin_seen: u32,
+    /// The file it came from.
+    photo_seen: String,
     source: Option<skin::Source>,
     source_at: f64,
     loading: Arc<Loading>,
@@ -110,6 +112,7 @@ pub struct Face {
     cursor_seen: u32,
     playing: Guess<bool>,
     liked: Guess<bool>,
+    sings: Guess<bool>,
     volume: Guess<f32>,
     volume_at: f64,
     volume_sent: f64,
@@ -171,6 +174,7 @@ impl Face {
             seen: 0,
             skin: None,
             skin_seen: 0,
+            photo_seen: String::new(),
             source: None,
             source_at: 0.,
             loading: Default::default(),
@@ -187,6 +191,7 @@ impl Face {
             cursor_seen: 0,
             playing: Default::default(),
             liked: Default::default(),
+            sings: Default::default(),
             volume: Default::default(),
             volume_at: f64::NEG_INFINITY,
             volume_sent: f64::NEG_INFINITY,
@@ -216,6 +221,7 @@ impl Face {
             self.state = State { uri: String::new(), playing: false, title: self.state.title.clone(), artist: self.state.artist.clone(), ..new };
         }
         self.state.options = self.state.options.sound();
+        self.state.options.verses = self.sings.or(self.state.options.verses, ctx.time);
         self.dress(ctx);
         css::apply_to_context(ctx, ACCENT);
         ctx.theme.dark = true;
@@ -335,7 +341,7 @@ impl Face {
                 s.cut.ppp = 0.;
             }
         }
-        let fresh = self.skin_seen != self.state.skin + 1;
+        let fresh = self.skin_seen != self.state.skin + 1 || self.photo_seen != self.state.options.photo;
         if !fresh && self.skin.as_ref().is_some_and(|s| s.cut == cut) {
             if self.source.is_some() {
                 let left = self.source_at + KEEP - ctx.time;
@@ -351,6 +357,7 @@ impl Face {
             // A picture that cannot be read is not asked for again.
             if fresh || self.skin.is_some() {
                 self.skin_seen = self.state.skin + 1;
+                self.photo_seen.clone_from(&self.state.options.photo);
                 self.fetch();
             }
             if self.source.is_none() || fresh {
@@ -380,8 +387,9 @@ impl Face {
             return;
         }
         let (loading, link) = (self.loading.clone(), self.link.clone());
+        let photo = self.state.options.photo.clone();
         std::thread::spawn(move || {
-            let source = skin::Source::load();
+            let source = skin::Source::load(&photo);
             *loading.done.lock().unwrap() = Some(source);
             link.nudge();
         });
@@ -662,7 +670,7 @@ impl Face {
     /// Name and artist, on their way between one line and two.
     fn words(&self, ui: &mut Ui, body: Rect, t: f32) {
         let (title, artist) = (&self.state.title, &self.state.artist);
-        let o = &self.state.options;
+        let o = &self.state;
         let off = vec2(acts::HAIL_WIDE, acts::HAIL_TALL * 0.5) * self.acts.hail;
         let seen = 1. - smooth(self.acts.sung * 1.5);
         let rows = rows(ui.ctx, title, artist, body, t, o, off, seen);
@@ -695,12 +703,27 @@ impl Face {
         let step = |n: f32| smooth((t - 0.38 - 0.09 * n) / 0.45);
         ui.enabled = self.open && t > 0.5;
 
-        if self.state.can_like && self.state.options.heart {
+        if hearted(&self.state) {
             ui.opacity = page * step(0.);
             let on = self.liked.or(self.state.liked, now);
             if icon(ui, "dock-like", sub(body, body.width() - 53., 18., 36., 36.), Icon::Heart, "", on) {
                 self.liked.set(!on, now);
                 self.link.send(Command::Like);
+            }
+        }
+        if self.state.can_sing && self.state.options.lyrics {
+            ui.opacity = page * step(0.25);
+            let on = self.state.options.verses;
+            // It pales while this song has nothing to show.
+            let pale = ui.ctx.animate_bool(Id::new("dock-speechless"), self.speechless(), Tuning::new(0.35, 1.)).clamp(0., 1.);
+            ui.opacity *= 1. - 0.5 * pale;
+            let x = body.width() - 53. - if hearted(&self.state) { 37. } else { 0. };
+            if icon(ui, "dock-lyrics", sub(body, x, 18., 36., 36.), Icon::Lyrics, "", on) {
+                self.sings.set(!on, now);
+                self.state.options.verses = !on;
+                self.sing(!on, now);
+                self.link.send(Command::Lyrics(!on));
+                ui.ctx.request_repaint();
             }
         }
 
@@ -857,9 +880,24 @@ fn beside(o: &Options) -> f32 {
     if o.cover == NO_COVER { 24. } else { COVER + 34. }
 }
 
+/// The heart is there.
+fn hearted(s: &State) -> bool {
+    s.can_like && s.options.heart
+}
+/// What the icons beside the name take away from its width.
+fn icons(s: &State) -> f32 {
+    [22., 62., 98.][hearted(s) as usize + (s.can_sing && s.options.lyrics) as usize]
+}
+/// The line below the name in the open dock.
+pub(super) fn below(s: &State, body: Rect) -> Rect {
+    let left = beside(&s.options);
+    rect(body.left() + left, body.top() + 41., OPEN.x - left - icons(s), 26.)
+}
+
 /// Name and artist: side by side at rest, one below the other when open.
 /// `off` moves what stands there at rest, and `seen` is how much of it is shown.
-fn rows(ctx: &mut Context, title: &str, artist: &str, body: Rect, t: f32, o: &Options, off: Vec2, seen_at_rest: f32) -> [Row; 2] {
+fn rows(ctx: &mut Context, title: &str, artist: &str, body: Rect, t: f32, s: &State, off: Vec2, seen_at_rest: f32) -> [Row; 2] {
+    let o = &s.options;
     let middle = REST * 0.5 + off.y;
     let first = 35. + off.x;
     let rest = o.rest;
@@ -867,7 +905,7 @@ fn rows(ctx: &mut Context, title: &str, artist: &str, body: Rect, t: f32, o: &Op
     let mix = |a: f32, b: f32| a + (b - a) * t;
     let k = o.letters;
     let left = beside(o);
-    let wide = OPEN.x - left - if o.heart { 62. } else { 22. };
+    let wide = OPEN.x - left - icons(s);
     let row = |x: f32, y: f32, w: f32, rest: f32, open: [f32; 3], weight, color| Row {
         area: {
             let w = mix(w, wide);
@@ -885,7 +923,7 @@ fn rows(ctx: &mut Context, title: &str, artist: &str, body: Rect, t: f32, o: &Op
     // leaves its place and comes back below.
     let (below, shown) = if t < 0.32 { (0., 1. - smooth(t / 0.26)) } else { (1., smooth((t - 0.40) / 0.45)) };
     let shown = if by == 0. && below == 0. { 0. } else { shown };
-    let shown = if below == 0. { shown * seen_at_rest } else { shown };
+    let shown = shown * seen_at_rest;
     let away = 8. * (1. - shown) * if below > 0. { 1. } else { -1. };
     let place = |x: f32, y: f32, w: f32| rect(body.left() + x, body.top() + y - 13., w, 26.);
     let artist = Row {
@@ -1052,7 +1090,7 @@ impl App for Face {
             if come > 0.01 && self.state.options.cover == NO_COVER {
                 // The words lead to the app then.
                 ui.enabled = self.open && t > 0.5;
-                let r = hit(ui, "dock-words", sub(body, 16., 16., body.width() - 76., 48.), "").0;
+                let r = hit(ui, "dock-words", sub(body, 16., 16., body.width() - 16. - icons(&self.state).max(60.), 48.), "").0;
                 ui.enabled = true;
                 if r.clicked() {
                     self.link.send(Command::Show);
@@ -1100,6 +1138,7 @@ mod tests {
             artist: songs[n].1.into(),
             playing: true,
             can_like: true,
+            can_sing: true,
             duration: 214_000,
             position: 71_000,
             at: Some(Instant::now()),
@@ -1177,11 +1216,48 @@ mod tests {
     }
 
     #[test]
+    fn the_button_for_the_lyrics_switches_the_line_that_is_sung() {
+        let (link, mut host, mut face) = set();
+        let mut clock = Clock(0.);
+        clock.run(&mut host, &mut face, 1.3, &[E::Focus(true), E::PointerMoved(vec2(ROOM.x * 0.5, 0.))]);
+        let at = vec2((ROOM.x + OPEN.x) * 0.5 - 72., 36.);
+        let mut click = |clock: &mut Clock, face: &mut Face| {
+            clock.run(&mut host, face, 0.03, &[E::PointerMoved(at)]);
+            clock.run(&mut host, face, 0.03, &[E::PointerDown]);
+            clock.run(&mut host, face, 0.03, &[E::PointerUp]);
+            let sent = link.queue.lock().unwrap().drain(..).collect::<Vec<_>>();
+            for c in &sent {
+                if let Command::Lyrics(on) = c {
+                    link.state.lock().unwrap().options.verses = *on;
+                }
+            }
+            clock.run(&mut host, face, 0.6, &[]);
+            sent
+        };
+        assert_eq!(click(&mut clock, &mut face), [Command::Lyrics(true)]);
+        assert!(face.acts.sung < 0.01, "the lines are not there yet");
+        link.state.lock().unwrap().lines = Some(Arc::new(vec![(0, "All night long".into())]));
+        assert_eq!(click(&mut clock, &mut face), [Command::Lyrics(false)]);
+        assert!(face.acts.sung < 0.01);
+        assert_eq!(click(&mut clock, &mut face), [Command::Lyrics(true)]);
+        assert!(face.acts.sung > 0.9);
+        click(&mut clock, &mut face);
+        // A song without lines says so, and then the artist is back.
+        link.state.lock().unwrap().lines = Some(Default::default());
+        click(&mut clock, &mut face);
+        assert!(face.acts.sung > 0.9 && face.speechless());
+        click(&mut clock, &mut face);
+        click(&mut clock, &mut face);
+        click(&mut clock, &mut face);
+        assert!(face.acts.sung < 0.05);
+    }
+
+    #[test]
     fn hidden_parts_leave_no_trace_and_the_others_still_work() {
         let (link, mut host, mut face) = set();
         {
             let o = &mut link.state.lock().unwrap().options;
-            (o.cover, o.heart, o.volume, o.times) = (NO_COVER, false, false, false);
+            (o.cover, o.heart, o.volume, o.times, o.lyrics) = (NO_COVER, false, false, false, false);
         }
         let mut clock = Clock(0.);
         clock.run(&mut host, &mut face, 1.3, &[E::Focus(true), E::PointerMoved(vec2(ROOM.x * 0.5, 0.))]);
@@ -1435,10 +1511,13 @@ mod tests {
             s.options.verses = true;
             (s.position, s.at) = (0, Some(Instant::now()));
         }
-        // The song runs with the real clock.
-        clock.run(&mut host, &mut face, 0.01, &[E::PointerLeft]);
+        // The song runs with the real clock. The dock is open for the first half.
         let begun = Instant::now();
-        for n in 0..8 * 30 {
+        for n in 0..14 * 30 {
+            if n == 6 * 30 {
+                (link.state.lock().unwrap().position, link.state.lock().unwrap().at) = (0, Some(Instant::now()));
+                clock.run(&mut host, &mut face, 0.001, &[E::PointerLeft]);
+            }
             clock.run(&mut host, &mut face, 4. / 120. - 1e-6, &[]);
             save(&host, &format!("act-6verse-{n:03}.png"));
             std::thread::sleep(Duration::from_secs_f64((n + 1) as f64 / 30.).saturating_sub(begun.elapsed()));

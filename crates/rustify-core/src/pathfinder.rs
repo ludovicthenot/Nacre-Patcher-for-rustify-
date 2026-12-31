@@ -277,6 +277,16 @@ impl Pathfinder {
         .await
     }
 
+    /// `[verified]` All concerts of an artist, wherever they are.
+    pub async fn artist_concerts(&self, uri: &str) -> Result<Value, SpotifyError> {
+        self.persisted("ArtistConcerts", json!({ "artistUri": uri, "geoHash": null, "includeNearby": false })).await
+    }
+
+    /// `[verified]` One concert: who plays, and where the tickets are.
+    pub async fn concert(&self, uri: &str) -> Result<Value, SpotifyError> {
+        self.persisted("concert", json!({ "uri": uri, "authenticated": false, "supportsPremiumUpsell": false })).await
+    }
+
     /// `[verified]` queryArtistOverview query.
     pub async fn artist_overview(&self, uri: &str) -> Result<Value, SpotifyError> {
         self.persisted(

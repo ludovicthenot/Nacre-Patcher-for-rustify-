@@ -373,6 +373,12 @@ pub struct PlaylistPage {
     pub made_for: String,
     /// Whether everybody can see it, when that is known.
     pub public: Option<bool>,
+    /// Who may add songs, the owner first. One person alone is not listed by every source.
+    pub members: Vec<crate::together::Member>,
+    /// The listener may add, move and remove songs.
+    pub shared: bool,
+    /// The listener may invite others, and take them out again.
+    pub invites: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -456,6 +462,9 @@ pub struct ArtistPage {
     pub latest: Option<Card>,
     /// Facts of all records on this page, by URI.
     pub releases: HashMap<String, ReleaseFacts>,
+    /// The next concerts, of which these are the first ones, and how many there are in all.
+    pub concerts: Vec<crate::concerts::Concert>,
+    pub concert_count: usize,
     /// Short previews of the songs, where Spotify has them.
     pub feed: Option<crate::feed::FeedLink>,
 }
@@ -1744,6 +1753,7 @@ pub fn parse_playlist_page(v: &Value, uri: &str) -> PlaylistPage {
         feed: None,
         made_for: String::new(),
         public: None,
+        ..Default::default()
     }
 }
 
@@ -2141,6 +2151,8 @@ pub fn parse_artist(v: &Value, uri: &str) -> ArtistPage {
         appears_on,
         latest,
         releases,
+        concert_count: a.pointer("/goods/concerts/totalCount").and_then(Value::as_u64).unwrap_or(0) as usize,
+        concerts: crate::concerts::parse_list(a.pointer("/goods/concerts").unwrap_or(&Value::Null)),
         feed: crate::feed::link(a),
     }
 }
@@ -2860,6 +2872,9 @@ fn graphql_playlist_meta(pl: &Value, uri: &str) -> PlaylistPage {
         feed: crate::feed::link(pl),
         made_for: made_for(pl),
         public: is_public(pl),
+        members: crate::together::parse_members(pl),
+        shared: crate::together::may(pl, "canEditItems"),
+        invites: crate::together::may(pl, "canAdministratePermissions"),
     }
 }
 
@@ -3777,19 +3792,21 @@ pub fn parse_profile_view(bytes: &[u8]) -> Result<UserProfileView, SpotifyError>
     Ok(view)
 }
 
-/// The artists and songs the signed-in person played most this month.
-pub async fn load_top_content(api: &crate::ApiClient) -> Result<(Vec<Card>, Vec<Track>), SpotifyError> {
+/// The artists and songs the signed-in person played most, this month with
+/// `SHORT_TERM`, in half a year with `MEDIUM_TERM` and in about a year with
+/// `LONG_TERM`.
+pub async fn load_top_content(api: &crate::ApiClient, range: &str, artists: u32, tracks: u32) -> Result<(Vec<Card>, Vec<Track>), SpotifyError> {
     let page = |limit: u32| {
-        serde_json::json!({ "offset": 0, "limit": limit, "sortBy": "AFFINITY", "timeRange": "SHORT_TERM" })
+        serde_json::json!({ "offset": 0, "limit": limit, "sortBy": "AFFINITY", "timeRange": range })
     };
     let answer = crate::Pathfinder::new(api.clone())
         .web(
             "userTopContent",
             serde_json::json!({
                 "includeTopArtists": true,
-                "topArtistsInput": page(10),
+                "topArtistsInput": page(artists),
                 "includeTopTracks": true,
-                "topTracksInput": page(5),
+                "topTracksInput": page(tracks),
             }),
         )
         .await?;

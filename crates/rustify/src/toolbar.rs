@@ -61,12 +61,9 @@ impl Desk {
         self.search_drop(ctx, field, below.min(ctx.screen.bottom() * 0.72), shown, lang_alpha, false);
         region(ctx, "me", me, |ui| {
             ui.opacity = shown;
-            self.me(ui, me.shrink(3.))
+            self.me(ui, me.shrink(1.))
         });
-        Panel::new("listening-activity", friends).presence(shown).corner(button_corner(friends.height())).padding(0.).show(ctx, |ui| {
-            ui.opacity = shown;
-            self.friends_button(ui, friends.shrink(4.))
-        })
+        self.friends_drop(ctx, friends, shown)
     }
     /// The same for a window with the listener somewhere else: everything begins at the left.
     pub fn short_toolbar(&mut self, ctx: &mut Context, a: Rect, shown: f32, lang_alpha: f32) {
@@ -81,11 +78,11 @@ impl Desk {
     /// The listener and what the friends play, side by side up to `end`, where the bar is short.
     pub fn listener(&mut self, ctx: &mut Context, end: Vec2, h: f32, shown: f32) {
         let me = rect(end.x - h, end.y, h, h);
-        let friends = me.translate(vec2(-h, 0.));
-        region(ctx, "me", me.union(friends), |ui| {
+        let friends = me.translate(vec2(-h - APART * 0.6, 0.));
+        self.friends_drop(ctx, friends, shown);
+        region(ctx, "me", me, |ui| {
             ui.opacity = shown;
-            self.friends_button(ui, friends.shrink(4.));
-            self.me(ui, me.shrink(3.))
+            self.me(ui, me.shrink(1.))
         })
     }
     /// Back and forward: one piece of glass with a line down its middle. It swells on the side that

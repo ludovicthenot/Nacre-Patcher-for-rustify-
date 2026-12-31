@@ -276,12 +276,24 @@ fn options(c: &Value, player: &Player) -> bool {
     shuffle.is_some() || context.is_some() || track.is_some()
 }
 
+/// Who starts in the middle of a song does so to hear it together with somebody, as with "Listen
+/// Along" in Discord. The time it took to find the song is skipped, so that both hear the same.
+fn catch_up(cmd: &mut PlayerCommand, late: Duration) {
+    if let PlayerCommand::Transfer { tracks, index, position_ms, paused: false, .. } = cmd {
+        let end = tracks.get(*index).map_or(0, |t| t.duration_ms.saturating_sub(1));
+        if *position_ms > 0 && end > 0 {
+            *position_ms = (*position_ms + late.as_millis() as u64).min(end)
+        }
+    }
+}
+
 pub(super) async fn apply(
     c: &Value,
     jobs: &Jobs,
     player: &Player,
     cluster: Option<&ClusterView>,
 ) -> Option<()> {
+    let began = Instant::now();
     let s = player.snapshot();
     let endpoint = text(&c["endpoint"]);
     if !matches!(endpoint, "play" | "transfer") && !state::controllable(&s) {
@@ -301,7 +313,10 @@ pub(super) async fn apply(
                     return Some(());
                 }
             }
-            let cmd = sel.resolve(jobs).await?;
+            let mut cmd = sel.resolve(jobs).await?;
+            if endpoint == "play" {
+                catch_up(&mut cmd, began.elapsed())
+            }
             let queued = if sel.queue.is_empty() {
                 vec![]
             } else {
@@ -407,6 +422,29 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// Discord asks for the song of a friend and the moment they are at.
+    #[test]
+    fn listening_along_starts_where_the_friend_is() {
+        let track = Track { uri: URI.into(), playable: true, duration_ms: 90000, ..Default::default() };
+        let page = Page::List(PlaylistPage { tracks: vec![track], ..Default::default() });
+        let play = |mut c: Value, late: u64| {
+            c["options"]["seek_to"] = c["at"].take();
+            let sel = Selection::play(&c);
+            assert_eq!(sel.uri, URI);
+            let mut cmd = sel.select(&page).expect("a song");
+            catch_up(&mut cmd, Duration::from_millis(late));
+            let PlayerCommand::Transfer { position_ms, paused: false, .. } = cmd else { panic!("it plays") };
+            position_ms
+        };
+        // The song alone, and the song in the list the friend plays.
+        let alone = |at: u64| json!({"at":at,"context":{"pages":[{"tracks":[{"uri":URI}]}]}});
+        let list = json!({"at":42000,"context":{"uri":"spotify:playlist:3zOYmiNOuyDL0ClxJcEJ0T"},"options":{"skip_to":{"track_uri":URI}}});
+        assert_eq!(play(alone(42000), 700), 42700);
+        assert_eq!(play(list, 700), 42700);
+        assert_eq!(play(alone(0), 700), 0, "a song from its start loses nothing");
+        assert_eq!(play(alone(89900), 700), 89999);
     }
 
     #[test]

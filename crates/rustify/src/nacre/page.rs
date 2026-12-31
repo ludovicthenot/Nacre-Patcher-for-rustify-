@@ -123,6 +123,8 @@ impl Desk {
         #[cfg(windows)]
         self.renew_row(ui);
         ui.space(10.);
+        self.stats_way(ui);
+        ui.space(10.);
         self.look_choice(ui);
         ui.space(10.);
         #[cfg(windows)]
@@ -141,6 +143,31 @@ impl Desk {
         self.about_nacre(ui)
     }
 
+    /// The way to what one has listened to, with the last two weeks as pearls.
+    fn stats_way(&mut self, ui: &mut Ui) {
+        let a = row(ui, 84.);
+        let (r, h) = hit(ui, "stats-way", a, tr("Your listening"));
+        let b = a.shrink(1.5 * press(ui, &r));
+        surface(ui, b, 20., h);
+        let mut p = ui.painter();
+        p.gradient(b, 20., ROSE.fade(0.10), SKY.fade(0.10), vec2(1., 0.4));
+        // The thread is pulled tight under the pointer.
+        let hang = 13. * (1. - 0.7 * h);
+        let at = |n: usize| vec2(b.left() + 28. + n as f32 * 13., b.center().y - 5. + hang * ((n as f32 + 0.5) / 7. * std::f32::consts::PI).sin());
+        let knots: Vec<_> = (0..7).map(|n| rust_glass::paint::Knot::new(at(n), 1.3, Color::white(0.2))).collect();
+        p.path(&knots);
+        for n in 0..7 {
+            stats::pearl(&mut p, at(n), 11., 1., n as f32 / 7.)
+        }
+        drop(p);
+        let x = 136.;
+        text(ui, sub(b, x, 19., b.width() - x - 60., 24.), tr("Your listening"), 16.5, Weight::Semibold, text_color());
+        text(ui, sub(b, x, 43., b.width() - x - 60., 20.), tr("Time, songs, artists, and your Wrapped whenever you like."), 13., Weight::Regular, muted_color());
+        ui.painter().icon(vec2(b.right() - 30. + 4. * h, b.center().y), 18., Icon::ChevronRight, muted_color());
+        if r.clicked() {
+            self.visit(Route::Stats)
+        }
+    }
     /// The name on a sheet of mother-of-pearl. Its colours shift with the
     /// pointer, the way the real thing does when it is turned in the light.
     fn nacre_card(&mut self, ui: &mut Ui) {
@@ -397,12 +424,13 @@ impl Desk {
             self.save()
         }
         para(ui, tr("The end of a song blends into the next one. Needs Auto-advance."));
-        let elsewhere = tr("When Spotify has none, or does not know the time of each word, Nacre asks LRCLIB and lyrics.ovh. They only get the title, the artist and nothing about you.");
+        let elsewhere = tr("When Spotify has none, or does not know the time of each word, Nacre asks LRCLIB, AMLL, NetEase and lyrics.ovh. They only get the title and artist or the address of the song, and nothing about you.");
         if effect(ui, tr("Look for lyrics elsewhere"), elsewhere, !self.extra.only_spotify_lyrics) {
             self.extra.only_spotify_lyrics ^= true;
             self.forget_lyrics();
             self.save()
         }
+        self.said_settings(ui)
     }
 
     /// The end of the page: one sheet, signed with the shell, and everything on its middle axis.

@@ -315,6 +315,35 @@ pub fn fitted_line(ui: &mut Ui, a: Rect, s: &str, size: f32, weight: Weight) -> 
     Some(ui.layout_text(short.as_ref().map_or(s, |t| t.as_str()), &style))
 }
 /// A line of text in just this color. [`text`] and [`center`] take that of the theme for ours.
+/// Two groups of rows next to each other, or below each other where there is no room for that. `on` is what
+/// both of them change.
+pub fn two_columns<T>(ui: &mut Ui, key: &str, on: &mut T, left: impl FnOnce(&mut T, &mut Ui), right: impl FnOnce(&mut T, &mut Ui)) {
+    const GAP: f32 = 28.;
+    let (w, spacing) = (ui.available_width(), ui.spacing);
+    if w < 820. {
+        left(on, ui);
+        ui.space(22.);
+        return right(on, ui);
+    }
+    // The page learns from the last frame how high the higher one is.
+    let id = ui.make_id(("columns", key));
+    let high = ui.ctx.try_get::<f32>(id).unwrap_or(400.);
+    let a = row(ui, high);
+    let half = (w - GAP) * 0.5;
+    let first = ui.in_rect_sized((key, 0), sub(a, 0., 0., half, high), |ui| {
+        ui.spacing = spacing;
+        left(on, ui)
+    });
+    let second = ui.in_rect_sized((key, 1), sub(a, half + GAP, 0., half, high), |ui| {
+        ui.spacing = spacing;
+        right(on, ui)
+    });
+    let now = first.1.y.max(second.1.y);
+    if (now - high).abs() > 0.5 {
+        ui.ctx.set(id, now);
+        ui.ctx.request_repaint()
+    }
+}
 pub fn draw_text(ui: &mut Ui, a: Rect, s: &str, size: f32, weight: Weight, c: Color, mid: bool) {
     let Some(l) = fitted_line(ui, a, s, size, weight) else { return };
     let x = if mid {
@@ -1020,6 +1049,8 @@ pub fn play_in(ui: &mut Ui, key: impl Hash, a: Rect, on: bool, loading: bool, co
         .unwrap_or_else(ink_color)
         .fade(op);
     let (top, bottom, fg) = if css::spotify() && color == text_color() { (text_color(), text_color(), ink_color()) } else { (top, bottom, fg) };
+    // The sign is seen on every button, also on a dark one.
+    let fg = if top.a > 0.5 && (top.luma() - fg.luma()).abs() < 0.25 { if top.luma() > 0.5 { Color::BLACK } else { Color::WHITE }.fade(op) } else { fg };
     let clear = css::see_through();
     let plain = color == text_color();
     let corner = if clear { Corner::Radius(b.height() * 0.24) } else { Corner::Capsule };
@@ -1146,7 +1177,7 @@ pub fn button_words(ui: &mut Ui, a: Rect, gel: &PressEffect, s: &str, i: Option<
     p.text_centered(Rect::from_center_size(words, l.size), &l, c, k)
 }
 /// How far `on` has come in. What is there from the start does not fade in.
-fn turned(ui: &mut Ui, id: Id, on: bool) -> f32 {
+pub fn turned(ui: &mut Ui, id: Id, on: bool) -> f32 {
     if ui.ctx.try_get::<Spring>(id).is_none() {
         ui.ctx.set(id, Spring::new(on as u8 as f32))
     }
@@ -1862,7 +1893,7 @@ fn swap_fade(age: f64) -> (f32, f32) {
     (((1.5 - t) * 2.).clamp(0., 1.) as f32, t.clamp(0., 1.) as f32)
 }
 /// The part of a picture that fills a cover.
-fn fill_uv(aspect: f32, a: Rect) -> Rect {
+pub fn fill_uv(aspect: f32, a: Rect) -> Rect {
     let (aspect, target) = (aspect.max(0.01), (a.width() / a.height().max(1.)).max(0.01));
     if aspect > target {
         let w = target / aspect;

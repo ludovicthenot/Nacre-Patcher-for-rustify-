@@ -285,13 +285,16 @@ pub struct ComboBox<'a> {
     options: &'a [&'a str],
     width: f32,
     max_height: Option<f32>,
+    mark: Option<(usize, Mark<'a>)>,
 }
+/// Draws something around a point, given how much the pointer is over it.
+type Mark<'a> = &'a mut dyn FnMut(&mut Ui, Vec2, f32);
 
 impl<'a> ComboBox<'a> {
     /// Creates a combo box that sets `selected` to the index of the chosen
     /// option.
     pub fn new(selected: &'a mut usize, options: &'a [&'a str]) -> Self {
-        Self { selected, options, width: 180.0, max_height: None }
+        Self { selected, options, width: 180.0, max_height: None, mark: None }
     }
     /// Sets the width of the button and its menu. The default is 180.
     pub fn width(mut self, width: f32) -> Self {
@@ -305,8 +308,14 @@ impl<'a> ComboBox<'a> {
         self
     }
 
+    /// Draws `mark` behind the words of one option, in the menu and in the button.
+    pub fn mark(mut self, option: usize, mark: Mark<'a>) -> Self {
+        self.mark = Some((option, mark));
+        self
+    }
+
     /// Shows the combo box. Returns `true` when the selection changed.
-    pub fn show(self, ui: &mut Ui) -> bool {
+    pub fn show(mut self, ui: &mut Ui) -> bool {
         let now = (*self.selected).min(self.options.len().saturating_sub(1));
         let label = self.options.get(now).copied().unwrap_or("");
         let mut pick = None;
@@ -327,8 +336,14 @@ impl<'a> ComboBox<'a> {
                 ui.ctx.set(placed, Some(over));
                 let mut draw = |ui: &mut Ui| {
                     for (i, o) in self.options.iter().enumerate() {
-                        if ui.add(MenuItem::new(o).checked(i == now)).clicked {
+                        let r = ui.add(MenuItem::new(o).checked(i == now));
+                        if r.clicked {
                             pick = Some(i);
+                        }
+                        if let Some((_, mark)) = self.mark.as_mut().filter(|m| m.0 == i) {
+                            let h = ui.ctx.animate_bool(r.id.with("mark"), r.hovered, Tuning::new(0.62, 1.0));
+                            let x = r.rect.min.x + 12.0 + ui.layout_text(o, &st).size.x + 18.0;
+                            mark(ui, vec2(x, r.rect.center().y), h)
                         }
                     }
                 };
@@ -348,6 +363,10 @@ impl<'a> ComboBox<'a> {
             });
         if !popup_shown(ui.ctx, r.id) {
             ui.ctx.set(placed, None::<f32>);
+            if let Some((_, mark)) = self.mark.as_mut().filter(|m| m.0 == now) {
+                let h = ui.ctx.animate_bool(r.id.with("mark"), r.hovered, Tuning::new(0.62, 1.0));
+                mark(ui, vec2(r.rect.max.x - 44.0, r.rect.center().y), h)
+            }
         }
         if let Some(i) = pick {
             ui.ctx.set_popup(r.id, false);

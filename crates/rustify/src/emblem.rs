@@ -175,6 +175,33 @@ impl Emblem {
         });
     }
 
+    /// The one on the card after an update, which opens once and then moves with the music.
+    pub fn wish(&mut self, ui: &mut Ui, c: Vec2, size: f32, age: f32, music: Option<&meter::Meter>) {
+        // For one size, though it grows a little below the pointer.
+        let sharp = (68. * ui.ctx.pixels_per_point).round().clamp(16., 512.) as u32;
+        if self.ready(ui.ctx, sharp) {
+            let age = age.min(OPENING);
+            let settled = smooth((age - 1.) / 0.5);
+            self.draw(&mut ui.painter(), c, size, Color::white(1.), |n, way| {
+                let mut pose = opening(n, way, size, age);
+                if let Some(m) = music {
+                    let loud = rib(n).map_or(0., |k| m.part(k, RIBS)) * settled;
+                    pose.push = pose.push + way * size * 0.075 * loud;
+                    if n + 1 == PARTS.len() {
+                        pose.scale *= 1. + 0.045 * m.kick() * settled
+                    }
+                }
+                pose
+            })
+        }
+    }
+    /// Gives its pictures back.
+    pub fn clear(&mut self, ctx: &mut Context) {
+        for (image, _) in std::mem::take(self).parts {
+            ctx.remove_image(image)
+        }
+    }
+
     /// Lies still, for a small one.
     pub fn still(&self, p: &mut rust_glass::Painter, c: Vec2, size: f32) {
         self.draw(p, c, size, Color::white(1.), |_, _| Pose::default());

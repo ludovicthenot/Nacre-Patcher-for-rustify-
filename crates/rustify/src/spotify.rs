@@ -59,10 +59,8 @@ pub fn head_cover(w: f32) -> f32 {
     // of the layout (the window supplies the larger interface points).
     (115. + 93. * ((w - 444.) / 381.).clamp(0., 1.)).round()
 }
-/// Where the colored part of a profile ends on a panel that is `w` wide, below its picture.
-fn profile_edge(w: f32) -> f32 {
-    SIDE + 6. + head_cover(page_column(w)) + 22.
-}
+/// Where the name of a listener is on their page, below the photo.
+const NAME_AT: f32 = 226.;
 /// Draws the seal in front of the kind of a page.
 pub type Badge = fn(&mut Ui, Vec2, f32);
 fn slab(id: &str, a: Rect) -> Panel {
@@ -75,7 +73,7 @@ fn slab(id: &str, a: Rect) -> Panel {
     Panel::new(id, a).padding(0.).corner(corner()).material(plain)
 }
 /// How round the panels are. What is on them comes close to their corners.
-fn corner() -> f32 {
+pub fn corner() -> f32 {
     css::active().radius.map_or(if css::see_through() { 14. } else { 8. }, |r| r.min(24.))
 }
 
@@ -259,7 +257,7 @@ impl Desk {
             Some(Page::User(_)) => tr("Listener").to_string(),
             _ => return,
         };
-        let header = profile_edge(main.width());
+        let header = NAME_AT;
         let start = header - 10.;
         let end = header + 70.;
         let scroll = self.v.page_scroll;
@@ -282,7 +280,7 @@ impl Desk {
         {
             // Square corners over the rounded page top, so no gaps show around it.
             ctx.painter(layer, ctx.screen)
-                .fill(bar, 0., Color::hex(0x202020).fade(shown * shade));
+                .fill(bar, 0., panel_color().lerp(WHITE, 0.03).fade(shown * shade));
         }
         if title_t <= 0.001 {
             return;
@@ -340,12 +338,9 @@ impl Desk {
                 }
             };
             let half = tint.lerp(BLACK, 0.5);
-            if matches!(page.as_deref(), Some(Page::User(_))) && head > 0. {
-                // Spotify's profile header is a grey gradient that ends in a sharp edge,
-                // with the dark page colour fading in below it.
-                let header = profile_edge(a.width());
-                shade(0., header, Color::hex(0x565656), Color::hex(0x2b2b2b));
-                shade(header, 230., Color::hex(0x202020), panel);
+            if matches!(page.as_deref(), Some(Page::User(_))) {
+                // The photo stands in the middle, in its own light.
+                shade(0., 460., tint.lerp(panel, 0.45), panel)
             } else if head > 0. {
                 shade(0., head + 1., tint, half);
                 shade(head, 233., half, panel)
@@ -364,7 +359,7 @@ impl Desk {
             let places = self.shown_places();
             let names = places.iter().enumerate().map(|(n, i)| n as f32 * (PLACE + APART) + Self::named_place(ui, *i)).fold(0., f32::max);
             // Listening activity sits left of the picture, and the places stop before it.
-            let edge = me - 8. - 36. - 8.;
+            let edge = me - 8. - PLACE - 8.;
             // In the middle, and shorter where that leaves no room for the names on its other side. In a
             // small window it goes to the left, and in the smallest there is room for the pictures alone.
             let usual = (w * 0.36).clamp(220., 474.);
@@ -388,8 +383,12 @@ impl Desk {
             });
             let round = sub(a, me, 8., PLACE, PLACE);
             ui.painter().fill(round, Corner::Capsule, card_color());
-            self.me(ui, round.shrink(8.));
-            self.friends_button(ui, sub(a, me - 44., 14., 36., 36.));
+            self.me(ui, round.shrink(4.));
+            // The same surface as the search field, and as high.
+            let friends = sub(a, me - 8. - PLACE, 8., PLACE, PLACE);
+            ui.painter().fill(friends, Corner::Capsule, card_color());
+            picture::rim(&mut ui.painter(), friends, Corner::Capsule);
+            self.friends_button(ui, friends);
             let x = x + 56. + field + 8.;
             self.top_places(ui, sub(a, x, 8., (edge - x).max(PLACE), PLACE))
         })
@@ -463,7 +462,11 @@ impl Desk {
                 let sweep = ui.ctx.animate_bool(id.with("sweep"), out, Tuning::new(0.62, 1.));
                 let mut shell = std::mem::take(&mut self.v.mark);
                 shell.mark(ui, b.center(), (PICTURE + 3.) * gel.scale, sweep, color.lerp(WHITE, 0.35).fade(seen));
-                self.v.mark = shell
+                self.v.mark = shell;
+                let news = self.news_pearl(ui) * seen;
+                if news > 0.01 {
+                    nacre::pearl(&mut ui.painter(), b.center() + vec2(PICTURE * 0.52, -PICTURE * 0.52), news)
+                }
             } else {
                 touch::nav_icon(ui, id, out, b.center(), PICTURE * gel.scale, i, color.fade(seen))
             }
@@ -628,13 +631,17 @@ impl Desk {
         }
         let side = w * 0.3;
         let art = sub(a, 12., 12., 56., 56.);
-        self.bar_art(ui, art);
-        let r = hit(ui, "expand", art, tr("Expand player")).0;
-        if r.clicked() {
-            self.expand_player()
-        } else if r.secondary_clicked {
-            self.song_menu(ui.ctx)
+        let slot = self.bar_slot(ui, art);
+        if slot > 0.5 {
+            let r = hit(ui, "expand", art, tr("Expand player")).0;
+            if r.clicked() {
+                self.expand_player()
+            } else if r.secondary_clicked {
+                self.song_menu(ui.ctx)
+            }
         }
+        // The name goes where the cover was.
+        let closes = (art.width() + 6.) * (1. - slot);
         let song = self.audio.now_playing.clone();
         let tempo = song.as_ref().filter(|t| t.narration.is_none() && t.uri.starts_with("spotify:track:")).and_then(|t| {
             if let Some(tempo) = self.tempo(&t.uri).cloned() {
@@ -645,7 +652,7 @@ impl Desk {
             self.want_tempos(&t.uri, audio.upcoming.len(), ahead.chain([t.uri.as_str()]));
             None
         });
-        self.track_line_tempo(ui, sub(a, 80., 20., side - 88., 48.), 14., tempo.as_ref());
+        self.track_line_tempo(ui, sub(a, 80. - closes, 20., side - 88. + closes, 48.), 14., tempo.as_ref());
         let mid = (w * 0.4).min(722.);
         self.transport(ui, vec2(a.center().x, a.top() + 27.), 0.78);
         let line = sub(a, (w - mid) * 0.5, 45., mid, 32.);

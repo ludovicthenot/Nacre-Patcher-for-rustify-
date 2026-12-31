@@ -89,6 +89,8 @@ pub struct Lyrics {
     pub provider_display_name: Option<String>,
     pub language: Option<String>,
     pub is_rtl: bool,
+    /// The lines in other languages, where Spotify has them.
+    pub translations: Vec<(String, Vec<String>)>,
 }
 
 fn xml_name(name: &[u8]) -> &[u8] {
@@ -239,7 +241,14 @@ pub fn parse_lyrics(v: &Value) -> Option<Lyrics> {
             .get("isRtlLanguage")
             .and_then(|x| x.as_bool())
             .unwrap_or(false),
+        translations: parse_translations(l),
     })
+}
+/// Lines are plain texts, or have their words like those of the song itself.
+fn parse_translations(l: &Value) -> Vec<(String, Vec<String>)> {
+    let line = |x: &Value| x.as_str().or_else(|| x.get("words")?.as_str()).unwrap_or_default().to_owned();
+    let one = |a: &Value| Some((a.get("language")?.as_str()?.to_owned(), a.get("lines")?.as_array()?.iter().map(line).collect()));
+    l.get("alternatives").and_then(Value::as_array).into_iter().flatten().filter_map(one).collect()
 }
 
 fn parse_lrc_timestamp(s: &str) -> Option<u64> {

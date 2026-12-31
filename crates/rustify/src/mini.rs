@@ -6,17 +6,18 @@ use rust_glass::winit::{
     window::WindowLevel,
 };
 
+mod face;
+mod words;
+use face::Dress;
+
 const MINI_W: f64 = 320.;
 const MINI_H: f64 = 320.;
 const MINI_MIN_W: f64 = 320.;
 const MINI_MIN_H: f64 = 104.;
-const LYRICS_HEADER_H: f32 = 148.;
-const LYRICS_H: f64 = 388.;
+const LYRICS_H: f64 = 460.;
 const LYRICS_MIN_H: f64 = 290.;
 const NORMAL_MIN_W: f64 = 760.;
 const NORMAL_MIN_H: f64 = 540.;
-const MINI_CORNER: f32 = 20.;
-const MINI_INSET: f32 = 4.;
 /// On a Mac the window keeps its proportions, and only its corners change its size.
 const CORNERS: bool = cfg!(target_os = "macos");
 /// How far a corner reaches into the window. The system rounds it, so that the outer part is not there.
@@ -87,6 +88,12 @@ fn monitor_placement(m: &rust_glass::winit::monitor::MonitorHandle) -> Placement
     let size = m.size();
     Placement { x: pos.x, y: pos.y, width: size.width, height: size.height }
 }
+/// Whether the middle of `p` is on the monitor.
+fn holds(m: Placement, p: Placement) -> bool {
+    let (x, y) = (i64::from(p.x) + i64::from(p.width / 2), i64::from(p.y) + i64::from(p.height / 2));
+    let (left, top) = (i64::from(m.x), i64::from(m.y));
+    (left..left + i64::from(m.width)).contains(&x) && (top..top + i64::from(m.height)).contains(&y)
+}
 fn capture(w: &Window) -> Placement {
     let size = w.inner_size();
     // Wayland does not expose outer position. Never force a position there.
@@ -135,6 +142,8 @@ pub struct MiniWindow {
     last_normal: Option<Placement>,
     last_normal_monitor: Option<Placement>,
     lyrics_compact: Option<PhysicalSize<u32>>,
+    /// Where it was and how large when it was closed.
+    left_at: Option<Placement>,
     presented_mini: bool,
     reveal_started: Option<f64>,
     /// The place it opens at, and until when that is looked after.
@@ -311,7 +320,13 @@ impl MiniWindow {
             height: (MINI_H * scale).round() as u32, ..current
         };
         if let Some(m) = monitor {
-            p = fit_window_placement(w, p, m, (16. * scale).round() as u32);
+            // The first time it opens in the corner below, over the taskbar, and later where it was left.
+            let room = |v: f64| (v * scale).round() as i32;
+            p.x = m.x.saturating_add(m.width as i32 - p.width as i32 - room(20.));
+            p.y = m.y.saturating_add(m.height as i32 - p.height as i32 - room(68.));
+            p = self.left_at.unwrap_or(p);
+            let home = w.available_monitors().map(|m| monitor_placement(&m)).find(|m| holds(*m, p)).unwrap_or(m);
+            p = fit_window_placement(w, p, home, (12. * scale).round() as u32);
         }
         w.set_min_inner_size(Some(LogicalSize::new(
             MINI_MIN_W.min(f64::from(p.width) / scale),
@@ -328,6 +343,13 @@ impl MiniWindow {
     /// original display vanished), old maximized state, and normal window level.
     pub fn exit(&mut self, w: &Window) {
         let Some(saved) = self.saved.take() else { return; };
+        if w.is_minimized() != Some(true) {
+            let mut p = capture(w);
+            if let Some(size) = self.lyrics_compact {
+                (p.width, p.height) = (size.width, size.height)
+            }
+            self.left_at = Some(p);
+        }
         self.lyrics_compact=None;
         self.opening = None;
         w.set_window_level(WindowLevel::Normal);
@@ -381,76 +403,8 @@ pub struct Snapshot {
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MiniAction {
-    Restore, Move, Pull(Pull), Lyrics, LoadLyrics, Toggle, Previous, Next, Mute, Volume(f32), Seek(u64),
+    Restore, Move, Pull(Pull), Lyrics, LoadLyrics, Toggle, Previous, Next, Like, Mute, Volume(f32), Seek(u64),
     Ab(rustify_player::AbRepeatAction),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MiniShape { Cover, Rectangle, Bar }
-#[derive(Clone, Copy)]
-struct Layout {
-    shape: MiniShape,
-    restore: Rect, lyrics: Rect, artwork: Rect, title: Rect, artist: Rect,
-    prev: Rect, play: Rect, next: Rect, ab_a: Rect, ab_b: Rect, mute: Rect, slider: Rect,
-    elapsed: Rect, seek: Rect, duration: Rect,
-}
-fn layout(a: Rect) -> Layout {
-    let w=a.width();let h=a.height();
-    let shape=if w>=320.&&h>=220.&&w/h<=1.45 {MiniShape::Cover}
-        else if h<124. {MiniShape::Bar}else{MiniShape::Rectangle};
-    let seek_y=h-29.;
-    let label_w=if w>=420.{44.}else{38.};
-    let pad=if shape==MiniShape::Cover {16.} else {10.};
-    let restore=sub(a,w-pad-26.,pad,26.,26.);
-    let lyrics=sub(a,w-pad-60.,pad,26.,26.);
-    let (artwork,title,artist,prev,play,next,ab_a,ab_b,mute,slider)=
-        match shape {
-            MiniShape::Cover => {
-                let y=h-66.;
-                (
-                    a,
-                    sub(a,16.,h-123.,w-32.,25.),
-                    sub(a,16.,h-97.,w-32.,20.),
-                    sub(a,w*0.5-50.,y,28.,34.),
-                    sub(a,w*0.5-18.,y-1.,36.,36.),
-                    sub(a,w*0.5+22.,y,28.,34.),
-                    sub(a,12.,y+4.,22.,26.),
-                    sub(a,38.,y+4.,22.,26.),
-                    sub(a,w-108.,y,24.,34.),
-                    sub(a,w-82.,y+1.,72.,32.),
-                )
-            }
-            MiniShape::Rectangle|MiniShape::Bar => {
-                // The little horizontal version devotes only the left edge to
-                // artwork. Resize into a square to make the cover the hero.
-                let bar=shape==MiniShape::Bar;
-                let art=(h-29.).min((w-248.).max(56.)).min(180.);
-                let x=art+9.;
-                let title_y=if bar{0.}else{((h-29.-88.)*0.5).max(0.)};
-                let y=if bar{h-62.}else{title_y+50.};
-                let title_w=(lyrics.left()-a.left()-x-8.).max(4.);
-                let artist_w=if a.top()+title_y+23.<=lyrics.bottom(){title_w}else{w-x-9.};
-                (
-                    sub(a,0.,((h-29.-art)*0.5).max(0.),art,art),
-                    sub(a,x,title_y,title_w,23.),
-                    sub(a,x,title_y+23.,artist_w,18.),
-                    sub(a,x,y,24.,32.),
-                    sub(a,x+25.,y,31.,32.),
-                    sub(a,x+57.,y,24.,32.),
-                    sub(a,x+83.,y+3.,21.,26.),
-                    sub(a,x+106.,y+3.,21.,26.),
-                    sub(a,x+130.,y,24.,32.),
-                    sub(a,x+155.,y,(w-x-164.).max(1.),32.),
-                )
-            }
-        };
-    Layout {
-        shape,
-        restore,lyrics,artwork,title,artist,prev,play,next,ab_a,ab_b,mute,slider,
-        elapsed:sub(a,7.,seek_y,label_w,26.),
-        seek:sub(a,7.+label_w+4.,seek_y,(w-22.-label_w*2.).max(1.),28.),
-        duration:sub(a,w-7.-label_w,seek_y,label_w,26.),
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -476,6 +430,9 @@ pub struct LyricsPanel {
     pub loading:bool,
     pub can_load:bool,
     pub page:Option<Arc<Page>>,
+    /// The lines in another language, and whether they are to be seen.
+    pub said:Option<Arc<rustify_core::translate::Translated>>,
+    pub say:bool,
 }
 
 /// One bounded sidecar worker at a time. Immediately clear displayed lyrics
@@ -532,7 +489,7 @@ impl MiniLyricsCache{
         }
         if self.worker.is_some(){ctx.request_repaint_after(Duration::from_millis(80));}
         LyricsPanel{open:true,local:true,loading:self.requested&&self.path.is_some()&&!self.ready,
-            can_load:self.path.is_some()&&(!self.requested||self.ready&&self.page.is_none()),page:self.page.clone()}
+            can_load:self.path.is_some()&&(!self.requested||self.ready&&self.page.is_none()),page:self.page.clone(),..Default::default()}
     }
 }
 type ArtPixels = (u32, u32, Vec<u8>);
@@ -620,15 +577,6 @@ impl MiniArtwork {
     }
 }
 
-fn artwork_radius(a: Rect) -> f32 {
-    (a.width().min(a.height()) * 0.18).min(MINI_CORNER).max(0.)
-}
-
-fn artwork_bounds(l: Layout) -> Rect {
-    if l.shape == MiniShape::Cover { l.artwork }
-    else { l.artwork.shrink(MINI_INSET) }
-}
-
 pub fn default_art(ui: &mut Ui, a: Rect) {
     let theme=css::active();
     let accent=accent_color();
@@ -643,398 +591,41 @@ fn label_node(ui: &mut Ui, key: &str, r: Rect, label: &str) {
     let id=ui.make_id(key);
     if let Some(n)=ui.access(id,rust_glass::accessibility::Role::Label,r) { n.label(label); }
 }
-fn mini_accent()->Color { accent_color() }
-fn play_button(ui:&mut Ui,r:Rect,playing:bool,enabled:bool)->bool {
-    ui.add_enabled(enabled, |ui| {
-        let diameter=r.width().min(r.height()).min(36.);
-        let b=Rect::from_center_size(r.center(),vec2(diameter,diameter));
-        play(ui,"mini-play",b,playing,false)
-    })
-}
-fn marker_button(ui:&mut Ui,key:&str,r:Rect,label:&str,symbol:&str,enabled:bool,selected:bool)->bool {
-    ui.add_enabled(enabled,|ui| {
-        let (hit,hover)=hit(ui,key,r,label);
-        let mut p=ui.painter();
-        if selected {
-            p.fill(r,7.,mini_accent().fade(0.17));
-            p.stroke(r,7.,1.,mini_accent().fade(0.7));
-        } else if hover>0.001 {
-            p.fill(r,7.,Color::white(0.10*hover));
-        }
-        center(ui,r,symbol,11.,Weight::Bold,if selected {mini_accent()} else {MUTED});
-        hit.clicked()
-    })
-}
 fn marker_start(ab:rustify_player::AbRepeat)->Option<u64> {
     use rustify_player::AbRepeat::*;
     match ab { Off=>None,Start(a)|Active{start_ms:a,..}=>Some(a) }
-}
-
-fn mini_lyrics_panel(ui:&mut Ui,a:Rect,snapshot:&Snapshot)->Option<MiniAction>{
-    use crate::sung::{look_of, looks, rest, rows as sung_rows};
-    use rust_glass::{accessibility::Role,widgets::scroll::{scroll_to,set_scroll_offset}};
-    use std::rc::Rc;
-    surface(ui,a,16.,0.22);
-    text(ui,sub(a,10.,3.,a.width()-20.,25.),tr("Lyrics"),13.,Weight::Bold,WHITE);
-    let b=sub(a,10.,33.,a.width()-20.,(a.height()-42.).max(1.));
-    let page=snapshot.lyrics.page.as_ref();
-    let Some(Page::Lyrics(l))=page.map(Arc::as_ref).filter(|p|matches!(p,Page::Lyrics(x)if !x.lines.is_empty())) else{
-        let retry=ui.in_rect("mini-lyrics-empty",b,|ui|{
-            let title=if snapshot.lyrics.loading{
-                if snapshot.lyrics.local{tr("Loading local lyrics…")}else{tr("Loading lyrics…")}
-            }else{tr("Lyrics unavailable")};
-            let r=row(ui,24.);
-            text(ui,r,title,14.,Weight::Semibold,WHITE);
-            let explanation=if snapshot.lyrics.local{tr("Lyrics are detected automatically from .lrc, .txt, or OpenLyrics .xml files beside the audio file.")}
-                else if snapshot.lyrics.loading{""}
-                else if snapshot.lyrics.can_load{tr("Couldn't load lyrics. Check your connection and try again.")}
-                else{tr("No lyrics found for this track.")};
-            if !explanation.is_empty(){para(ui,explanation);}
-            label_node(ui,"mini-lyrics-empty-label",r,title);
-            if snapshot.lyrics.can_load&&!snapshot.lyrics.loading {
-                let row=row(ui,34.);
-                let (key,label,icon)=if snapshot.lyrics.local{
-                    ("mini-load-local-lyrics",tr("Retry"),Icon::Refresh)
-                }else{
-                    ("mini-retry-lyrics",tr("Retry"),Icon::Refresh)
-                };
-                return pill(ui,key,row,label,Some(icon),false);
-            }
-            false
-        });
-        return retry.then_some(MiniAction::LoadLyrics);
-    };
-    let source=if snapshot.lyrics.local{tr("Local lyrics")}else{
-        l.provider_display_name.as_deref().or(l.provider.as_deref()).unwrap_or(tr("Lyrics"))
-    };
-    let src=rect(a.right()-160.,a.top()+5.,150.,21.);
-    center(ui,src,source,10.,Weight::Medium,MUTED);
-    let page_id=Arc::as_ptr(page.unwrap()) as usize;
-    let synced=l.sync_type!="UNSYNCED";
-    let reduce=ui.ctx.theme.reduce_motion;
-    let mode=if reduce{LyricMode::Line}else{snapshot.lyric_mode};
-    let now=snapshot.position_ms.saturating_add_signed(snapshot.lyric_offset);
-    let rows=sung_rows(l,snapshot.duration_ms.max(1));
-    if rows.is_empty(){return None;}
-    let mut seek=None;
-    ui.in_rect(("mini-lyrics",snapshot.track_key.as_str(),page_id),b,|ui|{
-        let style=TextStyle::new(17.).weight(Weight::Bold).wrap((b.width()-12.).max(8.));
-        let small_style=TextStyle{size:17.*0.72,weight:Weight::Semibold,..style};
-        let (pad,voice_gap)=(12.,17.*0.24);
-        let id=ui.make_id(("lyrics-metrics",b.width().to_bits(),rows.len()));
-        let heights:Rc<Vec<f32>>=ui.ctx.try_get(id).unwrap_or_else(||{
-            let v:Rc<Vec<f32>>=Rc::new(rows.iter().map(|row|match row.line{
-                None=>17.*1.28+pad,
-                Some(i)=>{
-                    let mut h=ui.layout_text(&l.lines[i].words,&style).size.y.max(17.);
-                    for (j,_) in &row.also{
-                        h+=voice_gap+ui.layout_text(&l.lines[*j].words,&small_style).size.y.max(12.);
-                    }
-                    h+pad
-                }
-            }).collect());
-            ui.ctx.set(id,v.clone());v
-        });
-        let active=if synced{rows.partition_point(|r|r.from<=now).checked_sub(1)}else{None};
-        let manual=ui.make_id("manual");
-        if ui.ctx.input.scroll.y!=0.&&ui.ctx.input.pointer.is_some_and(|p|b.contains(p)){
-            ui.ctx.set(manual,ui.ctx.time+3.);
-        }
-        let resume=ui.ctx.get::<f64>(manual);
-        let lead=if synced{(b.height()-heights[0]).max(0.)*0.5}else{0.};
-        let tail=if synced{(b.height()-heights.last().copied().unwrap_or(0.)).max(0.)*0.5}else{0.};
-        let n=active.unwrap_or(0).min(rows.len()-1);
-        let mut wake=if active.is_none(){
-            rows.first().map(|r|r.from.saturating_sub(now).max(1))
-        }else{
-            rows.get(n+1).map(|r|r.from.saturating_sub(now).max(1))
-        };
-        let last=ui.ctx.try_get::<usize>(id.with("last"));
-        ScrollArea::new().id("mini-lyric-lines").speed(motion::speed(Move::Lyrics)).height(b.height()).fade(8.,8.).show(ui,|ui|{
-            ui.spacing=0.;ui.space(lead);
-            for (ri,entry) in rows.iter().enumerate(){
-                let on=synced&&active==Some(ri);
-                let lit=ui.ctx.animate_bool(id.with(("focus",ri)),on,motion::tune(Move::Lyrics, Tuning::new(0.42,0.86))).clamp(0.,1.);
-                let r=row(ui,heights[ri]);
-                if !ui.clip.intersects(&r){continue;}
-                let origin_x=if l.is_rtl{r.right()-4.}else{r.left()+4.};
-                let scale=1.+if reduce{0.}else{lit*0.065};
-                let Some(i)=entry.line else{
-                    let layout=ui.layout_text("· · ·",&style);
-                    let x=if l.is_rtl{r.right()-layout.size.x-4.}else{r.left()+4.};
-                    let origin=vec2(origin_x,r.center().y);
-                    let pos=vec2(x,r.center().y-layout.size.y*0.5);
-                    let color=if synced&&on{WHITE}else{MUTED.fade(0.66)};
-                    ui.painter().text_scaled(pos,&layout,color,scale,origin);
-                    if on{wake=Some(wake.map_or(0,|w|w.min(0)));}
-                    continue;
-                };
-                let voices=std::iter::once((i,&entry.words,&style)).chain(entry.also.iter().map(|(j,w)|(*j,w,&small_style)));
-                let mut y=r.top()+pad*0.5;
-                for (j,vwords,vstyle) in voices{
-                    let words=&l.lines[j].words;
-                    let layout=ui.layout_text(words,vstyle);
-                    let vh=layout.size.y.max(if vstyle.size>15.{17.}else{12.});
-                    let vr=rect(r.left(),y,r.width(),vh);
-                    y+=vh+voice_gap;
-                    let x=if l.is_rtl{vr.right()-layout.size.x-4.}else{vr.left()+4.};
-                    let origin=vec2(origin_x,vr.center().y);
-                    let pos=vec2(x,vr.center().y-layout.size.y*0.5);
-                    let dim=if !synced{WHITE}else if on&&mode!=LyricMode::Line{Color::white(0.42)}else if on{WHITE}else{MUTED.fade(0.66)};
-                    let bright=if !synced||on{WHITE}else{MUTED.fade(0.66)};
-                    if synced&&mode!=LyricMode::Line&&(on||lit>0.01){
-                        let mut looks=looks(vwords,words,&layout,now,l.is_rtl,mode==LyricMode::Word);
-                        if !on{
-                            for look in &mut looks{(look.1.lift,look.1.grow)=(look.1.lift*lit,look.1.grow*lit);}
-                        }
-                        ui.painter().text_sung(pos,&layout,[dim,bright],scale,origin,|byte|look_of(&looks,byte));
-                        if let Some(ms)=rest(vwords,now).filter(|_|on){
-                            wake=Some(wake.map_or(ms,|w|w.min(ms)));
-                        }
-                    }else{
-                        ui.painter().text_scaled(pos,&layout,if synced&&!on{MUTED.fade(0.66)}else{WHITE},scale,origin);
-                    }
-                    if j==i{
-                        let aid=ui.make_id(("mini-lyric-line",i));
-                        if let Some(node)=ui.access(aid,Role::Label,vr){node.label(words).selected(on);}
-                    }
-                    let (clicked, _) = hit(ui, ("mini-lyric-click", snapshot.track_key.as_str(), ri, j), vr, words);
-                    if clicked.clicked() && synced && snapshot.can_seek {
-                        let target = l.lines[j].start_ms
-                            .saturating_add_signed(-snapshot.lyric_offset)
-                            .min(snapshot.duration_ms.saturating_sub(1));
-                        seek = Some(MiniAction::Seek(target));
-                        ui.ctx.set(manual, 0.01f64);
-                    }
-                }
-            }
-            ui.space(tail);
-        });
-        if synced&&snapshot.playing{
-            if let Some(ms)=wake{
-                verse::next_light(ui.ctx,ms.min(250),snapshot.light_gap);
-            }
-        }
-        if synced&&ui.ctx.time>=resume&&(last!=Some(n)||resume>0.){
-            let y=(lead+heights[..n].iter().sum::<f32>()+(heights[n]-b.height())*0.5).max(0.);
-            if last.is_none(){set_scroll_offset(ui,"mini-lyric-lines",vec2(0.,y));ui.ctx.request_repaint();}
-            else{scroll_to(ui,"mini-lyric-lines",vec2(0.,y));}
-            ui.ctx.set(id.with("last"),n);ui.ctx.set(manual,0f64);
-        }
-    });
-    seek
 }
 
 fn remote_lyrics_route(uri: &str) -> Option<Route> {
     uri.starts_with("spotify:track:").then(|| Route::Lyrics(uri.to_owned()))
 }
 
-/// Shared normal/local/remote adapter renderer. A remote command is emitted
-/// only from an enabled widget; the adapter rechecks the current restrictions.
-fn mini_background(ctx: &mut Context, glow: ImageId, wall: Option<ImageId>, tint: u32) {
-    background_bleed(ctx, glow, glow_color(tint), 64.);
-    if css::spotify() {
-        return;
-    }
-    let Some(wall) = wall else { return };
-    let theme = css::active();
-    // The Music version has a color for pages, and the player lies on its cover.
-    let alpha = if css::apple() { theme.wallpaper_opacity.unwrap_or(1.).clamp(0., 1.) } else { theme.wallpaper_alpha() };
-    if alpha <= 0.001 {
-        return;
-    }
-    let s = ctx.screen;
-    let mut p = ctx.background();
-    p.image(s, 0., wall, rect(0.03, 0.06, 0.94, 0.88), Color::white(alpha));
-    p.gradient(
-        s,
-        0.,
-        Color::hex(0x080714).fade(0.48 * alpha),
-        Color::hex(0x080714).fade(0.75 * alpha),
-        vec2(-0.14, 1.),
-    );
+/// The first address of a cover.
+fn name_of(art: &ImageSet) -> Option<&str> {
+    art.sources.first().map(|s| s.url.as_str())
 }
-
-pub fn draw(
-    ctx: &mut Context, glow: ImageId, wall: Option<ImageId>, tint: u32, snapshot: &Snapshot,
-    artwork: impl FnOnce(&mut Ui, Rect),
-) -> Option<MiniAction> {
-    use rustify_player::{AbRepeatAction,MIN_AB_GAP_MS};
-    let escape=ctx.input.take_key(Key::Escape);
-    let a=ctx.screen;
-    let compact=if snapshot.lyrics.open {rect(a.left(),a.top(),a.width(),LYRICS_HEADER_H.min(a.height()))} else {a};
-    let l=layout(compact);
-    // The regular Rustify palette, custom CSS and device-local Glass
-    // settings now feed the mini player exactly as they do the main shell.
-    mini_background(ctx, glow, wall, tint);
-    let cover=l.shape==MiniShape::Cover;
-    let art=artwork_bounds(l);
-    let radius=artwork_radius(art);
-    let mut action=None;
-    // chrome::native_frame enables DPI-aware DWM rounding. Paint through
-    // the client edges; a GDI region would disable antialiased corners.
-    // Keep the glass rim and refraction outside the client area. DWM owns the edge.
-    Panel::new("mini-player",a.expand(32.)).padding(32.).corner(0.).show(ctx,|ui| {
-        // The window is moved by everything that is not a control.
-        let hold=ui.interact(ui.make_id("mini-move"),a,Sense::Drag);
-        let origin=ui.ctx.input.press_origin;
-        if !chrome::OWN_FRAME && hold.held && hold.pointer.is_some_and(|p|(p-origin).length()>3.) {
-            action=Some(MiniAction::Move);
+/// The cover that is shown and the one before it, for the moment one makes room for the other.
+#[derive(Default)]
+pub struct Sleeves {
+    now: ImageSet,
+    before: ImageSet,
+    /// 1 when the next song came and -1 when it went back.
+    way: i32,
+    at: f64,
+}
+impl Sleeves {
+    fn follow(&mut self, art: ImageSet, now: f64) {
+        if self.way == 0 {
+            self.way = 1
         }
-        if cover {
-            // Glass antialiases even square edges. Put its coverage ramp
-            // one physical pixel outside the viewport at every scale.
-            let bleed=1./ui.ctx.pixels_per_point;
-            artwork(ui,art.expand(bleed));
-            // Feather one continuous scrim so no two antialiased edges meet.
-            let shade=sub(compact,-bleed,compact.height()-188.,compact.width()+2.*bleed,188.+bleed);
-            let previous_mask=ui.mask;
-            ui.mask=ui.painter().add_mask(shade,0.,false,rust_glass::paint::Feather{top:72.,..Default::default()});
-            ui.painter().gradient(shade,0.,Color::black(0.48),Color::black(0.94),vec2(0.,1.));
-            ui.mask=previous_mask;
-            let mut p=ui.painter();
-            p.fill(l.restore,Corner::Capsule,Color::black(0.52));
-            p.fill(l.lyrics,Corner::Capsule,Color::black(0.52));
-        } else {
-            let previous_mask=ui.mask;
-            ui.mask=ui.painter().add_mask(art,radius,false,rust_glass::paint::Feather::default());
-            artwork(ui,art);
-            ui.mask=previous_mask;
-            ui.painter().stroke(art.shrink(0.5),radius,1.,Color::white(0.12));
+        if name_of(&art) != name_of(&self.now) {
+            self.before = std::mem::replace(&mut self.now, art);
+            self.at = now;
+        } else if self.way < 0 && now - self.at > 1.5 {
+            // What comes by itself is the next one.
+            self.way = 1
         }
-        let meta_artist=if snapshot.loading {tr("Loading track…")} else {&snapshot.artist};
-        text(ui,l.title,&snapshot.title,if cover{18.}else{14.},Weight::Bold,if cover{WHITE}else{text_color()});
-        text(ui,l.artist,meta_artist,if cover{13.}else{11.},Weight::Regular,
-            if cover{Color::white(0.86)}else{muted_color()});
-        label_node(ui,"mini-title-label",l.title,&snapshot.title);
-        label_node(ui,"mini-artist-label",l.artist,meta_artist);
-        if icon(ui,"mini-restore",l.restore,Icon::ArrowsOut,tr("Restore window"),false) {
-            action=Some(MiniAction::Restore);
-        }
-        if ui.add_enabled(snapshot.has_track||snapshot.lyrics.open,|ui|
-            icon(ui,"mini-lyrics-toggle",l.lyrics,Icon::Lyrics,tr("Lyrics"),snapshot.lyrics.open)){
-            action=Some(MiniAction::Lyrics);
-        }
-        if ui.add_enabled(snapshot.can_previous,|ui|
-            icon(ui,"mini-previous",l.prev,Icon::Backward,tr("Previous"),false)) {
-            action=Some(MiniAction::Previous);
-        }
-        if play_button(ui,l.play,snapshot.playing||snapshot.loading,snapshot.can_toggle) {
-            action=Some(MiniAction::Toggle);
-        }
-        if ui.add_enabled(snapshot.can_next,|ui|
-            icon(ui,"mini-next",l.next,Icon::Forward,tr("Next"),false)) {
-            action=Some(MiniAction::Next);
-        }
-
-        let start=marker_start(snapshot.ab);
-        let end=snapshot.ab.bounds().map(|(_,b)|b);
-        let a_label=start.map_or_else(||tr("Set loop start A").to_owned(),|t|
-            tf("Clear A–B repeat (A: {time})",&[("time",&format_ms(t))]));
-        let b_label=end.map_or_else(||tr("Set loop end B (at least 0.5 s after A)").to_owned(),|t|
-            tf("Clear A–B repeat (B: {time})",&[("time",&format_ms(t))]));
-        let can_a=snapshot.ab_available && (start.is_some() ||
-            snapshot.position_ms<=snapshot.duration_ms.saturating_sub(MIN_AB_GAP_MS));
-        let can_b=snapshot.ab_available && (end.is_some() || start.is_some_and(|x|
-            snapshot.position_ms>=x.saturating_add(MIN_AB_GAP_MS)));
-        if marker_button(ui,"mini-ab-a",l.ab_a,&a_label,"A",can_a,start.is_some()) {
-            action=Some(MiniAction::Ab(if start.is_some(){AbRepeatAction::Clear}else{AbRepeatAction::SetStart}));
-        }
-        if marker_button(ui,"mini-ab-b",l.ab_b,&b_label,"B",can_b,end.is_some()) {
-            action=Some(MiniAction::Ab(if end.is_some(){AbRepeatAction::Clear}else{AbRepeatAction::SetEnd}));
-        }
-
-        let muted=snapshot.volume<=0.;
-        if ui.add_enabled(snapshot.can_volume,|ui|icon(ui,"mini-mute",l.mute,
-            if muted{Icon::VolumeX}else{Icon::Volume},
-            if muted{tr("Unmute  ·  M")}else{tr("Mute  ·  M")},false)) {
-            action=Some(MiniAction::Mute);
-        }
-        let mut volume=snapshot.volume.clamp(0.,1.);
-        ui.in_rect("mini-volume",l.slider,|ui| {
-            let from=ui.ctx.access_nodes().len();
-            let r=ui.add_enabled(snapshot.can_volume,|ui|ui.add(
-                Slider::new(&mut volume,0.0..=1.0).scale(0.46).width(l.slider.width())
-                    .tint(text_color()).track_color(Color::white(0.13))));
-            ui.ctx.access_label_since(from,tr("Volume"));
-            if snapshot.can_volume && r.changed() { action=Some(MiniAction::Volume(volume)); }
-        });
-        if snapshot.can_volume {
-            let wheel=ui.scroll_wheel(ui.make_id("mini-speaker-wheel"),l.mute,false,true);
-            if wheel.y!=0. { action=Some(MiniAction::Volume((volume+wheel.y/56.*0.05).clamp(0.,1.))); }
-        }
-
-        // Seek previews are keyed by playback identity. An old drag cannot
-        // seek a different track; commit only on release or keyboard/AT change.
-        let duration=snapshot.duration_ms;
-        let can_seek=snapshot.can_seek && duration>0;
-        let mem=ui.make_id(("mini-seek-preview",snapshot.track_key.as_str(),duration));
-        let prior:Option<f32>=ui.ctx.get(mem);
-        let mut pos=prior.unwrap_or_else(|| if duration>0 {
-            (snapshot.position_ms.min(duration) as f64/duration as f64) as f32
-        } else {0.});
-        ui.in_rect(("mini-seek",snapshot.track_key.as_str()),l.seek,|ui| {
-            let from=ui.ctx.access_nodes().len();
-            let r=ui.add_enabled(can_seek,|ui|ui.add(
-                Slider::new(&mut pos,0.0..=1.0).tracking().scale(0.46).width(l.seek.width())
-                    .tint(mini_accent()).track_color(Color::white(0.14))));
-            ui.ctx.access_label_since(from,tr("Playback position"));
-            if can_seek && r.held { ui.ctx.set(mem,Some(pos)); }
-            else { ui.ctx.set(mem,None::<f32>); }
-            if can_seek && (r.released || r.changed()&&!r.held) {
-                let target=(f64::from(pos.clamp(0.,1.))*duration as f64).round() as u64;
-                action=Some(MiniAction::Seek(target.min(duration)));
-            }
-        });
-        if snapshot.ab_available && duration>0 {
-            let x=|ms:u64|l.seek.left()+l.seek.width()*(ms.min(duration) as f64/duration as f64)as f32;
-            if let Some(start)=start {
-                let ax=x(start);
-                if let Some(end)=end {
-                    ui.painter().fill(rect(ax,l.seek.top()+4.,(x(end)-ax).max(0.),2.),1.,mini_accent().fade(0.8));
-                    ui.painter().fill(rect(x(end)-1.,l.seek.top()+2.,2.,5.),1.,mini_accent());
-                }
-                ui.painter().fill(rect(ax-1.,l.seek.top()+2.,2.,5.),1.,mini_accent());
-            }
-        }
-        let displayed=if can_seek { (f64::from(pos)*duration as f64).round() as u64 }
-            else { snapshot.position_ms.min(duration) };
-        center(ui,l.elapsed,&format_ms(displayed),10.,Weight::Medium,MUTED);
-        center(ui,l.duration,&format_ms(duration),10.,Weight::Medium,MUTED);
-        if snapshot.lyrics.open && a.bottom()>compact.bottom()+44. {
-            let panel=rect(a.left()+12.,compact.bottom()+3.,a.width()-24.,a.bottom()-compact.bottom()-13.);
-            if let Some(next)=mini_lyrics_panel(ui,panel,snapshot){action=Some(next);}
-        }
-        if CORNERS {
-            for (left, top) in [(true, true), (false, true), (true, false), (false, false)] {
-                let r = ui.interact(ui.make_id(("mini-corner", left, top)), corner_rect(a, left, top), Sense::Drag);
-                if r.hovered || r.held {
-                    use rust_glass::context::Cursor;
-                    ui.ctx.cursor = if left == top { Cursor::ResizeNwSe } else { Cursor::ResizeNeSw }
-                }
-                if r.held {
-                    action = Some(MiniAction::Pull(Pull { left, top, begins: r.pressed }))
-                }
-            }
-        }
-    });
-    if escape {
-        return Some(if snapshot.lyrics.open {MiniAction::Lyrics}else{MiniAction::Restore});
     }
-    if action.is_none() {
-        use shortcuts::Action;
-        action=match snapshot.shortcuts.take(&mut ctx.input,false,|_|true) {
-            Some(Action::Play) if snapshot.can_toggle=>Some(MiniAction::Toggle),
-            Some(Action::Previous) if snapshot.can_previous=>Some(MiniAction::Previous),
-            Some(Action::Next) if snapshot.can_next=>Some(MiniAction::Next),
-            Some(Action::Mute) if snapshot.can_volume=>Some(MiniAction::Mute),
-            Some(Action::Louder) if snapshot.can_volume=>Some(MiniAction::Volume((snapshot.volume+0.05).min(1.))),
-            Some(Action::Quieter) if snapshot.can_volume=>Some(MiniAction::Volume((snapshot.volume-0.05).max(0.))),
-            Some(Action::MiniPlayer)=>Some(MiniAction::Restore),
-            _=>None,
-        };
-    }
-    action
 }
 
 impl Desk {
@@ -1080,8 +671,27 @@ impl Desk {
                     panel
                 }
             }else{self.v.mini_lyrics.clear();LyricsPanel{open:true,..Default::default()}};
+        let mut lyric_panel = lyric_panel;
+        if let (Some(t), Some(Page::Lyrics(l))) = (&song, lyric_panel.page.clone().as_deref()) {
+            lyric_panel.said = self.said(&t.uri, l, true);
+            lyric_panel.say = self.extra.translate;
+        }
         let tint = song.as_ref().and_then(|t| t.color.or_else(|| self.art.color(&t.art))).unwrap_or(0x8056fa);
-        let wall = song.as_ref().and_then(|t| self.art.mini_backdrop(ctx, &t.art));
+        let sleeve = song.as_ref().map(|t| t.art.clone()).unwrap_or_default();
+        self.v.mini_sleeves.follow(sleeve, ctx.time);
+        self.beat(ctx);
+        let before = self.v.mini_sleeves.before.clone();
+        let dress = Dress {
+            bar: self.bar_look(ctx, 10.),
+            shape: self.v.beat.meter.shape(),
+            kick: self.v.beat.meter.kick() * self.v.beat.life,
+            liked: song.as_ref().filter(|t| !local_files::is_local_uri(&t.uri) && t.narration.is_none()).map(|t| self.saved(&t.uri)),
+            way: self.v.mini_sleeves.way,
+            sleeve: song.as_ref().map(|t| name_of(&t.art).unwrap_or(&t.uri).to_owned()).unwrap_or_default(),
+            wall: song.as_ref().and_then(|t| self.art.mini_backdrop(ctx, &t.art)),
+            last: self.art.mini_backdrop(ctx, &before),
+            tint,
+        };
         let snap=Snapshot {
             track_key:song.as_ref().map(|t|format!("{}:{}",t.uri,self.audio.playback_generation)).unwrap_or_default(),
             title:song.as_ref().map(|t|t.title.clone()).unwrap_or_else(||tr("Nothing playing").into()),
@@ -1093,15 +703,24 @@ impl Desk {
             lyrics:lyric_panel,lyric_mode:self.extra.lyric_mode,lyric_offset:self.extra.offset as i64,light_gap:self.light_gap(),
             shortcuts:self.extra.shortcuts.clone(),
         };
-        draw(ctx,glow,wall,tint,&snap,|ui,a| {
-            if let Some(t)=&song {
-                if local_files::is_playable_local(&t.uri) {
-                    self.v.mini_artwork.draw_uri(ui,a,Some(&t.uri));
-                } else {
-                    self.v.mini_artwork.clear(ui.ctx);
-                    if !self.art.cached_mini_cover(ui,a,&t.art) { default_art(ui,a); }
+        face::draw(ctx, glow, &snap, &dress, &mut |ui, a, last| {
+            if last {
+                return self.art.cached_mini_cover(ui, a, &before);
+            }
+            let Some(t) = &song else {
+                self.v.mini_artwork.clear(ui.ctx);
+                default_art(ui, a);
+                return true;
+            };
+            if local_files::is_playable_local(&t.uri) {
+                self.v.mini_artwork.draw_uri(ui, a, Some(&t.uri));
+            } else {
+                self.v.mini_artwork.clear(ui.ctx);
+                if !self.art.cached_mini_cover(ui, a, &t.art) {
+                    default_art(ui, a);
                 }
-            } else { self.v.mini_artwork.clear(ui.ctx);default_art(ui,a); }
+            }
+            true
         })
     }
 
@@ -1112,15 +731,17 @@ impl Desk {
             else if let Some(route)=remote_lyrics_route(&uri){self.reload(route);}
         }
     }
-    pub fn mini_action(&mut self,action:MiniAction,now:f64){
+    pub fn mini_action(&mut self,ctx:&mut Context,action:MiniAction){
+        let now=ctx.time;
         if !self.can_mini_player(){return;}
         let caps=self.mini_caps();
         match action {
             MiniAction::Restore|MiniAction::Move|MiniAction::Pull(_)|MiniAction::Lyrics=>{},
             MiniAction::LoadLyrics=>self.request_mini_lyrics(),
             MiniAction::Toggle if caps.toggle=>self.toggle(),
-            MiniAction::Previous if caps.previous=>self.skip(-1),
-            MiniAction::Next if caps.next=>self.skip(1),
+            MiniAction::Previous if caps.previous=>{ self.v.mini_sleeves.way=-1; self.skip(-1) },
+            MiniAction::Next if caps.next=>{ self.v.mini_sleeves.way=1; self.skip(1) },
+            MiniAction::Like=>if let Some(t)=self.audio.now_playing.clone() { self.like(ctx,&t) },
             MiniAction::Seek(ms) if caps.seek=>self.seek_active(ms.min(self.audio.duration_ms)),
             MiniAction::Mute if caps.volume=>self.mute(),
             MiniAction::Volume(v) if caps.volume&&v.is_finite()=>
@@ -1134,70 +755,12 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn mini_layout_keeps_transport_volume_and_restore_in_bounds() {
-        for (w,h) in [(320.,104.),(320.,140.),(320.,320.),(472.,148.),(510.,240.),(760.,540.)] {
-            let screen=rect(0.,0.,w,h);
-            let l=layout(screen);
-            let controls=[l.restore,l.lyrics,l.prev,l.play,l.next,l.ab_a,l.ab_b,l.mute,l.slider,l.seek];
-            for r in controls {
-                assert!(r.is_positive() && r.left()>=0. && r.top()>=0.
-                    && r.right()<=w && r.bottom()<=h);
-            }
-            for i in 0..controls.len() { for j in i+1..controls.len() {
-                assert!(!controls[i].intersects(&controls[j]));
-            }}
-            assert!(l.slider.width()>=55.);
-            assert!(l.seek.width()>=190.);
-            if l.shape!=MiniShape::Cover {
-                assert!(!l.artwork.intersects(&l.title));
-                assert!(!l.artwork.intersects(&l.prev));
-            }
-            assert!(l.restore.top()>=10. && w-l.restore.right()>=10.);
-            assert!(l.restore.left()-l.lyrics.right()>=8.);
-            assert!(!l.lyrics.intersects(&l.title));
-            assert!(!l.lyrics.intersects(&l.artist));
-            assert!(!l.elapsed.intersects(&l.seek));
-            assert!(!l.duration.intersects(&l.seek));
-            assert!(!l.restore.intersects(&l.title));
-        }
-    }
-    #[test]
-    fn mini_cover_bar_and_rectangle_are_distinct_and_lyrics_reserves_header() {
-        let square=layout(rect(0.,0.,320.,320.));
-        assert_eq!(square.shape,MiniShape::Cover);
-        assert_eq!(square.restore.right(),304.);
-        assert_eq!(square.lyrics.top(),16.);
-        assert_eq!(square.artwork.width(),320.);
-        assert_eq!(square.artwork.height(),320.);
-        let bar=layout(rect(0.,0.,320.,104.));
-        assert_eq!(bar.shape,MiniShape::Bar);
-        assert!(bar.artwork.width()<80.);
-        assert!(bar.slider.width()>=MINI_MIN_H as f32 * 0.5);
-        let rectangle=layout(rect(0.,0.,472.,148.));
-        assert_eq!(rectangle.shape,MiniShape::Rectangle);
-        assert!(rectangle.artwork.width()>bar.artwork.width());
-        let header=layout(rect(0.,0.,320.,LYRICS_HEADER_H));
-        assert_eq!(header.shape,MiniShape::Rectangle);
-        assert!(header.seek.bottom()<=LYRICS_HEADER_H);
-    }
-    #[test]
-    fn rounded_art_respects_each_shape_and_inset() {
-        for (w,h) in [(320.,104.),(320.,320.),(410.,320.),(472.,148.)] {
-            let screen=rect(0.,0.,w,h);
-            let l=layout(screen);
-            let art=artwork_bounds(l);
-            let radius=artwork_radius(art);
-            if l.shape==MiniShape::Cover {
-                assert_eq!(art,screen);
-            } else {
-                assert!(art.is_positive() && art.left()>=MINI_INSET && art.top()>=MINI_INSET);
-                assert!(art.right()<=w-MINI_INSET && art.bottom()<=h-MINI_INSET);
-                assert!(radius>=8. && radius<=MINI_CORNER);
-                assert!(!art.intersects(&l.title));
-                assert!(!art.intersects(&l.play));
-            }
-        }
+    fn dress(ctx: &Context) -> Dress {
+        let bar = meter::Look {
+            style: Default::default(), tint: meter::Tint::Plain(WHITE), reach: 10., ppp: ctx.pixels_per_point, picture: None,
+            pull: 0., near: 0., button: None, room: 14., before: None,
+        };
+        Dress { bar, shape: meter::Meter::default().shape(), kick: 0., liked: Some(false), way: 1, sleeve: "one".into(), wall: None, last: None, tint: 0x8056fa }
     }
     #[test]
     fn a_corner_keeps_the_proportions_and_the_opposite_corner() {
@@ -1317,7 +880,7 @@ mod tests {
         impl App for Demo {
             fn update(&mut self,ctx:&mut Context,_:&FrameInfo) {
                 let cover=self.cover;
-                if let Some(a)=draw(ctx,self.glow,None,0x8056fa,&self.snapshot,|ui,r|ui.painter().image(r,0.,cover,UV,WHITE)) {
+                if let Some(a)=face::draw(ctx,self.glow,&self.snapshot,&dress(ctx),&mut |ui,r,_|{ui.painter().image(r,0.,cover,UV,WHITE);true}) {
                     self.actions.push(a);
                     match a {
                         MiniAction::Toggle=>self.snapshot.playing=!self.snapshot.playing,
@@ -1401,14 +964,12 @@ mod tests {
             }
             if w==320 && h==320 {
                 let restore=host.ctx.access_nodes().iter().find(|n|n.label=="Restore window").unwrap().id;
-                let before=host.pixels();
-                host.step(&mut app,0.05,&[E::Key(Key::Tab)]);
-                assert!(host.ctx.shows_focus(restore));
-                let after=host.pixels();
-                for y in 10..50 {
-                    let start=(y*320+270)*4;
-                    assert!(before[start..start+180]==after[start..start+180],"Tab changed the restore button");
+                // The keyboard wakes the controls up and reaches every one of them.
+                for _ in 0..12 {
+                    host.step(&mut app,0.05,&[E::Key(Key::Tab)]);
+                    if host.ctx.shows_focus(restore) {break}
                 }
+                assert!(host.ctx.shows_focus(restore));
                 host.step(&mut app,0.05,&[E::Key(Key::Enter)]);
                 assert_eq!(app.actions.last(),Some(&MiniAction::Restore));
             }
@@ -1416,14 +977,30 @@ mod tests {
             click(&mut host,&mut app,"Play"); assert!(app.snapshot.playing);
             click(&mut host,&mut app,"Previous"); assert_eq!(app.actions.last(),Some(&MiniAction::Previous));
             click(&mut host,&mut app,"Next"); assert_eq!(app.actions.last(),Some(&MiniAction::Next));
-            drag(&mut host,&mut app,"Volume",0.65,0.40);
-            assert!((0.15..0.6).contains(&app.snapshot.volume),"volume {}",app.snapshot.volume);
-            click(&mut host,&mut app,"Set loop start A");
-            assert_eq!(app.snapshot.ab,AbRepeat::Start(42000));
+            let speaks=host.ctx.access_nodes().iter().find(|n|n.label=="Mute  ·  M").map(|n|n.rect.center());
+            if let Some(at)=speaks {
+                host.step(&mut app,0.05,&[E::PointerMoved(at)]);
+                for _ in 0..12 {host.step(&mut app,0.05,&[])}
+                drag(&mut host,&mut app,"Volume",0.65,0.40);
+                assert!((0.15..0.6).contains(&app.snapshot.volume),"volume {}",app.snapshot.volume);
+            } else {
+                let at=vec2(host.ctx.screen.width()*0.5,20.);
+                host.step(&mut app,0.05,&[E::PointerMoved(at)]);
+                host.step(&mut app,0.05,&[E::Scroll(vec2(0.,-112.))]);
+                assert!(app.snapshot.volume<0.64,"wheel {}",app.snapshot.volume);
+            }
+            let loops=face::is_cover(host.ctx.screen);
+            if loops {
+                click(&mut host,&mut app,"Set loop start A");
+                assert_eq!(app.snapshot.ab,AbRepeat::Start(42000));
+            }
             drag(&mut host,&mut app,"Playback position",0.2,0.61);
             assert!(app.snapshot.position_ms>100000,"seek {}",app.snapshot.position_ms);
-            click(&mut host,&mut app,"Set loop end B (at least 0.5 s after A)");
-            assert!(app.snapshot.ab.bounds().is_some());
+            if loops {
+                click(&mut host,&mut app,"Set loop end B (at least 0.5 s after A)");
+                assert!(app.snapshot.ab.bounds().is_some());
+            }
+            click(&mut host,&mut app,"Add to Liked Songs"); assert_eq!(app.actions.last(),Some(&MiniAction::Like));
             // Save settled controls and real rendered sample art. Nothing
             // touches native playback, provider traffic or credentials.
             host.step(&mut app,0.05,&[E::PointerLeft]);
@@ -1432,12 +1009,13 @@ mod tests {
                 image::RgbaImage::from_raw(w,h,host.pixels()).unwrap()
                     .save(PathBuf::from(dir).join(format!("mini-spotify-{w}x{h}@{dpi}.png"))).unwrap();
             }
-            click(&mut host,&mut app,"Mute  ·  M"); assert_eq!(app.snapshot.volume,0.);
+            if speaks.is_some() {click(&mut host,&mut app,"Mute  ·  M"); assert_eq!(app.snapshot.volume,0.);}
             // Remote-style restrictions visibly disable controls and do not emit actions.
             app.snapshot.can_toggle=false;app.snapshot.can_previous=false;app.snapshot.can_next=false;
             app.snapshot.can_seek=false;app.snapshot.can_volume=false;app.snapshot.ab_available=false;
             host.step(&mut app,0.05,&[]);
             for label in ["Pause","Previous","Next","Playback position","Volume"] {
+                if label=="Volume"&&speaks.is_none() {continue}
                 assert!(host.ctx.access_nodes().iter().find(|n|n.label==label).unwrap().disabled,"{label}");
             }
             let before=app.actions.len();
@@ -1509,7 +1087,7 @@ mod tests {
         use rust_glass::{headless::Headless,input::Event as E,accessibility::Role};
         struct Demo{snapshot:Snapshot,glow:ImageId,actions:Vec<MiniAction>}
         impl App for Demo{fn update(&mut self,ctx:&mut Context,_:&FrameInfo){
-            if let Some(a)=draw(ctx,self.glow,None,0x8056fa,&self.snapshot,default_art){
+            if let Some(a)=face::draw(ctx,self.glow,&self.snapshot,&dress(ctx),&mut |ui,r,_|{default_art(ui,r);true}){
                 self.actions.push(a);
                 if a==MiniAction::Lyrics{self.snapshot.lyrics.open=!self.snapshot.lyrics.open;}
             }
@@ -1538,7 +1116,7 @@ mod tests {
             let btn=host.ctx.access_nodes().iter().find(|n|n.role==Role::Button&&n.label=="Lyrics").unwrap().rect.center();
             host.step(&mut app,0.05,&[E::PointerMoved(btn)]);host.step(&mut app,0.05,&[E::PointerDown]);host.step(&mut app,0.05,&[E::PointerUp]);
             for _ in 0..15{host.step(&mut app,0.05,&[]);}
-            assert!(app.snapshot.lyrics.open&&app.actions.last()==Some(&MiniAction::Lyrics));
+            assert!(app.snapshot.lyrics.open&&app.actions.contains(&MiniAction::Lyrics),"{w}x{h}: {:?}",app.actions);
             let selected=|h:&Headless,label:&str|h.ctx.access_nodes().iter().any(|n|n.label==label&&n.selected==Some(true));
             assert!(selected(&host,"The room is quiet, the night is blue"));
             app.snapshot.position_ms=11000;

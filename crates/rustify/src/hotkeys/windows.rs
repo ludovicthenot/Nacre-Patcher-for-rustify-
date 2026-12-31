@@ -2,7 +2,7 @@
 use super::*;
 use std::thread::JoinHandle;
 use ::windows::Win32::{
-    Foundation::{LPARAM, WPARAM},
+    Foundation::{HWND, LPARAM, WPARAM},
     System::Threading::GetCurrentThreadId,
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
@@ -32,6 +32,42 @@ pub fn kept_by_desktop() -> bool {
     false
 }
 
+/// Asks for the keys, for a window or for this thread. Returns whether they were free.
+pub fn register(window: Option<HWND>, id: i32, s: Shortcut, repeats: bool) -> bool {
+    let mut mods = HOT_KEY_MODIFIERS(0);
+    for (held, m) in [(s.command, MOD_CONTROL), (s.alt, MOD_ALT), (s.shift, MOD_SHIFT), (!repeats, MOD_NOREPEAT)] {
+        if held {
+            mods |= m
+        }
+    }
+    code(s.key).is_some_and(|key| unsafe { RegisterHotKey(window, id, mods, key.into()) }.is_ok())
+}
+/// Whether no other program has these keys right now.
+pub fn free(s: Shortcut) -> bool {
+    const ID: i32 = 0x4e43;
+    let free = register(None, ID, s, false);
+    if free {
+        let _ = unsafe { UnregisterHotKey(None, ID) };
+    }
+    free
+}
+/// What the keys type. Ctrl with Alt is AltGr, which many keyboards need for characters like @ and €.
+pub fn types(s: Shortcut) -> Option<char> {
+    let key = code(s.key).filter(|_| s.command && s.alt)?;
+    let mut state = [0u8; 256];
+    for (held, key) in [(s.command, VK_CONTROL), (s.alt, VK_MENU), (s.shift, VK_SHIFT)] {
+        state[key.0 as usize] = if held { 0x80 } else { 0 }
+    }
+    let mut typed = [0u16; 8];
+    // 4 leaves alone what the person is typing.
+    let n = unsafe {
+        let layout = GetKeyboardLayout(0);
+        ToUnicodeEx(key.into(), MapVirtualKeyExW(key.into(), MAPVK_VK_TO_VSC, Some(layout)), &state, &mut typed, 4, Some(layout))
+    };
+    let c = char::decode_utf16(typed).next()?.ok()?;
+    (n != 0 && !c.is_control() && !c.is_whitespace()).then_some(c)
+}
+
 /// Hotkeys come as messages to the thread that registered them, so they get one of their own.
 pub fn start(keys: Keys, report: Report) -> Option<Listener> {
     let (ready_tx, ready) = channel();
@@ -43,13 +79,7 @@ pub fn start(keys: Keys, report: Report) -> Option<Listener> {
             let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
             let mut taken = Vec::new();
             for (id, (action, s)) in keys.iter().enumerate() {
-                let mut mods = HOT_KEY_MODIFIERS(0);
-                for (held, m) in [(s.command, MOD_CONTROL), (s.alt, MOD_ALT), (s.shift, MOD_SHIFT), (!action.repeats(), MOD_NOREPEAT)] {
-                    if held {
-                        mods |= m
-                    }
-                }
-                if !code(s.key).is_some_and(|key| RegisterHotKey(None, id as i32, mods, key.into()).is_ok()) {
+                if !register(None, id as i32, *s, action.repeats()) {
                     taken.push(*action)
                 }
             }

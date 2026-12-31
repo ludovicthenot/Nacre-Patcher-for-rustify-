@@ -92,7 +92,11 @@ impl Desk {
             let sweep = ui.ctx.animate_bool(r.id.with("sweep"), r.hovered, Tuning::new(0.62, 1.));
             let mut shell = std::mem::take(&mut self.v.mark);
             shell.mark(ui, at, 23. * gel.scale, sweep, color.lerp(Color::WHITE, 0.3 * (1. - on)));
-            self.v.mark = shell
+            self.v.mark = shell;
+            let news = self.news_pearl(ui);
+            if news > 0.01 {
+                nacre::pearl(&mut ui.painter(), at + vec2(11., -10.), news)
+            }
         } else {
             touch::nav_icon(ui, r.id, r.hovered, at, 20. * gel.scale, place.0, color)
         }
@@ -285,7 +289,7 @@ impl Desk {
             }
             let friends = Rect::from_center_size(vec2(a.center().x, y - step * 0.5 + APART + BODY * 0.5), Vec2::splat(36.));
             self.friends_button(ui, friends);
-            self.me(ui, friends.translate(vec2(0., BODY)));
+            self.me(ui, friends.translate(vec2(0., BODY)).expand(1.));
             if let Some(route) = chosen {
                 self.visit(route)
             }

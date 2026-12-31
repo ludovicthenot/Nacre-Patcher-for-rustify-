@@ -24,7 +24,7 @@ Nacre Patcher is an add-on, not a new player. [Rustify](https://github.com/David
 
 *Nacre* is the French word for mother-of-pearl. This is a one-person project, made in France.
 
-**On this page:** [Performance](#performance) · [Sillage](#sillage) · [Themes](#themes) · [The dock](#the-dock) · [The progress bar](#the-progress-bar) · [Full screen and lyrics](#full-screen-and-lyrics) · [Your profile](#your-profile) · [Everything else](#everything-else) · [Install](#install) · [Build](#build)
+**On this page:** [Performance](#performance) · [Sillage](#sillage) · [Themes](#themes) · [The dock](#the-dock) · [The progress bar](#the-progress-bar) · [Full screen and lyrics](#full-screen-and-lyrics) · [Your music, looked back at](#your-music-looked-back-at) · [Your profile](#your-profile) · [Everything else](#everything-else) · [Install](#install) · [Build](#build)
 
 ## Performance
 
@@ -47,7 +47,7 @@ Right after a start the two are closer to each other: 276 MB for Rustify on the 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/nacre/processor-dark.svg">
-  <img src="docs/nacre/processor-light.svg" alt="Music playing behind another window: 17 % of one processor core before, 0.3 % now" width="100%">
+  <img src="docs/nacre/processor-light.svg" alt="Music playing behind another window: 17 % of one processor core before, 0.4 % now" width="100%">
 </picture>
 
 <p align="center"><sub>One processor core, music playing behind another window</sub></p>
@@ -56,9 +56,9 @@ The animations only cost something while you look at them. As soon as you work i
 
 | | Frames a second | One core |
 | --- | ---: | ---: |
-| Behind another window, music playing | 2 | 0.3 % |
+| Behind another window, music playing | 2 | 0.4 % |
 | In front, paused | 48 | 5 % |
-| In front, music playing, on a 240 Hz screen | 240 | 36 % |
+| In front, music playing, on a 240 Hz screen | 240 | 40 % |
 
 In front, Nacre asks for more than plain Rustify, which draws about 15 frames a second there and needs 4 % of a core. That is the price of the motion, and a frame limit lowers it.
 
@@ -71,9 +71,9 @@ In front, Nacre asks for more than plain Rustify, which draws about 15 frames a 
 
 <br>
 
-For the memory, plain Rustify 0.2.2 and Nacre were built the same way and went through the same steps in a real window, with made-up songs: 150 covers, the full screen, 5 minutes of rest, then minimized. It is the memory the process holds, as the Task Manager shows it.
+For the memory, plain Rustify 0.2.2 and Nacre 2.0.2 were built the same way and went through the same steps in a real window, with made-up songs: 150 covers, the full screen, 5 minutes of rest, then minimized. It is the memory the process holds, as the Task Manager shows it.
 
-The processor is the middle one of three runs of the test `idle_cost` in [`smoke.rs`](crates/rustify/src/smoke.rs), in a release build, with a window of 2010 x 1266 pixels, on an Intel Core 7 240H with Intel Graphics. It counts the drawing, not the playback, and other programs were open. The value from before comes from the same test in 1.8.0. The Task Manager counts all 16 threads, so 36 % of one core is about 2 % there.
+The processor comes from Nacre 2.1.0. It is measured by the test `idle_cost` in [`smoke.rs`](crates/rustify/src/smoke.rs), in a release build with a window of 2010 x 1266 pixels, on an Intel Core 7 240H with Intel Graphics. It counts the drawing, not the playback, and other programs were open. The value from before comes from the same test in 1.8.0. The Task Manager counts all 16 threads, so 40 % of one core is about 2.5 % there.
 
 A real session depends on your library, the size of your window and the options you turn on. The themes with a moving picture behind the app ask for more than the others.
 
@@ -129,7 +129,7 @@ Seven themes come with Nacre, and none of them is only a set of colors. Each one
 | **Blade** | One line of light cuts the window in two |
 | **Ink** | Black, white and the cover. Nothing else |
 
-They are off at first. The switch is on the Nacre Patcher page, and turning it off brings the usual look back. You can also change the colors of a theme, or write your own.
+They are off at first. The switch is on the Nacre Patcher page, and turning it off brings the usual look back. The Themes page shows each one in motion, and has its own tab for the colors of the theme you picked. You can also write your own.
 
 ## The dock
 
@@ -141,7 +141,8 @@ A small player at the top edge of your screen, over your other apps. It rests as
 
 - Liquid glass that bends what is really behind it, the colors of the cover, or a plain color
 - Your own picture, font, colors, corners and outline, on a page with a live preview
-- The line that is being sung, if you like
+- The line that is being sung, with a button in the dock to turn it on for the song you hear
+- Your own keyboard shortcut, with a warning when Windows already uses it
 - Works over games, with a keyboard shortcut for when the game holds the mouse
 - Can stay out of screenshots and screen sharing
 
@@ -163,7 +164,23 @@ The progress bar is a live equalizer: bass on the left, treble on the right, and
 
 The cover grows out of the player and leans toward your pointer. Swipe it to change songs. Light crosses the lyrics word by word as they are sung.
 
-When Spotify has no lyrics for a song, or only knows the time of each line, Nacre Patcher also asks [LRCLIB](https://lrclib.net) and lyrics.ovh. They get the title and the artist, nothing about you, and you can turn it off on the Nacre Patcher page. For local songs, a `.lrc` file with the same name is read first.
+**In your language.** Each line can be translated below the original, and lights up with the voice. Spotify's own translation comes first when there is one. Other songs go to DeepL if you connect your account, or to [MyMemory](https://mymemory.translated.net) without one. Only the words of the song are sent. It is off until you turn it on.
+
+<p align="center">
+  <img src="docs/nacre/translated.webp" alt="The full screen with a line of the song and its French translation below, both lit word by word" width="100%">
+</p>
+
+When Spotify has no lyrics for a song, or only knows the time of each line, Nacre Patcher also asks [LRCLIB](https://lrclib.net), the [AMLL TTML DB](https://github.com/amll-dev/amll-ttml-db), NetEase Cloud Music and lyrics.ovh. They get the title, the artist or the number of the song, nothing about you, and you can turn it off on the Nacre Patcher page. For local songs, a `.lrc` file with the same name is read first.
+
+## Your music, looked back at
+
+<p align="center">
+  <img src="docs/nacre/wrapped.webp" alt="Scenes from the Wrapped of a listener with made-up songs" width="100%">
+</p>
+
+The stats page shows what you play, by week, month, year or all of it: songs, artists, hours of the day and days in a row. It counts on your PC and sends nothing anywhere. If you ask Spotify for your listening history, you can add that file and see the years before.
+
+Once a year it becomes a Wrapped. There are five different stories, and each listener gets one of them. A song, a line of lyrics or your top list can be saved as a picture to share.
 
 ## Your profile
 
@@ -171,12 +188,17 @@ When Spotify has no lyrics for a song, or only knows the time of each line, Nacr
   <img src="docs/nacre/profile.webp" alt="The bubble at the top right opens the profile, and a click on the name opens the dialog that changes it" width="100%">
 </p>
 
-The bubble at the top right opens your own profile, with the artists and songs you played most this month. Change your name or your photo right there. It changes everywhere on Spotify.
+The bubble at the top right opens your own profile, drawn anew, with the artists and songs you played most this month. Change your name or your photo right there. It changes everywhere on Spotify.
 
 ## Everything else
 
 | Part | What Nacre adds |
 | --- | --- |
+| **Small player** | Redrawn, on the colors of the cover, with the progress bar of Nacre and the lyrics. |
+| **Artists** | Their photo opens into a wide scene, with the newest record, play counts and the concerts, city by city. |
+| **Playlists** | Notes on a song, and invitations for playlists that several people fill. |
+| **8D audio** | In the effects of the equalizer. The song goes around your head. Best with headphones. |
+| **App icons** | Two more to choose from, Nacre and Pearl. |
 | **Icons** | Every icon answers a click with a gesture of its own. A heart beats, a bell rings, a gear turns. |
 | **Motion** | Covers fly to the player when you start a song. Play, like, volume, menus and search are redrawn. |
 | **Color** | Your own color for the app, or the color of the song, which melts into the next one. |
@@ -217,7 +239,7 @@ Your music, account and settings stay as they are. After the tour, the launcher 
 > [!NOTE]
 > Windows may show a blue SmartScreen warning, because the file is not signed. Choose *More info*, then *Run anyway*. The SHA-256 of every download is in its [release notes](https://github.com/ludovicthenot/Nacre-Patcher-for-rustify-/releases/latest).
 
-**Updates.** The app tells you when a new version is out. One click downloads it, checks it and starts it. If you have 1.5.0 or older, use the new launcher once. When a new Rustify is out, the app tells you but does not install it, because that would remove Nacre. A matching Nacre Patcher follows here.
+**Updates.** The app looks for a new version every 15 minutes and tells you at the top of the window. One click downloads it, checks it and starts it. If you have 1.5.0 or older, use the new launcher once. When a new Rustify is out, the app tells you but does not install it, because that would remove Nacre. A matching Nacre Patcher follows here.
 
 **Going back.** Open *Nacre Patcher* in the side menu, scroll down and choose *Go back to the original*.
 
@@ -250,11 +272,12 @@ The code of plain Rustify 0.2.2 and what Nacre changes in it are two separate co
 | Progress bar | `crates/rustify/src/meter.rs`, `meter/designs.rs`, `gallery.rs` |
 | Cursor | `crates/rustify/src/cursor.rs`, `cutout.rs` |
 | Full screen and lyrics | `crates/rustify/src/stage.rs`, `verse.rs` |
-| Lyrics from other places | `crates/rustify-core/src/lyrics_more.rs` |
+| Lyrics from other places | `crates/rustify-core/src/lyrics_more.rs`, `lyrics_open.rs`, `translate.rs` |
+| Stats and Wrapped | `crates/rustify/src/stats.rs`, `wrapped.rs`, `ledger.rs`, `account.rs` |
 | Profile | `crates/rustify/src/me.rs`, `portrait.rs` |
 | Opening, tour, flying covers | `crates/rustify/src/intro.rs`, `tour.rs`, `flight.rs` |
 | Launcher | `crates/rustify/src/setup/launcher.rs`, `setup/patch.rs` |
-| Updates | `crates/rustify/src/renew.rs` |
+| Updates, and the card after one | `crates/rustify/src/renew.rs`, `tour/letter.rs` |
 | Liquid glass | `vendor/rust-glass/src/liquid.rs`, `overlay.rs` |
 | Pictures on this page | `scripts/showcase.py`, `scripts/figures.py` |
 
@@ -264,7 +287,7 @@ The pictures on this page are drawn by the app itself, with made-up songs and co
 
 ## Next
 
-Newer versions of Rustify as they come out, and more themes. Ideas and bug reports are welcome in the [issues](https://github.com/ludovicthenot/Nacre-Patcher-for-rustify-/issues).
+Rustify 0.2.3 first, then ready-made looks for the dock. Ideas and bug reports are welcome in the [issues](https://github.com/ludovicthenot/Nacre-Patcher-for-rustify-/issues).
 
 ## Credits
 

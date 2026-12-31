@@ -310,6 +310,12 @@ impl Part {
 }
 
 enum Do {
+    /// A picture of the song, to be sent to somebody.
+    Picture(Box<Track>),
+    /// The people of this playlist, by address and name.
+    Together(String, String),
+    /// Words on the song, in this playlist.
+    Note(String, Box<Track>),
     Pace(f32),
     /// Hides this entry of the sidebar, or shows it again.
     Hide(SideHidden, bool),
@@ -476,6 +482,12 @@ enum PickAction {
 }
 
 impl Desk {
+    /// Writes on a song of the playlist on screen.
+    fn note_entry(&self, t: &Track) -> Option<Entry> {
+        let list = self.note_list(&t.uri)?;
+        let label = if self.note(&list, &t.uri).is_some() { tr("Edit the note") } else { tr("Add a note") };
+        Some(Entry::new(Icon::Paper, label, Do::Note(list, Box::new(t.clone()))))
+    }
     pub fn popup(&mut self, ctx: &mut Context, menu: Menu) {
         if matches!(&menu, Menu::Song(t, _) | Menu::Short(t, _) if t.narration.is_some()) {
             self.open_dj();
@@ -699,6 +711,10 @@ impl Desk {
                             continue;
                         }
                         list.push(if part == Part::Share { Entry { divider, ..Entry::submenu(Icon::Share, tr("Share"), SubKind::Share(t.uri.clone())) } } else { entry });
+                        if part == Part::Share {
+                            list.extend(self.note_entry(t));
+                            list.push(Entry::new(Icon::Sparkles, tr("Share as a picture"), Do::Picture(t.clone())))
+                        }
                         if part == Part::Queue {
                             let ignored = self.v.ignored.as_ref().is_some_and(|s| s.contains(&t.uri));
                             let (icon, label) = if ignored { (Icon::PlusCircle, tr("Include in your taste profile")) } else { (Icon::MinusCircle, tr("Exclude from your taste profile")) };
@@ -752,6 +768,7 @@ impl Desk {
                         )
                         .divider(),
                     );
+                    list.extend(self.note_entry(&track));
                     if track.uri.starts_with("spotify:track:") {
                         let saved = self.saved(&track.uri);
                         list.push(Entry::new(
@@ -924,6 +941,7 @@ impl Desk {
                         }
                         .divider(),
                     );
+                    list.push(Entry::new(Icon::Sparkles, tr("Share as a picture"), Do::Picture(Box::new(track.clone()))));
                 }
             }
             Artist { uri, name } => {
@@ -1055,6 +1073,10 @@ impl Desk {
                             Do::Change(Change::Save(i.clone(), false)),
                         ))
                     }
+                }
+                if (own || self.at_table(&u)) && u.starts_with("spotify:playlist:") {
+                    let label = if own { tr("Invite others") } else { tr("Who fills this playlist") };
+                    list.push(Entry::new(Icon::PersonPlus, label, Do::Together(u.clone(), name.clone())))
                 }
                 if own {
                     list.push(Entry::new(
@@ -2034,6 +2056,9 @@ impl Desk {
                 Do::Open(r) => self.go(r),
                 Do::Copy(u) => copy(ctx, &u),
                 Do::Share(u) => copy(ctx, &u),
+                Do::Picture(t) => self.share_song(ctx, &t, None),
+                Do::Together(u, name) => self.open_table(ctx, u, name, Rect::from_center_size(self.v.menu_pos, Vec2::splat(20.))),
+                Do::Note(list, t) => self.write_note(ctx, list, t, self.v.menu_pos),
                 Do::OpenUrl(u) => ctx
                     .host_commands
                     .push(rust_glass::context::HostCommand::OpenUrl(u)),

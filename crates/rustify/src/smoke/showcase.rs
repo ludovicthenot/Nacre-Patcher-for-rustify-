@@ -191,7 +191,7 @@ async fn showcase_profile() {
     let bubble = app.0 .0.desk.v.me_at.expect("the bubble").center();
     go(&mut host, &mut app, &mut film, bubble, 0.8, true);
     film.run(&mut host, &mut app, 1.2);
-    go(&mut host, &mut app, &mut film, vec2(424., 211.), 0.8, true);
+    go(&mut host, &mut app, &mut film, vec2(828., 200.), 0.8, true);
     film.run(&mut host, &mut app, 1.);
     let Some(menus::Menu::Me(_)) = &app.0 .0.desk.v.menu else { panic!("the dialog") };
     for end in ["Mir", "Mira O", "Mira O."] {

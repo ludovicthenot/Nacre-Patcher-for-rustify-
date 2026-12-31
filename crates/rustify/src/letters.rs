@@ -49,6 +49,12 @@ pub struct Watcher {
     still: Option<(Eye, i32, i32, String)>,
 }
 
+impl Watcher {
+    /// The window lost its pictures, so the next one is drawn even if nothing moves.
+    pub fn lose(&mut self) {
+        (self.image, self.still) = (None, None)
+    }
+}
 #[cfg(all(test, feature = "lab"))]
 impl Watcher {
     pub fn lids(&self) -> f32 {

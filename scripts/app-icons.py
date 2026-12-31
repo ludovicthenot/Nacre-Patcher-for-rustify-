@@ -6,6 +6,7 @@ Needs Pillow. The pictures come from assets/macos/Rustify.icon, drawn by Icon Co
 Below 48 pixels glass turns to mud, so these sizes are drawn here: a plain body and bars on whole pixels.
 """
 import io
+import math
 import struct
 from pathlib import Path
 
@@ -21,7 +22,11 @@ LOOKS = {
     "graphite": (("4c4c4e", "2a2a2c"), ("ffffff", "ececec")),
     "midnight": (("1d1240", "0a0618"), ("9471ff", "6a41e6")),
     "classic": (("4b2499", "6b45da"), ("f8f0ff", "f8f0ff")),
+    # These two have the shell of Nacre Patcher instead of bars.
+    "nacre": (("2b3338", "0c1013"), ("ffffff", "cfe3e4")),
+    "pearl": (("f7f6f3", "cdd2dc"), ("3a545b", "2a2740")),
 }
+SHELLS = ("nacre", "pearl")
 # Width of a bar, the gap and the heights.
 SMALL = {
     16: (2, 1, (4, 8, 12, 7, 4)),
@@ -30,6 +35,8 @@ SMALL = {
     32: (3, 2, (9, 16, 22, 14, 8)),
     40: (4, 3, (11, 20, 28, 17, 10)),
 }
+# Ribs of the shell, its width and the gap between two ribs.
+SMALL_SHELL = {16: (5, 14, 0.8), 20: (5, 17, 0.95), 24: (5, 19, 1.2), 32: (5, 25, 1.5), 40: (7, 31, 1.5)}
 LARGE = (48, 64, 128, 256)
 FINE = 16
 
@@ -54,8 +61,36 @@ def body(n, corner=0.31, power=2.6):
     return mask.resize((n, n), Image.LANCZOS)
 
 
-def small(n, look):
-    back, front = LOOKS[look]
+def shell(n):
+    ribs, wide, gap = SMALL_SHELL[n]
+    size = n * FINE
+    mask = Image.new("L", (size, size))
+    draw = ImageDraw.Draw(mask)
+    reach = wide * FINE / 2.08
+    # The hinge, where all ribs come from.
+    hx, hy = size / 2, size / 2 + reach * 0.62
+    spread = math.radians(80)
+    step = 2 * spread / ribs
+    for i in range(ribs):
+        turn = -math.pi / 2 - spread + step * (i + 0.5)
+        far = abs(i - (ribs - 1) / 2) / ((ribs - 1) / 2)
+        long = reach * (1.62 - 0.42 * far ** 1.6)
+        r = math.tan(step / 2) * long / (1 + math.tan(step / 2)) * 1.12
+        x, y = hx + (long - r) * math.cos(turn), hy + (long - r) * math.sin(turn)
+        dx, dy = -math.sin(turn) * r, math.cos(turn) * r
+        draw.polygon([(hx, hy), (x + dx, y + dy), (x - dx, y - dy)], fill=255)
+        draw.ellipse((x - r, y - r, x + r, y + r), fill=255)
+    for i in range(1, ribs):
+        turn = -math.pi / 2 - spread + step * i
+        line = [(hx + reach * k * math.cos(turn), hy + reach * k * math.sin(turn)) for k in (0.42, 1.7)]
+        draw.line(line, fill=0, width=round(gap * FINE))
+    foot, high = reach * 0.5, reach * 0.3
+    corners = [(-0.55 * foot, -0.6 * high), (0.55 * foot, -0.6 * high), (foot, 0.7 * high), (-foot, 0.7 * high)]
+    draw.polygon([(hx + x, hy + y) for x, y in corners], fill=255)
+    return mask
+
+
+def bars(n):
     width, gap, heights = SMALL[n]
     mask = Image.new("L", (n * FINE, n * FINE))
     draw = ImageDraw.Draw(mask)
@@ -64,6 +99,12 @@ def small(n, look):
         y = (n - h) / 2
         draw.rounded_rectangle((x * FINE, y * FINE, (x + width) * FINE - 1, (y + h) * FINE - 1), width * FINE / 2, 255)
         x += width + gap
+    return mask
+
+
+def small(n, look):
+    back, front = LOOKS[look]
+    mask = shell(n) if look in SHELLS else bars(n)
     out = gradient(n, back)
     out.paste(gradient(n, front), (0, 0), mask.resize((n, n), Image.BOX))
     out = out.convert("RGBA")

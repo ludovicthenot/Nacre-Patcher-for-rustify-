@@ -221,6 +221,37 @@ fn ask(file: Option<(windows::core::PCWSTR, windows::core::PCWSTR)>, owner: isiz
     .flatten()
 }
 
+/// Asks where a picture is to be kept, with `name` as a proposal.
+#[cfg(windows)]
+pub fn save_picture(name: &str) -> Option<String> {
+    use windows::{core::{w, HSTRING}, Win32::UI::Shell::Common::COMDLG_FILTERSPEC};
+    let name = HSTRING::from(name);
+    std::thread::spawn(move || unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok()?;
+        let _apt = Apartment;
+        let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        dialog.SetOptions(FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_OVERWRITEPROMPT).ok()?;
+        dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("PNG"), pszSpec: w!("*.png") }]).ok()?;
+        dialog.SetDefaultExtension(w!("png")).ok()?;
+        dialog.SetFileName(&name).ok()?;
+        dialog.Show(None).ok()?;
+        let path = dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let text = path.to_string().ok();
+        CoTaskMemFree(Some(path.0.cast()));
+        text
+    })
+    .join()
+    .ok()
+    .flatten()
+}
+/// Elsewhere it goes to the pictures without asking.
+#[cfg(not(windows))]
+pub fn save_picture(name: &str) -> Option<String> {
+    let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
+    let folder = [home.join("Pictures"), home].into_iter().find(|p| p.is_dir())?;
+    Some(folder.join(name).to_string_lossy().into_owned())
+}
+
 /// A cover for a playlist.
 #[cfg(windows)]
 pub fn pick_image() -> Option<String> {
@@ -234,6 +265,22 @@ pub fn pick_image() -> Option<String> {
         &["--file-selection", "--file-filter=Images | *.png *.jpg *.jpeg"],
         &["--getopenfilename", ".", "*.png *.jpg *.jpeg"],
     )
+}
+
+/// The file with everything an account has played.
+#[cfg(windows)]
+pub fn pick_history() -> Option<String> {
+    use windows::core::w;
+    ask(Some((w!("ZIP, JSON"), w!("*.zip;*.json"))), 0)
+}
+#[cfg(all(not(windows), not(target_os = "macos")))]
+pub fn pick_history() -> Option<String> {
+    dialog(&["--file-selection", "--file-filter=ZIP, JSON | *.zip *.json"], &["--getopenfilename", ".", "*.zip *.json"])
+}
+#[cfg(target_os = "macos")]
+pub fn pick_history() -> Option<String> {
+    let out = std::process::Command::new("osascript").args(["-e", "POSIX path of (choose file)"]).output().ok()?;
+    out.status.success().then(|| printed(&out.stdout))?
 }
 
 /// Whether the listener uses light windows. The app has windows of its own look, so the system

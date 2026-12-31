@@ -54,6 +54,7 @@ async fn film_themes() {
     w.frames(3);
     film(&mut w, "film-themes-glass", 8, 4);
     w.wait().await;
+    w.scroll_to("Spotify", 400.).await;
     let card = w.node("Spotify").expect("the card").rect;
     w.at(card.center());
     w.frames(30);
@@ -61,12 +62,18 @@ async fn film_themes() {
     film(&mut w, "film-themes-switch", 12, 4);
     w.wait().await;
     assert!(css::spotify());
+    w.adjust().await;
     w.scroll_to("Nord", 500.).await;
     w.click("Nord");
     film(&mut w, "film-themes-nord", 6, 3);
     w.wait().await;
-    w.click("Default");
+    let usual_card = w.top("Default");
+    w.press(usual_card);
     w.wait().await;
+    w.scroll_up().await;
+    w.click("All themes");
+    w.wait().await;
+    w.scroll_to("Liquid Glass", 400.).await;
     let card = w.node("Liquid Glass").expect("the card").rect;
     w.at(card.center());
     w.frames(30);

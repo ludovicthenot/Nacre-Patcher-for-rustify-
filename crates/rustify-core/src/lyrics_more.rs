@@ -1,11 +1,13 @@
 //! Lyrics from other places, for songs Spotify has none for: a file next to a
-//! local song, LRCLIB (timed, often word by word) and lyrics.ovh (plain text).
+//! local song, LRCLIB (timed, often word by word), the two of `lyrics_open` and
+//! lyrics.ovh (plain text).
 //! Only the names of the song and its length are sent, never anything about
 //! the account.
 
 use crate::client::ApiClient;
 use crate::error::SpotifyError;
 use crate::local_files;
+use crate::lyrics_open::{ask_amll, ask_netease};
 use crate::lyrics::{load_lyrics, LyricLine, Lyrics, Syllable};
 use serde_json::Value;
 use std::time::Duration;
@@ -21,15 +23,15 @@ pub struct Song {
 const LRCLIB: &str = "https://lrclib.net/api/search";
 const OVH: &str = "https://api.lyrics.ovh/v1/";
 /// Timed lyrics belong to one recording. Another length means another one.
-const SAME_MS: u64 = 3_000;
-const LIMIT: usize = 2 << 20;
+pub(crate) const SAME_MS: u64 = 3_000;
+pub(crate) const LIMIT: usize = 2 << 20;
 
 /// Letters and digits only, so that spelling and signs do not matter.
 fn plain(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 /// The title without "- Remastered 2011", "(feat. …)" and the like.
-fn short_title(title: &str) -> &str {
+pub(crate) fn short_title(title: &str) -> &str {
     let mut end = title.len();
     for mark in [" - ", " (", " [", " feat. ", " ft. "] {
         if let Some(i) = title.find(mark).filter(|&i| i > 0) {
@@ -39,10 +41,10 @@ fn short_title(title: &str) -> &str {
     title[..end].trim()
 }
 /// The first of several artists.
-fn main_artist(names: &str) -> &str {
+pub(crate) fn main_artist(names: &str) -> &str {
     names.split([',', ';']).next().unwrap_or(names).trim()
 }
-fn alike(a: &str, b: &str) -> bool {
+pub(crate) fn alike(a: &str, b: &str) -> bool {
     let (a, b) = (plain(a), plain(b));
     !a.is_empty() && !b.is_empty() && (a.contains(&b) || b.contains(&a))
 }
@@ -108,7 +110,7 @@ pub fn parse_lrc(text: &str) -> Vec<LyricLine> {
     lines.sort_by_key(|l| l.start_ms);
     lines
 }
-fn ordered(s: &[Syllable], from: u64) -> bool {
+pub(crate) fn ordered(s: &[Syllable], from: u64) -> bool {
     s.first().is_some_and(|c| c.start_ms + 50 >= from)
         && s.windows(2).all(|w| w[0].start_ms < w[1].start_ms && w[0].start < w[1].start)
 }
@@ -181,14 +183,14 @@ fn parse_words(text: &str) -> Option<Vec<LyricLine>> {
     (sorted && lines.last()?.start_ms > 0).then_some(lines)
 }
 
-fn timed(lines: &[LyricLine]) -> bool {
+pub(crate) fn timed(lines: &[LyricLine]) -> bool {
     lines.iter().filter(|l| !l.words.trim().is_empty()).count() > 1
 }
 pub fn by_word(lines: &[LyricLine]) -> bool {
     let sung = lines.iter().filter(|l| !l.words.trim().is_empty()).count();
     sung > 0 && lines.iter().filter(|l| !l.syllables.is_empty()).count() * 2 >= sung
 }
-fn made(sync: &str, lines: Vec<LyricLine>, from: &str) -> Lyrics {
+pub(crate) fn made(sync: &str, lines: Vec<LyricLine>, from: &str) -> Lyrics {
     let is_rtl = lines
         .iter()
         .flat_map(|l| l.words.chars())
@@ -201,6 +203,7 @@ fn made(sync: &str, lines: Vec<LyricLine>, from: &str) -> Lyrics {
         provider_display_name: Some(from.into()),
         language: None,
         is_rtl,
+        translations: Vec::new(),
     }
 }
 fn untimed(text: &str, from: &str) -> Option<Lyrics> {
@@ -276,7 +279,7 @@ fn choose(found: &Value, song: &Song, ours: Option<&Lyrics>) -> Option<Lyrics> {
         .find_map(|(_, v)| untimed(&field(v, "plainLyrics"), "LRCLIB"))
 }
 
-async fn json(request: reqwest::RequestBuilder) -> Option<Value> {
+pub(crate) async fn json(request: reqwest::RequestBuilder) -> Option<Value> {
     let answer = request.send().await.ok()?.error_for_status().ok()?;
     let bytes = answer.bytes().await.ok().filter(|b| b.len() <= LIMIT * 4)?;
     serde_json::from_slice(&bytes).ok()
@@ -354,10 +357,10 @@ pub async fn load(
         _ if local => return Err(nothing()),
         _ => return load_lyrics(api, uri).await,
     };
-    // Both are asked at once, so nobody waits for one after the other.
+    // All are asked at once, so nobody waits for one after the other.
     let asked = tokio::spawn({
-        let (net, song) = (net.clone(), song.clone());
-        async move { ask(&net, &song).await }
+        let (net, song, uri) = (net.clone(), song.clone(), uri.to_owned());
+        async move { tokio::join!(ask(&net, &song), ask_amll(&net, &uri)) }
     });
     let stop = asked.abort_handle();
     let ours = if local { Err(nothing()) } else { load_lyrics(api, uri).await };
@@ -368,13 +371,32 @@ pub async fn load(
     }
     // With lines at hand the exact words are a bonus that may not take long.
     let patience = Duration::from_millis(if ours.is_ok() { 2_500 } else { 10_000 });
-    let found = tokio::time::timeout(patience, asked).await.ok().and_then(|r| r.ok()).flatten();
+    let until = tokio::time::Instant::now() + patience;
+    let found = tokio::time::timeout_at(until, asked).await.ok().and_then(|r| r.ok());
     stop.abort();
-    let better = found.and_then(|v| choose(&v, &song, ours.as_ref().ok()));
+    let (lrclib, amll) = found.unwrap_or_default();
+    let known = ours.as_ref().ok();
+    let better = amll.filter(|l| fits(l, known)).or_else(|| lrclib.and_then(|v| choose(&v, &song, known)));
+    if let Some(l) = better.as_ref().filter(|l| by_word(&l.lines)) {
+        return Ok(l.clone());
+    }
+    // Only a song whose words have no time yet is worth another question. What it answers has to agree with
+    // the lines that are there.
+    let words = tokio::time::timeout_at(until, ask_netease(&net, &song)).await.ok().flatten();
+    if let Some(l) = words.filter(|l| fits(l, better.as_ref().or(known))) {
+        return Ok(l);
+    }
     match (ours, better) {
         (_, Some(l)) => Ok(l),
         (Ok(l), None) => Ok(l),
         (Err(e), None) => ask_ovh(&net, &song).await.ok_or(e),
+    }
+}
+/// Whether timed lyrics are better than the ones at hand and belong to the same recording.
+fn fits(new: &Lyrics, known: Option<&Lyrics>) -> bool {
+    match known.filter(|l| l.sync_type != "UNSYNCED" && timed(&l.lines)) {
+        Some(k) => by_word(&new.lines) && together(&k.lines, &new.lines),
+        None => timed(&new.lines),
     }
 }
 fn nothing() -> SpotifyError {

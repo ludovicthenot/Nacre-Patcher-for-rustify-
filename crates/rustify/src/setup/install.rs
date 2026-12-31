@@ -101,14 +101,14 @@ pub fn sync_version(exe: &Path) -> bool {
     true
 }
 
-pub(super) struct Apartment;
+pub(crate) struct Apartment;
 impl Drop for Apartment {
     fn drop(&mut self) {
         unsafe { CoUninitialize() }
     }
 }
 
-pub(super) fn apartment() -> Result<Apartment> {
+pub(crate) fn apartment() -> Result<Apartment> {
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
     Ok(Apartment)
 }
@@ -129,10 +129,11 @@ fn link_target(path: &Path) -> Result<PathBuf> {
 pub fn show_icon(exe: &Path, own: &Path, file: Option<&Path>) -> Result<()> {
     let _apt = apartment()?;
     let pinned = folder(&FOLDERID_RoamingAppData).map(|p| p.join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"));
+    let mut changed = false;
     for dir in [folder(&FOLDERID_Programs), folder(&FOLDERID_Desktop), pinned].into_iter().flatten() {
         for link in fs::read_dir(dir).into_iter().flatten().flatten().map(|f| f.path()) {
             if link.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
-                let _ = dress(&link, exe, own, file);
+                changed |= dress(&link, exe, own, file).unwrap_or(false);
             }
         }
     }
@@ -143,11 +144,15 @@ pub fn show_icon(exe: &Path, own: &Path, file: Option<&Path>) -> Result<()> {
             key.set_string("DisplayIcon", icon)?;
         }
     }
+    if changed {
+        // The taskbar and the Start menu do not always hear of a single shortcut.
+        unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSHNOWAIT, None, None) }
+    }
     Ok(())
 }
 
 /// [`show_icon`] for one shortcut. Returns whether it was changed.
-fn dress(path: &Path, exe: &Path, own: &Path, file: Option<&Path>) -> Result<bool> {
+pub(crate) fn dress(path: &Path, exe: &Path, own: &Path, file: Option<&Path>) -> Result<bool> {
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         let stored: IPersistFile = link.cast()?;
@@ -188,7 +193,7 @@ fn take_dead_link(path: &Path) -> Result<Option<Vec<u8>>> {
     Ok(Some(link))
 }
 
-pub(super) fn shortcut(path: &Path, exe: &Path, create: bool) -> Result<bool> {
+pub(crate) fn shortcut(path: &Path, exe: &Path, create: bool) -> Result<bool> {
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         let file: IPersistFile = link.cast()?;

@@ -1,7 +1,9 @@
 //! The tour after the launcher has put Nacre Patcher in: a ring of
 //! mother-of-pearl goes from one thing to the next and a card says what it
 //! does. At the end the launcher deletes itself. Whoever had Nacre Patcher
-//! before gets a short one with nothing but the news.
+//! before gets a card with the news instead.
+mod bang;
+mod letter;
 use super::*;
 use look::smooth;
 use meter::{pearl, MINT, PEARL, ROSE, SKY};
@@ -12,8 +14,6 @@ const CARD: f32 = 392.;
 const DOT: f32 = 15.;
 /// How long a theme and a bar stay in their picture, in seconds.
 const SHOWN: f32 = 2.6;
-/// The bars from here on are new in this version.
-const NEW_BARS: usize = meter::BLOSSOM;
 /// Megabytes in the RAM without Nacre Patcher and with it, on the same Rustify
 /// after the same walk through 150 covers. Measured, so measure again before
 /// changing them.
@@ -55,6 +55,7 @@ impl Marks {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Stop {
+    Letter,
     Hello,
     Rustify,
     Places,
@@ -63,7 +64,6 @@ enum Stop {
     Cover,
     Panes,
     Themes,
-    Bars,
     Dock,
     Light,
     Nacre,
@@ -74,8 +74,8 @@ const FIRST: [Stop; 12] = {
     use Stop::*;
     [Hello, Rustify, Places, Search, Bar, Cover, Panes, Themes, Dock, Light, Nacre, End]
 };
-/// Only what is new, for somebody who knows the way.
-const NEWS: [Stop; 6] = [Stop::Hello, Stop::Rustify, Stop::Themes, Stop::Bars, Stop::Light, Stop::End];
+/// Only what is new, for somebody who knows the way. Mostly that is the first card alone.
+const NEWS: [Stop; 3] = [Stop::Letter, Stop::Rustify, Stop::End];
 
 #[derive(Default)]
 pub struct Tour {
@@ -89,6 +89,14 @@ pub struct Tour {
     news: bool,
     /// Whether it speaks of the new Rustify.
     rustify: bool,
+    /// The new year, while it is one to wish for.
+    pub year: Option<i64>,
+    /// When the shell of the card with the news was pressed.
+    shot: Option<f64>,
+    /// When the pearls went up, and how that sounds.
+    fire: Option<f64>,
+    sound: Option<bang::Sound>,
+    song: letter::Song,
     /// The launcher that brought the patch, deleted at the end.
     launcher: Option<PathBuf>,
     /// Its answer on the way, and then what became of it.
@@ -99,9 +107,11 @@ pub struct Tour {
 impl Tour {
     fn stops(&self) -> impl Iterator<Item = Stop> {
         let (all, rustify) = (if self.news { &NEWS[..] } else { &FIRST[..] }, self.rustify);
+        let end = !self.news || rustify || self.launcher.is_some();
         all.iter().copied().filter(move |s| match s {
             Stop::Dock => dock::POSSIBLE,
             Stop::Rustify => rustify,
+            Stop::End => end,
             // The small player of that look has a plain line.
             Stop::Bar => !css::apple(),
             _ => true,
@@ -137,6 +147,10 @@ impl Desk {
         if self.v.tour.is_some() || self.v.welcome.is_none() {
             return;
         }
+        // By the time the card opens, the song that goes with it is known.
+        if self.v.welcome.as_ref().is_some_and(|w| w.again) && letter::new_year(letter::today()).is_some() {
+            self.most_played(letter::REACH);
+        }
         let calm = matches!(self.route, Route::Home(_))
             && self.pages.contains_key(&self.route)
             && self.v.loading_done.is_none()
@@ -155,21 +169,22 @@ impl Desk {
     pub fn start_tour(&mut self, launcher: Option<PathBuf>, news: bool) {
         self.v.expanded = false;
         self.v.pane = Pane::None;
-        let rustify = news || self.v.rustify_new;
-        self.v.tour = Some(Tour { launcher, news, rustify, ..Default::default() });
+        self.v.tour_at = None;
+        let (rustify, year) = (self.v.rustify_new, letter::new_year(letter::today()));
+        self.v.tour = Some(Tour { launcher, news, rustify, year, ..Default::default() });
     }
 
     /// What the tour points at, and where the corner of the ring comes from.
     fn mark(&self, stop: Stop) -> Option<Rect> {
         let m = &self.v.marks;
         match stop {
-            Stop::Hello | Stop::Rustify | Stop::Light | Stop::End => None,
+            Stop::Letter | Stop::Hello | Stop::Rustify | Stop::Light | Stop::End => None,
             Stop::Places => m.places,
             Stop::Search => Some(self.v.search_rect),
-            Stop::Bar | Stop::Bars => m.bar,
+            Stop::Bar => m.bar,
             // Without a way of their own they are switched on where Nacre is.
             Stop::Themes => m.themes.or(m.nacre),
-            Stop::Cover => Some(self.v.bar_cover),
+            Stop::Cover => Some(self.cover_home()),
             Stop::Panes => m.panes,
             Stop::Dock => self.v.player_more,
             Stop::Nacre => m.nacre,
@@ -181,7 +196,10 @@ impl Desk {
         let now = ctx.time;
         self.tour_wanted(now);
         let Some(mut tour) = self.v.tour.take() else { return };
-        ctx.request_repaint_after(Duration::from_millis(33));
+        // The card with the news asks for what it needs itself.
+        if tour.stop() != Stop::Letter || tour.leaving.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(33));
+        }
         let still = ctx.theme.reduce_motion || self.extra.reduce;
         let first = tour.began.is_none();
         let began = *tour.began.get_or_insert(now);
@@ -194,6 +212,7 @@ impl Desk {
             if t <= 0.001 {
                 // The next start is an ordinary one.
                 nacre::forget_welcome();
+                self.v.wish.clear(ctx);
                 if std::mem::take(&mut self.v.rustify_new) {
                     updater::News::told()
                 }
@@ -265,7 +284,11 @@ impl Desk {
             p.stroke(hole.expand(1.5), corner + 1.5, 1.6, PEARL.fade(a));
         }
         drop(p);
-        self.tour_card(ctx, &mut tour, stop, goal, mark.is_some(), t, age, still);
+        if stop == Stop::Letter {
+            self.letter(ctx, &mut tour, t, age, still)
+        } else {
+            self.tour_card(ctx, &mut tour, stop, goal, mark.is_some(), t, age, still)
+        }
         self.v.tour = Some(tour);
     }
 
@@ -293,11 +316,10 @@ impl Desk {
     fn tour_card(&mut self, ctx: &mut Context, tour: &mut Tour, stop: Stop, goal: Rect, marked: bool, t: f32, age: f32, still: bool) {
         let now = ctx.time;
         let screen = ctx.screen;
-        let hello = tf("Nacre {version} is here", &[("version", nacre::VERSION)]);
         let rustify = tf("Now on Rustify {version}", &[("version", updater::CURRENT_VERSION)]);
         let search = self.extra.shortcuts.label(shortcuts::Action::Search);
         let (title, about) = match stop {
-            Stop::Hello if tour.news => (hello.as_str(), tr("You know your way around, so this is only what’s new.")),
+            Stop::Letter => return,
             Stop::Hello => (
                 tr("Welcome to Nacre"),
                 tr("Rustify plays your Spotify in a small, fast app. Nacre adds motion, designs and a dock of its own. This tour shows you what is where."),
@@ -316,10 +338,9 @@ impl Desk {
                 tr("Lyrics light up word by word. The queue shows the songs that follow, and you can change their order."),
             ),
             Stop::Themes => (
-                if tour.news { tr("Seven new themes") } else { tr("Themes, if you like") },
+                tr("Themes, if you like"),
                 tr("Seven come with Nacre, each with a layout of its own. Switch them on or off here, or later on the page of Nacre Patcher."),
             ),
-            Stop::Bars => (tr("Seven new bars"), tr("There are 33 now, and all of them move with the music. Pick yours on the page of Nacre Patcher.")),
             Stop::Light => (tr("Light on your PC"), tr("Nacre clears away what you haven’t used for a while and stops drawing when nobody looks.")),
             Stop::Dock => (
                 "Nacre Dock",
@@ -342,8 +363,8 @@ impl Desk {
                 },
             ),
         };
-        let keys = dock::KEYS.get(self.extra.dock.keys).map_or(dock::KEYS[0].0, |k| k.0);
-        let about = about.replace("{keys}", if stop == Stop::Search { &search } else { keys });
+        let keys = self.extra.dock.shortcut().map_or_else(|| dock::keys::USUAL.to_owned(), |k| k.caps().join("+"));
+        let about = about.replace("{keys}", if stop == Stop::Search { &search } else { &keys });
         let w = CARD.min(screen.width() - 32.);
         let pad = 24.;
         let style = TextStyle::new(15.).wrap(w - 2. * pad);
@@ -356,7 +377,6 @@ impl Desk {
             Stop::Dock => 58.,
             Stop::Rustify => 14. + ((most - 14.) / 48.).floor().clamp(2., RUSTIFY.len() as f32) * 48.,
             Stop::Themes => (14. + (w - 2. * pad) * 0.6 + 58.).min(most),
-            Stop::Bars => 14. + 104.,
             Stop::Light => 14. + 212f32.min(most - 14.),
             Stop::End if tour.launcher.is_some() => 66.,
             _ => 0.,
@@ -433,7 +453,6 @@ impl Desk {
                         self.switch_themes(ui.ctx, !on);
                     }
                 }
-                Stop::Bars => self.new_bars(ui, slot, age),
                 Stop::Rustify => {
                     for (n, (icon, name, what)) in RUSTIFY.into_iter().take((slot.height() / 48.).round() as usize).enumerate() {
                         let t = if still { 1. } else { smooth((age - 0.16 - 0.07 * n as f32) / 0.42) };
@@ -528,15 +547,6 @@ impl Desk {
         if !still {
             ui.ctx.request_repaint();
         }
-    }
-    /// The bars that came with this version. One turns into the next.
-    fn new_bars(&mut self, ui: &mut Ui, a: Rect, age: f32) {
-        let names = meter::names();
-        let shape = NEW_BARS + (age / SHOWN) as usize % (names.len() - NEW_BARS);
-        ui.painter().fill(a, look::TILE, Color::white(0.05));
-        center(ui, sub(a, 0., a.height() - 30., a.width(), 20.), names[shape], 13., Weight::Medium, MUTED);
-        self.try_bar(ui, "tour-bar", rect(a.left() + 40., a.top() + 46., a.width() - 80., 3.8), a, shape, false);
-        ui.ctx.request_repaint();
     }
 }
 

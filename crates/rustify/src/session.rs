@@ -285,6 +285,36 @@ fn usual_sort(liked: bool) -> PlaylistSortSetting {
     if liked { PlaylistSortSetting::new(PlaylistSort::Added) } else { PlaylistSortSetting::default() }
 }
 impl Desk {
+    /// A hidden window has let go of every picture on the graphics card. What kept one makes it again the
+    /// next time it is drawn. Whoever keeps an [`ImageId`] has to be named here.
+    pub fn sleep(&mut self, ctx: &mut Context) {
+        self.movie.release_video(ctx);
+        self.v.mini_artwork.clear(ctx);
+        self.art.sleep();
+        (self.v.mark, self.v.emblem, self.v.wish) = Default::default();
+        self.v.app_icons = None;
+        self.v.cursor.lose();
+        self.v.weather = None;
+        self.picture = Default::default();
+        self.v.hero_stand = None;
+        if let Some(w) = &mut self.v.watcher {
+            w.lose()
+        }
+        if let Some(s) = &mut self.v.studio {
+            s.lose()
+        }
+    }
+    /// The window is back. These have what they need at hand, and nothing would ask for them.
+    pub fn awake(&mut self, ctx: &mut Context) {
+        self.v.cursor.find(ctx);
+        if let Some(s) = &mut self.v.card {
+            s.find(ctx)
+        }
+        if let Some(w) = &mut self.v.wrapped {
+            w.find(ctx)
+        }
+    }
+
     pub fn playlist_sort_for(&self, uri: &str, liked: bool) -> PlaylistSortSetting {
         if css::spotify() && self.mixes(uri) {
             return PlaylistSortSetting::new(PlaylistSort::Custom);
@@ -562,7 +592,7 @@ impl Desk {
         if !cfg!(debug_assertions) && user_data::OWN_NAME.is_none() {
             d.updater.check(false);
             #[cfg(windows)]
-            d.fresh.check(false)
+            d.fresh.check(false, None)
         }
         d
     }
@@ -693,6 +723,7 @@ impl Desk {
         // Signing out stops playback but keeps the listening position for the
         // same account, just like closing and reopening the app.
         self.save();
+        self.last_song();
         self.connect.close();
         self.player.stop();
         // It would go on with the old login and the old proxy, and nobody would save its result.
@@ -714,7 +745,7 @@ impl Desk {
         }
     }
     pub fn reload(&mut self, r: Route) {
-        if matches!(r, Route::Themes | Route::Theme(_) | Route::Nacre | Route::Bars | Route::Studio) {
+        if matches!(r, Route::Themes | Route::Theme(_) | Route::Nacre | Route::Stats | Route::Bars | Route::Studio) {
             return;
         }
         if r == Route::Settings {
@@ -909,9 +940,9 @@ impl Desk {
             self.v.library_plays.remove(&r);
             self.v.found[2] = None
         }
-        // The way back from there leads to the cards.
-        if matches!(r, Route::Theme(_)) {
-            self.themes.adjusting = false
+        // The way back from there leads to the cards, which are with the colors for a color theme.
+        if let Route::Theme(id) = &r {
+            self.themes.tab = if self.themes.find(id).is_some_and(|t| t.is_colors()) { themes::Tab::Mine } else { themes::Tab::Shop }
         }
         self.ensure(&r);
         self.route = r;
@@ -930,7 +961,7 @@ impl Desk {
     /// of the sidebar item (`1.0` from below, `-1.0` from above).
     pub fn navigate_side(&mut self, r: Route, index: usize) {
         if r == Route::Themes {
-            self.themes.from_top |= std::mem::take(&mut self.themes.adjusting)
+            self.themes.from_top |= std::mem::take(&mut self.themes.tab) != themes::Tab::Shop
         }
         if r == self.route {
             self.v.next_transition = None;
@@ -2123,6 +2154,7 @@ impl Desk {
         self.touch_library();
         self.remember_played();
         self.remember_heard();
+        self.listen();
         self.dj_tick(ctx);
         self.friends_tick(ctx);
         self.sleep_poll(Some(ctx));
@@ -2407,7 +2439,7 @@ impl Desk {
                     Some(Icon::Warning),
                     tr("This image can't be read. Try a PNG, JPG, WebP or SVG."),
                 ),
-                Event::DockPicture(ok) => self.take_dock_picture(ctx, ok),
+                Event::DockPicture(name) => self.take_dock_picture(ctx, name),
                 Event::DockFont(name) => self.take_dock_font(ctx, name),
                 Event::Scanned(ok) => {
                     self.v.scanning = false;
@@ -2431,6 +2463,11 @@ impl Desk {
                         ctx.toast(Some(Icon::Warning), tr("Couldn’t access the audio cache"))
                     }
                 }
+                Event::Concerts(artist, all) => self.concerts_arrived(ctx, artist, all),
+                Event::Evening(uri, found) => self.evening_arrived(ctx, uri, found),
+                Event::Invited(uri, link) => self.invited(ctx, uri, link),
+                Event::Joined(uri, ok) => self.joined(ctx, uri, ok),
+                Event::Parted(uri, who, ok) => self.parted(ctx, uri, who, ok),
                 Event::ArtistYear(uri, year) => {
                     self.v.artist_years.insert(uri, year);
                 }
@@ -2466,6 +2503,20 @@ impl Desk {
                         }
                     }
                 }
+                Event::DeepL(said) => self.deepl_said(ctx, said),
+                Event::Said(key, found) => self.said_arrived(ctx, key, found),
+                Event::Ledger(all) => {
+                    (self.v.stats.loading, self.v.stats.ledger, self.v.stats.digest) = (false, Some(all), None);
+                    ctx.request_repaint()
+                }
+                Event::Past(found) => self.history_arrived(ctx, found),
+                Event::Dressed(songs) => self.dressed(ctx, songs),
+                Event::Tops(reach, found) => {
+                    self.v.stats.account.tops.insert(reach, found);
+                    ctx.request_repaint()
+                }
+                Event::Shot(shot) => self.shot_arrived(ctx, shot),
+                Event::Card(way, done) => self.card_done(ctx, way, done),
                 Event::Readings(uri, found) => {
                     self.v.readings.insert(uri, Some(Arc::new(found)));
                     ctx.request_repaint()
@@ -2633,7 +2684,8 @@ impl Desk {
         }
         let can_canvas =
             cfg!(windows) && uri.starts_with("spotify:track:") && !ctx.software_renderer();
-        let panel = (self.v.pane == Pane::Details || self.v.expanded)
+        // The panel next to the page shows the cover, so only the big player needs it.
+        let panel = self.v.expanded
             && !ctx.software_renderer()
             && !uri.is_empty();
         // Look up Canvas metadata as soon as a track starts, so opening Now Playing does not
@@ -2648,7 +2700,7 @@ impl Desk {
             let token = self.movie.next_token();
             self.movie.meta_task = Some(self.jobs.canvas_meta(uri.to_owned(), token));
         }
-        let visible = panel && (self.v.pane == Pane::Details || self.v.stage.mode == 0);
+        let visible = panel && self.v.stage.mode == 0;
         if !visible || !self.extra.canvas {
             // Let the closing animation finish and avoid decoding again on a quick reopen.
             if !self.extra.canvas || ctx.time - self.movie.last_visible > 1. {

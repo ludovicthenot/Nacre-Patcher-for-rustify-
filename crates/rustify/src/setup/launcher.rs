@@ -693,7 +693,7 @@ fn launcher_screens() {
     crate::i18n::set(crate::i18n::Language::from_locale(&std::env::var("RUSTIFY_SHOTS_LANG").unwrap_or_default()));
     let base = patch::BASE;
     for (name, found) in [
-        ("film", Some(found(base, Some("1.10.0")))),
+        ("film", Some(found(base, Some("2.0.2")))),
         ("missing", None),
         ("older", Some(found("0.1.8", None))),
         ("same", Some(found(base, None))),

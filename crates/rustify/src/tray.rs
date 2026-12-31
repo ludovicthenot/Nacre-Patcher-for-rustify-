@@ -896,12 +896,13 @@ mod imp {
 }
 
 #[cfg(windows)]
+mod menu;
+#[cfg(windows)]
 pub(crate) mod thumbnail;
 
 #[cfg(windows)]
 mod imp {
-    use super::{thumbnail, Command};
-    use crate::i18n::tr;
+    use super::{menu, thumbnail, Command};
     use rust_glass::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use rust_glass::winit::window::Window;
     use std::cell::RefCell;
@@ -919,12 +920,10 @@ mod imp {
                     NOTIFYICONDATAW,
                 },
                 WindowsAndMessaging::{
-                    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, KillTimer, LoadIconW,
-                    PostMessageW, RegisterWindowMessageW, SendMessageTimeoutW, SendMessageW,
-                    SetForegroundWindow, SetTimer, TrackPopupMenu, HICON, ICON_SMALL, IDI_APPLICATION,
-                    MF_SEPARATOR, MF_STRING, SMTO_ABORTIFHUNG, TPM_BOTTOMALIGN, TPM_RETURNCMD,
-                    TPM_RIGHTBUTTON, WM_CLOSE, WM_COMMAND, WM_GETICON, WM_LBUTTONDBLCLK,
-                    WM_LBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP, WM_TIMER,
+                    GetCursorPos, KillTimer, LoadIconW, PostMessageW, RegisterWindowMessageW,
+                    SendMessageTimeoutW, SendMessageW, SetTimer, HICON, ICON_SMALL, IDI_APPLICATION,
+                    SMTO_ABORTIFHUNG, WM_CLOSE, WM_COMMAND, WM_GETICON, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
+                    WM_NCDESTROY, WM_RBUTTONUP, WM_TIMER,
                 },
             },
         },
@@ -1026,76 +1025,24 @@ mod imp {
         push(Command::Hide);
     }
 
-    fn menu_separator(menu: windows::Win32::UI::WindowsAndMessaging::HMENU) {
-        let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
+    /// What the tip says about the song: the name of the app comes first in it.
+    fn song() -> String {
+        let tip = TIP.lock().map(|s| s.clone()).unwrap_or_default();
+        tip.strip_prefix("Rustify — ").unwrap_or_default().to_owned()
     }
 
-    fn menu_item(menu: windows::Win32::UI::WindowsAndMessaging::HMENU, id: usize, label: &str) {
-        let text = wide(label);
-        let _ = unsafe { AppendMenuW(menu, MF_STRING, id, PCWSTR(text.as_ptr())) };
-    }
-
-    fn popup(raw: isize) {
-        let w = hwnd(raw);
-        let Ok(menu) = (unsafe { CreatePopupMenu() }) else {
-            return;
-        };
-        let visible = shown();
-        menu_item(
-            menu,
-            1,
-            if visible {
-                tr("Hide Rustify")
-            } else {
-                tr("Show Rustify")
-            },
-        );
-        menu_separator(menu);
-        menu_item(
-            menu,
-            2,
-            if PLAYING.load(Ordering::Relaxed) {
-                tr("Pause")
-            } else {
-                tr("Play")
-            },
-        );
-        menu_item(menu, 3, tr("Next track"));
-        menu_item(menu, 4, tr("Previous track"));
-        menu_separator(menu);
-        menu_item(menu, 5, tr("Quit Rustify"));
+    fn popup() {
         let mut point = POINT::default();
         let _ = unsafe { GetCursorPos(&mut point) };
-        unsafe {
-            let _ = SetForegroundWindow(w);
-        }
-        let command = unsafe {
-            TrackPopupMenu(
-                menu,
-                TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_BOTTOMALIGN,
-                point.x,
-                point.y,
-                None,
-                w,
-                None,
-            )
-        };
-        let _ = unsafe { DestroyMenu(menu) };
-        let _ = unsafe { PostMessageW(Some(w), WM_NULL, WPARAM(0), LPARAM(0)) };
-        match command.0 as usize {
-            1 => {
-                if visible {
-                    hide_window();
-                } else {
-                    show_window();
-                }
-            }
-            2 => push(Command::Toggle),
-            3 => push(Command::Next),
-            4 => push(Command::Previous),
-            5 => quit(raw),
-            _ => {}
-        }
+        let face = menu::Face { song: song(), playing: PLAYING.load(Ordering::Relaxed), shown: shown(), over: None, down: false };
+        menu::open((point.x, point.y), face, |pick| match pick {
+            menu::Pick::Window if shown() => hide_window(),
+            menu::Pick::Window => show_window(),
+            menu::Pick::Toggle => push(Command::Toggle),
+            menu::Pick::Next => push(Command::Next),
+            menu::Pick::Previous => push(Command::Previous),
+            menu::Pick::Quit => quit(HWND_RAW.load(Ordering::Relaxed)),
+        });
     }
 
     pub fn push(command: Command) {
@@ -1143,7 +1090,7 @@ mod imp {
         if msg == CALLBACK && wp.0 as u32 == TRAY_ID {
             match lp.0 as u32 {
                 WM_LBUTTONUP | WM_LBUTTONDBLCLK => show_window(),
-                WM_RBUTTONUP => popup(window.0 as isize),
+                WM_RBUTTONUP => popup(),
                 _ => {}
             }
             return LRESULT(0);
@@ -1217,6 +1164,7 @@ mod imp {
         if changed {
             refresh_icon()
         }
+        menu::update(|face| (face.song, face.playing) = (song(), playing));
     }
 
     pub fn refresh_icon() {
@@ -1261,6 +1209,7 @@ mod imp {
     }
 
     pub fn shutdown() {
+        menu::close();
         thumbnail::reset();
         if ACTIVE.swap(false, Ordering::Relaxed) {
             let data = icon_data();

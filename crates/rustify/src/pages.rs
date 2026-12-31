@@ -89,7 +89,7 @@ impl<'a> Head<'a> {
                 h.own = !h.liked && l.owner == "You";
                 h.saves = (!h.liked && !h.own).then_some(LibraryKind::Playlist);
                 h.download = Some(&l.uri);
-                h.rows.own = h.own.then_some(l);
+                h.rows.own = (h.own || !h.liked && l.shared).then_some(l);
                 h.text = strip_html(&l.description);
                 if h.saves.is_some() && readable(&l.owner) && l.owner != "Unknown" {
                     h.owner = &l.owner;
@@ -281,6 +281,11 @@ pub fn shelf_title(shelf: ArtistShelf, name: &str) -> String {
     }
 }
 
+/// Whether the photo of that page is in its middle. It appears right there and does not cross the window.
+fn in_the_middle(route: &Route) -> bool {
+    route.uri().starts_with("spotify:artist:") || matches!(route, Route::User(_)) && !css::spotify()
+}
+
 impl Desk {
     pub fn page(&mut self, ui: &mut Ui, route: &Route, p: Option<&Page>) {
         if let Some(place) = apple::Place::of(route).filter(|_| css::apple()) {
@@ -292,6 +297,7 @@ impl Desk {
             (Route::Themes, _) => self.themes_page(ui),
             (Route::Theme(id), _) => self.theme_page(ui, id),
             (Route::Nacre, _) => self.nacre(ui),
+            (Route::Stats, _) => self.stats(ui),
             (Route::Bars, _) => self.bar_gallery(ui),
             (Route::Studio, _) => self.dock_studio(ui),
             (Route::Home(id), _) => self.home(ui, route, id, p),
@@ -311,7 +317,7 @@ impl Desk {
                 _ => (),
             },
         };
-        if matches!(route, Route::Settings | Route::Nacre) {
+        if matches!(route, Route::Settings | Route::Nacre | Route::Stats) {
             return ui.with_max_width(TEXT, draw);
         }
         let most = if covers { f32::MAX } else if matches!(p, Some(Page::Episode(_))) { TEXT } else { PAGE };
@@ -453,6 +459,11 @@ impl Desk {
                 }
                 self.v.search_list = None;
             }
+            // Another part of this page begins where its head stays.
+            if let Some((up, glide)) = self.v.studio.as_mut().map(|s| (std::mem::take(&mut s.jump), std::mem::take(&mut s.glide))).filter(|j| j.0 != 0. && *route == Route::Studio) {
+                let to = vec2(0., scroll_offset(ui, "page").y - up);
+                if up > 0. && !glide { set_scroll_offset(ui, "page", to) } else { rust_glass::widgets::scroll::scroll_to(ui, "page", to) }
+            }
             if *route == Route::Themes && std::mem::take(&mut self.themes.from_top) {
                 set_scroll_offset(ui, "page", Vec2::ZERO)
             }
@@ -553,6 +564,10 @@ impl Desk {
         if let (Page::Artist(a), true) = (p, css::apple()) {
             return self.artist_apple(ui, a, &h);
         }
+        if let Page::Artist(a) = p {
+            self.arena(ui, a, &h);
+            return self.arena_body(ui, a, h);
+        }
         self.head(ui, &h, order.as_deref());
         ui.space(if css::apple() { 20. } else { 12. });
         // A playlist has its description in the head there.
@@ -579,22 +594,6 @@ impl Desk {
                     self.show_facts(ui, &s.show)
                 }
                 self.episodes(ui, s, tracks)
-            }
-            Page::Artist(a) => {
-                if !h.rows.tracks.is_empty() {
-                    section_title(ui, tr("Popular"));
-                    self.some_rows(ui, h.rows, 5)
-                }
-                self.shelf_strip(ui, "Albums", &a.albums);
-                self.shelf_strip(ui, "Singles & EPs", &a.singles);
-                self.shelf_strip(ui, "Compilations", &a.compilations);
-                let bio = strip_html(&a.bio);
-                if !bio.is_empty() {
-                    ui.space(24.);
-                    section_title(ui, tr("About"));
-                    ui.space(4.);
-                    self.blurb(ui, "bio", &bio, 5)
-                }
             }
             _ if h.rows.tracks.is_empty() => {
                 let action = own.then_some((tr("Find songs"), Icon::Search));
@@ -994,6 +993,11 @@ impl Desk {
         if icon(ui, "more", mid(x, side, side), Icon::Ellipsis, tr("More options"), false) {
             self.popup(ui.ctx, Menu::Details(uri.into(), name.into(), h.own))
         }
+        // Who fills it, where that is more than one person. The others are invited from the menu.
+        if self.at_table(uri) && a.width() >= x + side + 130. {
+            x += side + 14.;
+            return x + self.table_faces(ui, vec2(a.left() + x, a.center().y), (uri, name), 30.);
+        }
         x + side
     }
     /// Where the choice of an order goes: to the end of the line of buttons above, `spare` before
@@ -1027,7 +1031,7 @@ impl Desk {
         }
     }
     /// The first rows, and the rest in place when asked for.
-    fn some_rows(&mut self, ui: &mut Ui, list: Rows, few: usize) {
+    pub fn some_rows(&mut self, ui: &mut Ui, list: Rows, few: usize) {
         let (all, key) = (list.tracks.len(), format!("{:?}", self.route));
         let open = self.v.opened.contains(&key);
         let art = ui.available_width() >= TIGHT;
@@ -1623,46 +1627,16 @@ impl Desk {
         })
     }
     fn user(&mut self, ui: &mut Ui, route: &Route, p: &UserProfileView) {
-        if css::spotify() {
-            return self.spotify_user(ui, route, p);
-        }
         ui.spacing = 0.;
         let name = [&p.display_name, &p.username].into_iter().find(|n| !n.is_empty()).map_or(tr("Listener"), String::as_str);
-        let (b, z, line) = self.small_head(ui, (&p.image, true, Icon::User), tr("Profile"), name, (30., 22.));
-        let w = b.width();
-        let lists = p.total_public_playlists.max(p.public_playlists.len() as u64);
-        let people = [i18n::tn("{count} Follower", "{count} Followers", p.followers), i18n::tn("{count} Following|one", "{count} Following", p.following)].join(", ");
-        let lists = i18n::tn("{count} Public Playlist", "{count} Public Playlists", lists);
-        let facts = format!("{people}, {lists}");
-        let mut about: Vec<&str> = [&p.pronouns, &p.location].into_iter().map(String::as_str).filter(|s| !s.is_empty()).collect();
-        // What does not fit on the first line goes to the second one.
-        let fits = ui.ctx.measure(&facts, 14., Weight::Regular).x <= w;
-        if !fits {
-            about.insert(0, &lists)
-        }
-        text_snug(ui, sub(b, 0., line, w, 20.), if fits { &facts } else { &people }, 14., Weight::Regular, MUTED);
-        text(ui, sub(b, 0., line + 20., w, 20.), &about.join(", "), 14., Weight::Regular, MUTED);
-        let uname = if !p.username.is_empty() {
-            p.username.clone()
-        } else {
-            route.uri().strip_prefix("spotify:user:").unwrap_or(route.uri()).to_string()
-        };
-        self.user_buttons(ui, vec2(b.left(), b.top() + z - 42.), route, p);
-        let _ = uname;
+        self.circle_head(ui, route, p, name);
         let bio = strip_html(&p.bio);
         if !bio.is_empty() {
             ui.space(12.);
             self.blurb(ui, "bio", &bio, 3)
         }
-        if !p.top_artists.is_empty() {
-            self.shelf_strip_with(
-                ui,
-                tr("Top artists this month"),
-                Some(tr("Only visible to you")),
-                &p.top_artists,
-            );
-        }
-        self.top_songs(ui, &p.top_tracks);
+        self.circle_month(ui, p);
+        ui.space(10.);
         for (label, cards) in [("Public Playlists", &p.public_playlists), ("Recently played artists", &p.recent_artists), ("Followers", &p.followers_list), ("Following", &p.following_list)] {
             if !cards.is_empty() {
                 self.shelf_strip_with(ui, tr(label), None, cards);
@@ -1674,13 +1648,14 @@ impl Desk {
     }
 
     /// What can be done with a listener: change it if it is one's own page, or follow it.
-    fn user_buttons(&mut self, ui: &mut Ui, at: Vec2, route: &Route, p: &UserProfileView) {
+    pub fn user_buttons(&mut self, ui: &mut Ui, a: Rect, route: &Route, p: &UserProfileView) {
         if self.my_page().is_some() {
-            self.my_buttons(ui, at, p)
+            self.my_buttons(ui, a, p)
         } else if !p.is_current_user {
             let on = p.is_following;
             let label = if on { tr("Following|done") } else { tr("Follow") };
             let size = button_width(ui, label, 14., 51., 126.);
+            let at = vec2(a.center().x - (size + 46.) * 0.5, a.top() - 1.);
             if pill(ui, "follow", rect(at.x, at.y + 2., size, 36.), label, Some(if on { Icon::Check } else { Icon::Plus }), false) {
                 let uri = match route {
                     Route::User(u) if p.uri.is_empty() => u.clone(),
@@ -1704,25 +1679,12 @@ impl Desk {
     }
 
     /// The page of the person who is signed in, while it is the one on screen.
-    fn my_page(&self) -> Option<UserProfileView> {
+    pub fn my_page(&self) -> Option<UserProfileView> {
         let Route::User(uri) = &self.route else { return None };
         match self.pages.get(&self.route)?.as_ref() {
             Page::User(p) if !self.v.rendering_old && (p.is_current_user || self.my_uri() == Some(uri)) => Some(p.clone()),
             _ => None,
         }
-    }
-    /// What you played most this month. Only you see it.
-    fn top_songs(&mut self, ui: &mut Ui, tracks: &[Track]) {
-        if tracks.is_empty() {
-            return;
-        }
-        let name = tr("Top tracks this month");
-        ui.space(20.);
-        section_title(ui, name);
-        let a = row(ui, 20.);
-        text(ui, a, tr("Only visible to you"), 11.5, Weight::Regular, MUTED);
-        ui.space(6.);
-        self.some_rows(ui, Rows { name, uri: "", tracks, order: None, own: None, limit: 5, art: true }, 5);
     }
     /// Sends the cover of a card to the player, unless the click only pauses it.
     fn launch_card(&mut self, ctx: &mut Context, from: Rect, c: &Card) {
@@ -1731,149 +1693,6 @@ impl Desk {
             Some(t) if !self.current(&t.uri) && !self.track_blocked(t) => self.launch(ctx, from, &c.art, Some(&t.uri)),
             None if !self.audio.is_context_active(uri) && Route::link(uri).is_some() => self.launch(ctx, from, &c.art, None),
             _ => {}
-        }
-    }
-
-    fn spotify_user(&mut self, ui: &mut Ui, route: &Route, p: &UserProfileView) {
-        ui.spacing = 0.;
-        ui.space(6.);
-        let name = [&p.display_name, &p.username].into_iter().find(|n| !n.is_empty()).map_or(tr("Listener"), String::as_str);
-        // Name bottom sits a little above the avatar bottom, the facts line over its lower edge.
-        let about = [&p.pronouns, &p.location].into_iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(", ");
-        let seal = p.is_verified.then_some(profile_badge as spotify::Badge);
-        let b = self.poster(ui, (&p.image, true, Icon::User), tr("Profile"), name, seal, if about.is_empty() { 30. } else { 46. });
-        let (w, bottom) = (b.width(), b.bottom());
-        let lists = p.total_public_playlists.max(p.public_playlists.len() as u64);
-        let uname = if !p.username.is_empty() {
-            p.username.clone()
-        } else {
-            route.uri().strip_prefix("spotify:user:").unwrap_or(route.uri()).to_string()
-        };
-        enum StatLink {
-            Followers,
-            Following,
-        }
-        let mut segs: Vec<(String, Option<StatLink>)> = Vec::new();
-        if lists > 0 {
-            segs.push((i18n::tn("{count} Public Playlist", "{count} Public Playlists", lists), None));
-        }
-        if p.followers > 0 {
-            let link = (!p.followers_list.is_empty()).then_some(StatLink::Followers);
-            segs.push((i18n::tn("{count} Follower", "{count} Followers", p.followers), link));
-        }
-        if p.following > 0 {
-            let link = (!p.following_list.is_empty()).then_some(StatLink::Following);
-            segs.push((i18n::tn("{count} Following|one", "{count} Following", p.following), link));
-        }
-        let sy = bottom - 20.;
-        let mut x = b.left();
-        let mut open_people: Option<(String, Vec<Card>)> = None;
-        for (i, (label, link)) in segs.iter().enumerate() {
-            let tw = ui.ctx.measure(label, 12.5, Weight::Regular).x.min((b.right() - x).max(0.));
-            let a = rect(x, sy, tw, 20.);
-            if let Some(kind) = link {
-                let (r, h) = hit(ui, ("profile-stat", i), a, label);
-                text(ui, a, label, 12.5, Weight::Regular, muted_color().lerp(text_color(), h));
-                if h > 0.01 {
-                    let ly = a.center().y + 12.5 * 0.52 + 1.;
-                    ui.painter().line(vec2(x, ly), vec2(x + tw, ly), 1.2, WHITE.fade(h));
-                }
-                if r.clicked() {
-                    open_people = Some(match kind {
-                        StatLink::Followers => (tr("Followers").to_string(), p.followers_list.clone()),
-                        StatLink::Following => (tr("Following").to_string(), p.following_list.clone()),
-                    });
-                }
-            } else {
-                text(ui, a, label, 12.5, Weight::Regular, MUTED);
-            }
-            x += tw;
-            if i + 1 < segs.len() {
-                let bw = ui.ctx.measure("•", 12.5, Weight::Regular).x;
-                x += 6.;
-                text(ui, rect(x, sy, bw, 20.), "•", 12.5, Weight::Regular, MUTED);
-                x += bw + 6.;
-            }
-        }
-        if let Some((title, cards)) = open_people {
-            self.open_cards_page(ui.ctx, &title, None, &cards, None, None);
-        }
-        if !about.is_empty() {
-            text(ui, rect(b.left(), sy - 20., w, 20.), &about, 12.5, Weight::Regular, MUTED);
-        }
-        // Below the header's sharp edge, the action row sits in the dark page area.
-        ui.space(46.);
-        let bar = row(ui, 44.);
-        if p.is_current_user {
-            if icon(
-                ui,
-                "profile-settings",
-                // The drawing, not the space around it, is in line with the picture above.
-                sub(bar, -9., 1., 42., 42.),
-                Icon::Gear,
-                tr("Settings"),
-                false,
-            ) {
-                self.go(Route::Settings)
-            }
-            if icon(
-                ui,
-                "profile-more",
-                sub(bar, 38., 6., 32., 32.),
-                Icon::Ellipsis,
-                tr("More options"),
-                false,
-            ) {
-                self.popup(ui.ctx, Menu::Profile { username: uname.clone(), own: true })
-            }
-            let label = tr("Edit profile");
-            let w = ui.ctx.measure(label, 14., Weight::Semibold).x + 51.;
-            if !(p.name_locked && p.image_locked) && pill(ui, "my-edit", sub(bar, 84., 4., w, 36.), label, Some(Icon::Pencil), false) {
-                self.edit_me(ui.ctx, false)
-            }
-        } else {
-            self.know_person(&uname);
-            let on = p.is_following;
-            let (size, pressed) = follow_button(ui, "follow", vec2(bar.left(), bar.center().y), false, on);
-            if pressed {
-                let uri = match route {
-                    Route::User(u) if p.uri.is_empty() => u.clone(),
-                    _ => p.uri.clone(),
-                };
-                self.change(ui.ctx, Change::Follow(uri, !on))
-            }
-            if icon(
-                ui,
-                "profile-more",
-                sub(bar, size + 18., 6., 32., 32.),
-                Icon::Ellipsis,
-                tr("More options"),
-                false,
-            ) {
-                self.popup(ui.ctx, Menu::Profile { username: uname, own: false })
-            }
-        }
-        let bio = strip_html(&p.bio);
-        if !bio.is_empty() {
-            ui.space(12.);
-            self.blurb(ui, "bio", &bio, 3)
-        }
-        if !p.top_artists.is_empty() {
-            self.shelf_strip_with(
-                ui,
-                tr("Top artists this month"),
-                Some(tr("Only visible to you")),
-                &p.top_artists,
-            );
-        }
-        self.top_songs(ui, &p.top_tracks);
-        for (label, cards) in [("Public Playlists", &p.public_playlists), ("Recently played artists", &p.recent_artists), ("Followers", &p.followers_list), ("Following", &p.following_list)] {
-            if !cards.is_empty() {
-                self.shelf_strip_with(ui, tr(label), None, cards);
-            }
-        }
-        if [&p.top_artists, &p.public_playlists, &p.recent_artists, &p.followers_list, &p.following_list].iter().all(|l| l.is_empty()) {
-            state(ui, Icon::User, tr("Nothing shared"), tr("This listener has no public playlists"), None);
         }
     }
 
@@ -2917,6 +2736,9 @@ impl Desk {
         }
         if css::apple() {
             // Apple Music blurs and cross-dissolves pages instead of flying covers.
+            return false;
+        }
+        if in_the_middle(&route) {
             return false;
         }
         let origin = self.route.clone();

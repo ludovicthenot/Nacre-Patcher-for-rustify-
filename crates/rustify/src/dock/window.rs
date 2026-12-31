@@ -16,8 +16,8 @@ use windows::{
         UI::{
             HiDpi::{GetDpiForWindow, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
             Input::KeyboardAndMouse::{
-                RegisterHotKey, ReleaseCapture, SetCapture, TrackMouseEvent, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
-                MOD_SHIFT, TME_LEAVE, TRACKMOUSEEVENT, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RIGHT, VIRTUAL_KEY, VK_SPACE, VK_UP,
+                ReleaseCapture, SetCapture, TrackMouseEvent, UnregisterHotKey,
+                TME_LEAVE, TRACKMOUSEEVENT, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RIGHT, VIRTUAL_KEY, VK_SPACE, VK_UP,
             },
             WindowsAndMessaging::*,
         },
@@ -461,15 +461,15 @@ unsafe fn run(link: Arc<Link>, greet: bool) -> windows::core::Result<()> {
         }
         let (called, lost, pressed) =
             INBOX.with_borrow_mut(|i| (std::mem::take(&mut i.called), std::mem::take(&mut i.lost), std::mem::take(&mut i.keys)));
-        if keys != Some(options.keys) {
-            keys = Some(options.keys);
+        if keys != Some(options.shortcut()) {
+            keys = Some(options.shortcut());
             let _ = UnregisterHotKey(Some(hwnd), 1);
             // Tests leave the keys of the person alone.
-            if let Some((name, shift, alt, key)) = KEYS.get(options.keys).filter(|_| !cfg!(test)) {
-                let with = |on: bool, m| if on { m } else { Default::default() };
-                let mods = MOD_CONTROL | MOD_NOREPEAT | with(*shift, MOD_SHIFT) | with(*alt, MOD_ALT);
-                if let Err(e) = RegisterHotKey(Some(hwnd), 1, mods, *key) {
-                    eprintln!("Nacre Dock: {name} is in use elsewhere: {e}");
+            let asked = options.shortcut().filter(|_| !cfg!(test));
+            let taken = asked.is_some_and(|s| !crate::hotkeys::register(Some(hwnd), 1, s, false));
+            if link.taken.swap(taken, Ordering::Relaxed) != taken {
+                if let Some(w) = &link.waker {
+                    w.wake()
                 }
             }
         }

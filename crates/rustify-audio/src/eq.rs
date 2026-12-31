@@ -1,4 +1,5 @@
 //! Gain staging and the filter bank shared by buffered and streaming output.
+use crate::orbit::{pack, unpack, Orbit};
 use crate::spectrum::Tap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -23,11 +24,13 @@ pub enum EqEffect {
     Echo,
     Chorus,
     Reverb,
+    /// The song goes around the head, which [`crate::orbit`] does with both sides at once.
+    EightD,
 }
 
 impl EqEffect {
     /// Stable order used by the UI and persisted settings.
-    pub const ALL: [EqEffect; 8] = [
+    pub const ALL: [EqEffect; 9] = [
         EqEffect::None,
         EqEffect::Underwater,
         EqEffect::UnderwaterWave,
@@ -36,6 +39,7 @@ impl EqEffect {
         EqEffect::Echo,
         EqEffect::Chorus,
         EqEffect::Reverb,
+        EqEffect::EightD,
     ];
     pub fn from_index(index: usize) -> Self {
         Self::ALL.get(index).copied().unwrap_or(EqEffect::None)
@@ -53,6 +57,7 @@ impl EqEffect {
             EqEffect::Echo => "Echo",
             EqEffect::Chorus => "Chorus",
             EqEffect::Reverb => "Reverb",
+            EqEffect::EightD => "8D",
         }
     }
 }
@@ -67,6 +72,8 @@ pub struct EqConfig {
     /// is missing beyond that, and the limiter the few peaks of songs with less room.
     pub room: f32,
     pub effect: EqEffect,
+    /// How often in a second the song goes around the head. 0 is off.
+    pub orbit: f32,
 }
 
 fn finite(v: f32) -> f32 {
@@ -93,6 +100,7 @@ impl EqConfig {
         self.gains = self.gains.map(|v| finite(v).clamp(-EQ_MAX_DB, EQ_MAX_DB));
         self.preamp = self.preamp.map(|v| finite(v).clamp(-18., 6.));
         self.room = finite(self.room).clamp(0., 18.);
+        self.orbit = finite(self.orbit).clamp(0., 1.);
         self
     }
     // Squared magnitude of the same cascade used for playback. Compute off
@@ -158,6 +166,8 @@ pub struct EqShared {
     settings: Mutex<(EqConfig, f32)>,
     rate: AtomicU32,
     version: AtomicU64,
+    /// Where on its way around the head the song is.
+    angle: AtomicU32,
     pub(crate) tap: Tap,
 }
 impl Default for EqShared {
@@ -171,6 +181,7 @@ impl EqShared {
             settings: Mutex::new((EqConfig::default(), 0.)),
             rate: AtomicU32::new(48000),
             version: AtomicU64::new(1),
+            angle: AtomicU32::new(0),
             tap: Tap::default(),
         }
     }
@@ -185,6 +196,10 @@ impl EqShared {
     }
     pub fn preamp_db(&self) -> f32 {
         self.settings.lock().unwrap_or_else(|e| e.into_inner()).1
+    }
+    /// Where the song is on its way around the head: 0 is in front, a quarter of a turn on the right.
+    pub fn angle(&self) -> f32 {
+        unpack(self.angle.load(Ordering::Relaxed))
     }
     pub fn sample_rate(&self) -> u32 {
         self.rate.load(Ordering::Relaxed)
@@ -291,16 +306,19 @@ const WATER_Q1: f32 = 1.08;
 const WATER_Q2: f32 = 0.72;
 
 #[derive(Default)]
-struct DelayLine {
+pub(crate) struct DelayLine {
     buf: Vec<f32>,
     pos: usize,
 }
 impl DelayLine {
-    fn new(max: usize) -> Self {
+    pub(crate) fn new(max: usize) -> Self {
         Self {
             buf: vec![0.; max.max(4)],
             pos: 0,
         }
+    }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.buf.is_empty()
     }
     fn clear(&mut self) {
         self.buf.fill(0.);
@@ -308,7 +326,7 @@ impl DelayLine {
     }
     /// Returns the sample written `delay` samples ago (1 = the last one).
     #[inline]
-    fn read(&self, delay: f32) -> f32 {
+    pub(crate) fn read(&self, delay: f32) -> f32 {
         let len = self.buf.len();
         let delay = delay.clamp(1., (len - 1) as f32);
         let mut p = self.pos as f32 - delay;
@@ -321,7 +339,7 @@ impl DelayLine {
         self.buf[i0] + (self.buf[i1] - self.buf[i0]) * frac
     }
     #[inline]
-    fn write(&mut self, x: f32) {
+    pub(crate) fn write(&mut self, x: f32) {
         self.buf[self.pos] = x;
         self.pos = (self.pos + 1) % self.buf.len();
     }
@@ -360,6 +378,7 @@ pub(crate) struct EqRuntime {
     fx_coeffs: [Biquad; 4],
     fx_channels: Vec<EffectChannel>,
     lofi_period: u32,
+    orbit: Orbit,
     limit: f32,
     release: f32,
     capture: bool,
@@ -412,6 +431,7 @@ impl EqRuntime {
         };
         let active_effect = wanted_effect;
         let effect_mix = if active_effect == EqEffect::None { 0. } else { 1. };
+        let orbit = Orbit::new(fs, cfg.orbit, shared.angle());
         let mut rt = Self {
             shared,
             version,
@@ -436,6 +456,7 @@ impl EqRuntime {
             fx_coeffs: [Biquad::default(); 4],
             fx_channels: make_fx_channels(fs, channels),
             lofi_period: ((fs / 11025.).round() as u32).max(1),
+            orbit,
             limit: 1.,
             release: 1. - (-1. / (0.100 * fs)).exp(),
             capture: false,
@@ -446,6 +467,9 @@ impl EqRuntime {
         rt
     }
     pub(crate) fn begin_buffer(&mut self) {
+        if !self.orbit.idle() {
+            self.shared.angle.store(pack(self.orbit.angle), Ordering::Relaxed)
+        }
         self.capture = self.shared.tap.requested();
         let ver = self.shared.version.load(Ordering::Acquire);
         if ver != self.version {
@@ -464,6 +488,7 @@ impl EqRuntime {
                 } else {
                     EqEffect::None
                 };
+                self.orbit.want(cfg.orbit);
                 self.version = ver;
             }
         }
@@ -497,7 +522,7 @@ impl EqRuntime {
             EqEffect::LoFi => {
                 self.fx_coeffs[0] = Biquad::lowpass(self.fs, 3400., 0.70);
             }
-            EqEffect::None | EqEffect::Echo | EqEffect::Chorus | EqEffect::Reverb => {}
+            EqEffect::None | EqEffect::Echo | EqEffect::Chorus | EqEffect::Reverb | EqEffect::EightD => {}
         }
     }
     fn reset_fx_states(&mut self) {
@@ -602,7 +627,7 @@ impl EqRuntime {
             let wet = {
                 let ch = &mut self.fx_channels[channel];
                 match effect {
-                    EqEffect::None => dry,
+                    EqEffect::None | EqEffect::EightD => dry,
                     EqEffect::Underwater | EqEffect::UnderwaterWave => {
                         let a = ch.states[0].run(coeffs[0], dry as f64);
                         ch.states[1].run(coeffs[1], a) as f32
@@ -661,11 +686,17 @@ impl EqRuntime {
             let k = 1. / self.loudness;
             self.shared.tap.push(&[frame[0] * k, frame.get(1).unwrap_or(&frame[0]) * k]);
         }
+        let orbits = !self.orbit.idle() && frame.len() > 1;
+        if orbits {
+            let (l, r) = frame.split_at_mut(1);
+            self.orbit.run(&mut l[0], &mut r[0])
+        }
         for x in frame.iter_mut() {
             *x *= volume;
             peak = peak.max(x.abs());
         }
         if self.enabled
+            || orbits
             || self.count != 0
             || self.preamp != 1.
             || self.effect_mix > 0.001
@@ -757,6 +788,7 @@ mod tests {
                     preamp: Some(6.),
                     room: 0.,
                     effect: EqEffect::None,
+                    orbit: 0.,
                 });
             }
             if n == 30000 {
@@ -904,6 +936,8 @@ mod tests {
             let mut cfg = EqConfig::basic(true, [0.; 6]);
             cfg.preamp = Some(0.);
             cfg.effect = effect;
+            // How fast it turns is a setting of its own.
+            cfg.orbit = if effect == EqEffect::EightD { 0.125 } else { 0. };
             eq.configure(cfg);
             let mut rt = EqRuntime::new(eq, 48000., 2);
             let mut diff = 0f64;
